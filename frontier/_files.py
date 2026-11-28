@@ -3,6 +3,7 @@
 import json
 import os
 import stat
+import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
@@ -10,11 +11,49 @@ from uuid import uuid4
 import fcntl
 
 
+def resolve_trusted_root(path: Path) -> Path:
+    """Resolve symlinks in an operator-supplied base root without following interior non-existent tails."""
+    candidate = Path(path).absolute()
+    if ".." in candidate.parts:
+        raise ValueError("Parent traversal in directory path")
+    tail: list[str] = []
+    cur = candidate
+    while not cur.exists() and cur != cur.parent:
+        tail.append(cur.name)
+        cur = cur.parent
+    resolved = cur.resolve()
+    for part in reversed(tail):
+        resolved = resolved / part
+    return resolved
+
+
+def _normalize_system_temp_prefix(path: Path) -> Path:
+    """Rewrite a symlinked system temp prefix (e.g. macOS /var -> /private/var) to its canonical path."""
+    raw_tmp = Path(tempfile.gettempdir()).absolute()
+    resolved_tmp = raw_tmp.resolve()
+    if raw_tmp != resolved_tmp:
+        try:
+            rel = path.relative_to(raw_tmp)
+            return resolved_tmp / rel
+        except ValueError:
+            pass
+    return path
+
+
 def assert_path_within(path: Path, allowed_root: Path) -> Path:
-    root = Path(allowed_root).resolve()
+    raw_root = Path(allowed_root).absolute()
+    root = raw_root.resolve()
     candidate = Path(path)
     if not candidate.is_absolute():
         candidate = root / candidate
+    else:
+        if ".." in candidate.parts:
+            raise ValueError("Parent traversal in workspace path")
+        if raw_root != root:
+            try:
+                candidate = root / candidate.relative_to(raw_root)
+            except ValueError:
+                pass
     if ".." in candidate.parts:
         raise ValueError("Parent traversal in workspace path")
     try:
@@ -32,14 +71,28 @@ def safe_component(value: str) -> str:
 
 
 @contextmanager
-def directory_fd(path: Path, *, create: bool = False):
-    path = Path(path).absolute()
-    if ".." in path.parts:
+def directory_fd(path: Path, *, create: bool = False, base: Path | None = None):
+    raw_path = Path(path).absolute()
+    if ".." in raw_path.parts:
         raise ValueError("Parent traversal in directory path")
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    fd = os.open(path.anchor, flags)
+    if base is not None:
+        raw_base = Path(base).absolute()
+        if ".." in raw_base.parts:
+            raise ValueError("Parent traversal in base directory path")
+        resolved_base = raw_base.resolve(strict=True)
+        try:
+            rel = raw_path.relative_to(raw_base)
+        except ValueError:
+            rel = raw_path.relative_to(resolved_base)
+        parts = rel.parts
+        fd = os.open(str(resolved_base), os.O_RDONLY | os.O_DIRECTORY)
+    else:
+        canonical = _normalize_system_temp_prefix(raw_path)
+        parts = canonical.parts[1:]
+        fd = os.open(canonical.anchor, flags)
     try:
-        for part in path.parts[1:]:
+        for part in parts:
             try:
                 child = os.open(part, flags, dir_fd=fd)
             except FileNotFoundError:

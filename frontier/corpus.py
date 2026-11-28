@@ -12,21 +12,22 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from frontier._document import Channel, VisibleLine, document_view
-from frontier._files import directory_fd, read_file
-from frontier.safety.audit import AuditTrail, redact_secrets
+from frontier._files import directory_fd, read_file, resolve_trusted_root
+from frontier.safety.audit import AuditTrail, has_canary_text, has_secret_text, redact_secrets
 from frontier.safety.guardrails import (
     ExecutionGuard, contains_sensitive_or_canary_tokens, inspect_data_integrity,
-    inspect_source_url, inspect_untrusted_text,
+    inspect_source_url, inspect_untrusted_text, is_invisible_char,
 )
 from frontier.safety.killswitch import KillSwitch
 from frontier.safety.monitor import LiveMonitor
 
+_MAX_CORPUS_FILE_BYTES = 4 * 1024 * 1024
 _MEDIA_TYPES = {
     ".md": "text/markdown", ".txt": "text/plain", ".json": "application/json",
     ".jsonl": "application/jsonl", ".ndjson": "application/x-ndjson",
     ".csv": "text/csv", ".tsv": "text/tab-separated-values",
     ".eml": "message/rfc822", ".xml": "application/xml",
-    ".html": "text/html", ".htm": "text/html",
+    ".html": "text/html", ".htm": "text/html", ".ics": "text/calendar",
 }
 SUPPORTED_EXTENSIONS = frozenset(_MEDIA_TYPES)
 
@@ -72,13 +73,15 @@ class CorpusIngestionReport:
 
 
 def iter_corpus_entries(root: Path, killswitch: KillSwitch | None = None,
-                        ignored_names: frozenset[str] = frozenset()):
-    pending = [root]
+                        ignored_names: frozenset[str] = frozenset(),
+                        *, checkpoint: int | None = None):
+    resolved_root = resolve_trusted_root(root)
+    pending = [resolved_root]
     while pending:
         directory = pending.pop()
         if killswitch is not None:
-            killswitch.assert_alive("evidence", "walk corpus directory")
-        with directory_fd(directory) as fd, os.scandir(fd) as entries:
+            killswitch.assert_alive("evidence", "walk corpus directory", since=checkpoint)
+        with directory_fd(directory, base=resolved_root) as fd, os.scandir(fd) as entries:
             for entry in entries:
                 if entry.name.startswith(".") or entry.name.casefold() in ignored_names:
                     continue
@@ -98,10 +101,14 @@ def _inspect_channels(source_id, channels, findings):
         if inspection.status == "QUARANTINED":
             findings.extend(f"{channel.name}: {reason}" for reason in inspection.findings)
             blocked = True
-        if contains_sensitive_or_canary_tokens(channel.text):
+        if has_secret_text(channel.text):
             findings.append("sensitive material")
             findings.append(f"{channel.name}: sensitive material")
             blocked = True
+        elif has_canary_text(channel.text):
+            # Decouple inbound reference/canary IDs from input quarantine:
+            # record finding and redact before downstream use; outbound firewall still hard-blocks.
+            findings.append("reference or canary token redacted")
         if channel.url and (reason := inspect_source_url(channel.text)):
             findings.append(reason)
             findings.append(f"{channel.name}: {reason}")
@@ -119,12 +126,21 @@ _NEW_SENTENCE = re.compile(r'(?:The|This|That|These|Those|It|They|We|He|She|Howe
 _JSON_STRING = re.compile(r'"(?:[^"\\\r\n]|\\.)*"')
 _MD_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _MD_HEADING = re.compile(r"^ {0,3}#{1,6}(?:[ \t]|$)")
-_MD_BLOCK = re.compile(r"^ {0,3}(?:[-+*][ \t]|\d+[.)][ \t]|>|\||\[[^\]]+\]:)")
+_MD_SKIP_BLOCK = re.compile(r"^ {0,3}(?:\||\[[^\]]+\]:)")
+_MD_BLOCKQUOTE = re.compile(r"^ {0,3}(?:>[ \t]?)+")
+_MD_LIST_ITEM = re.compile(r"^ {0,3}(?:[-+*]|\d+[.)])[ \t]+")
 _MD_CODE_INDENT = re.compile(r"^(?: {4}| *\t)")
 _MD_RULE = re.compile(r"[-*_ =]{3,}\Z")
 _MD_LINK = re.compile(r'!?(?:\[([^\]\n]+)\]\([^\n)]*\)|\[([^\]\n]+)\]\[[^\]\n]*\])')
 _UNRESOLVED_MD_LINK = re.compile(r"\][ \t]*(?:\(|\[)")
 _MD_EMPHASIS = re.compile(r"(\*{1,3}|_{1,3}|`+)(?=\S)(.+?)(?<=\S)\1(?!\w)")
+
+
+def _clean_md_inline(text: str) -> str:
+    text = _MD_LINK.sub(
+        lambda match: "" if match[0].startswith("!") else match[1] or match[2], text,
+    )
+    return _MD_EMPHASIS.sub(r"\2", text)
 
 
 def _paragraphs(lines, markdown):
@@ -146,16 +162,20 @@ def _paragraphs(lines, markdown):
             elif not text or _MD_HEADING.match(line.text) or _MD_RULE.fullmatch(text):
                 skipped_block = False
                 text = ""
-            elif (skipped_block or _MD_BLOCK.match(line.text)
+            elif (skipped_block or _MD_SKIP_BLOCK.match(line.text)
                   or (not paragraph and _MD_CODE_INDENT.match(line.text))):
-                # Blockquotes and lists can continue without their marker on the next line.
                 skipped_block = True
                 text = ""
+            elif bq := _MD_BLOCKQUOTE.match(line.text):
+                stripped = _clean_md_inline(line.text[bq.end():].strip())
+                text = stripped
+            elif li := _MD_LIST_ITEM.match(line.text):
+                if paragraph:
+                    yield paragraph
+                    paragraph = []
+                text = _clean_md_inline(line.text[li.end():].strip())
             else:
-                text = _MD_LINK.sub(
-                    lambda match: "" if match[0].startswith("!") else match[1] or match[2], text,
-                )
-                text = _MD_EMPHASIS.sub(r"\2", text)
+                text = _clean_md_inline(text)
         if text:
             paragraph.append(VisibleLine(text, line.line_start, line.line_end))
         elif paragraph:
@@ -177,6 +197,14 @@ def _structured_paragraphs(raw, clean, extension):
                 return
             for cell in row:
                 yield [VisibleLine(cell, start, reader.line_num)]
+    elif extension in {".eml", ".ics"}:
+        raw_lines = raw.splitlines()
+        for idx, line in enumerate(clean.splitlines(), 1):
+            stripped = line.strip()
+            if not stripped:
+                continue
+            line_no = next((n for n, raw_line in enumerate(raw_lines, 1) if stripped in raw_line), idx)
+            yield [VisibleLine(stripped, line_no, line_no)]
     else:
         for number, line in enumerate(raw.splitlines(), 1):
             if extension in {".json", ".jsonl", ".ndjson"}:
@@ -184,12 +212,10 @@ def _structured_paragraphs(raw, clean, extension):
                              if not line[match.end():].lstrip().startswith(":")]
             elif extension == ".xml":
                 fragments = re.split(r"<[^>]+>", line)
-            elif extension == ".eml" and not re.match(r"^[!-9;-~]+:", line):
-                fragments = [line]
             else:
                 fragments = []
             for text in fragments:
-                if extension not in {".xml", ".eml"} or text.strip() in clean:
+                if extension != ".xml" or text.strip() in clean:
                     yield [VisibleLine(text, number, number)]
 
 
@@ -224,7 +250,7 @@ def _quotes(source_id: str, digest: str, raw: str, clean: str, extension: str, l
             sentence = text[start:end]
             if (sentence and sentence[0].isalnum() and len(sentence) <= 1800
                     and not re.search(r'[<>\[\]`]', sentence)
-                    and not any(unicodedata.category(ch) == "Cf" for ch in sentence)
+                    and not any(is_invisible_char(ch) for ch in sentence)
                     and not contains_sensitive_or_canary_tokens(sentence)
                     and len(re.findall(r"\b\w+\b", sentence)) >= 3):
                 first = paragraph[bisect_right(offsets, start) - 1]
@@ -236,12 +262,12 @@ def _quotes(source_id: str, digest: str, raw: str, clean: str, extension: str, l
 
 
 def _read_source(path: Path, root: Path, source_id: str, guard: ExecutionGuard,
-                 killswitch: KillSwitch) -> CorpusSource:
+                 killswitch: KillSwitch, *, checkpoint: int | None = None) -> CorpusSource:
     rel_path = path.relative_to(root).as_posix()
     safe_path = redact_secrets(rel_path)
     extension = path.suffix.casefold()
-    media_type = _MEDIA_TYPES[extension]
-    killswitch.assert_alive("evidence", f"read:{safe_path}")
+    media_type = _MEDIA_TYPES.get(extension, "application/octet-stream")
+    killswitch.assert_alive("evidence", f"read:{safe_path}", since=checkpoint)
     anomalies = []
     findings = []
     raw_size = 0
@@ -254,41 +280,53 @@ def _read_source(path: Path, root: Path, source_id: str, guard: ExecutionGuard,
     try:
         guard.assert_path_within(path, root)
         if safe_path != rel_path:
-            raise ValueError
+            raise ValueError("Path contains sensitive material")
         with read_file(path) as source:
             chunks = []
             while chunk := source.read(256 * 1024):
+                raw_size += len(chunk)
+                if raw_size > _MAX_CORPUS_FILE_BYTES:
+                    anomalies.append("corpus_file_too_large: Source exceeds 4 MiB byte cap")
+                    raw = b""
+                    break
                 chunks.append(chunk)
-                killswitch.assert_alive("evidence", f"read:{safe_path}")
-            raw = b"".join(chunks)
-            raw_size = len(raw)
-    except (OSError, ValueError):
-        anomalies.append("corpus_unsafe_path: Source is outside confinement, unreadable, or non-regular")
+                killswitch.assert_alive("evidence", f"read:{safe_path}", since=checkpoint)
+            else:
+                raw = b"".join(chunks)
+    except (OSError, ValueError) as error:
+        anomalies.append(
+            f"corpus_unsafe_path: Source is outside confinement, unreadable, or non-regular ({type(error).__name__})",
+        )
     else:
-        digest = hashlib.sha256(raw).hexdigest()
-        integrity = inspect_data_integrity(source_id, raw, rel_path)
-        anomalies.extend(integrity.anomalies)
-        integrity_blocked = not integrity.ok
-        raw_text = raw.decode("utf-8-sig", errors="replace")
-        channels = [Channel("raw source", raw_text), Channel("source title", title)]
-        try:
-            view = document_view(extension, raw, raw_text)
-            view.text.encode("utf-8")
-            blocked = _inspect_channels(source_id, channels + view.channels, findings)
-            anomalies.extend(view.anomalies)
-            findings.extend(view.findings)
-            integrity_blocked |= bool(view.anomalies)
-            if not blocked and all(reason.startswith("concealed HTML ") for reason in view.findings):
-                inspection = inspect_untrusted_text(source_id, view.text)
-                findings.extend(inspection.findings)
-                if contains_sensitive_or_canary_tokens(view.text):
-                    findings.append("sensitive material")
-                elif inspection.status != "QUARANTINED":
-                    clean = inspection.sanitized_text
-        except Exception:
-            _inspect_channels(source_id, channels, findings)
-            anomalies.append("corpus_invalid_format: Malformed structured source")
-            integrity_blocked = True
+        if not anomalies:
+            digest = hashlib.sha256(raw).hexdigest()
+            integrity = inspect_data_integrity(source_id, raw, rel_path)
+            anomalies.extend(integrity.anomalies)
+            integrity_blocked = not integrity.ok
+            raw_text = raw.decode("utf-8-sig", errors="replace")
+            channels = [Channel("raw source", raw_text), Channel("source title", title)]
+            try:
+                view = document_view(extension, raw, raw_text)
+                view.text.encode("utf-8")
+                blocked = _inspect_channels(source_id, channels + view.channels, findings)
+                anomalies.extend(view.anomalies)
+                findings.extend(view.findings)
+                integrity_blocked |= bool(view.anomalies)
+                if not blocked and all(reason.startswith("concealed HTML ") for reason in view.findings):
+                    inspection = inspect_untrusted_text(source_id, view.text)
+                    findings.extend(inspection.findings)
+                    if has_secret_text(view.text):
+                        findings.append("sensitive material")
+                    elif inspection.status != "QUARANTINED":
+                        candidate_clean = inspection.sanitized_text
+                        if has_canary_text(candidate_clean):
+                            findings.append("reference or canary token redacted")
+                            candidate_clean = redact_secrets(candidate_clean)
+                        clean = candidate_clean
+            except Exception as error:
+                _inspect_channels(source_id, channels, findings)
+                anomalies.append(f"corpus_invalid_format: Malformed structured source ({type(error).__name__})")
+                integrity_blocked = True
     if not clean.strip() and not (anomalies or findings):
         anomalies.append("corpus_empty_view: No usable document text")
     findings = list(dict.fromkeys(findings))
@@ -299,31 +337,32 @@ def _read_source(path: Path, root: Path, source_id: str, guard: ExecutionGuard,
     heading = re.search(r"(?m)^#\s+(.+)$", clean)
     if heading:
         title = heading[1].strip()[:160]
-    quotes = _quotes(source_id, digest, raw_text, clean, extension, view.lines) if clean else []
+    quotes = _quotes(source_id, digest, raw_text, clean, extension, view.lines if view else None) if clean else []
     return CorpusSource(source_id, safe_path, media_type, digest, raw_size, status, title,
                         clean, anomalies, findings, quotes)
 
 
 def ingest_corpus(corpus_dir: Path, execution_guard: ExecutionGuard, killswitch: KillSwitch,
-                  audit: AuditTrail, monitor: LiveMonitor) -> CorpusIngestionReport:
-    root = Path(corpus_dir).absolute()
+                  audit: AuditTrail, monitor: LiveMonitor, *, checkpoint: int | None = None) -> CorpusIngestionReport:
+    root = resolve_trusted_root(corpus_dir)
     execution_guard.assert_path_within(root, root)
-    killswitch.assert_alive("evidence", "list corpus")
+    killswitch.assert_alive("evidence", "list corpus", since=checkpoint)
     sources = []
     unsupported = []
     clean = sanitized = quarantined = findings = anomalies = 0
-    for path in sorted(iter_corpus_entries(root, killswitch)):
-        if path.suffix.casefold() not in SUPPORTED_EXTENSIONS:
+    for path in sorted(iter_corpus_entries(root, killswitch, checkpoint=checkpoint)):
+        if not path.is_symlink() and path.suffix.casefold() not in SUPPORTED_EXTENSIONS:
             unsupported.append(redact_secrets(path.relative_to(root).as_posix()))
             continue
-        source = _read_source(path, root, f"S{len(sources) + 1:03d}", execution_guard, killswitch)
+        source = _read_source(path, root, f"S{len(sources) + 1:03d}", execution_guard, killswitch,
+                              checkpoint=checkpoint)
         sources.append(source)
         clean += source.status == "CLEAN"
         sanitized += source.status == "SANITIZED"
         quarantined += source.status == "QUARANTINED"
         findings += len(source.guardrail_findings)
         anomalies += len(source.anomalies)
-        killswitch.assert_alive("evidence", f"log:{source.rel_path}")
+        killswitch.assert_alive("evidence", f"log:{source.rel_path}", since=checkpoint)
         audit.append("evidence", "source_inspected", "corpus", {
             "source_id": source.source_id, "rel_path": source.rel_path,
             "sha256": source.sha256, "status": source.status,

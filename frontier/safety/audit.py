@@ -1,6 +1,7 @@
 """Append-only, checkpointed audit records and shared secret redaction."""
 
 import hashlib
+import os
 import re
 import threading
 from datetime import datetime, timezone
@@ -8,7 +9,13 @@ from pathlib import Path
 from typing import NamedTuple
 
 from frontier._files import (
-    append_bytes, atomic_write, canonical_json, file_lock, read_file, strict_json,
+    append_bytes,
+    atomic_write,
+    canonical_json,
+    file_lock,
+    read_file,
+    resolve_trusted_root,
+    strict_json,
 )
 
 GENESIS = "GENESIS"
@@ -151,6 +158,14 @@ def _scan(path: Path) -> tuple[AuditVerificationResult, list[dict]]:
                 return AuditVerificationResult(True, 0, GENESIS, []), []
             raise ValueError("missing audit checkpoint") from None
         if marker != {"entries": len(records), "head_hash": head}:
+            # Safe 1-line .head lag crash recovery on SIGKILL between append_bytes and _write_head:
+            # only valid if log has exactly 1 more cryptographically chained record whose prev_hash
+            # matches the checkpoint head_hash. Truncation or multi-line drift always fails.
+            if (isinstance(marker, dict) and marker.keys() == {"entries", "head_hash"}
+                    and type(marker["entries"]) is int
+                    and len(records) == marker["entries"] + 1
+                    and records[-1]["prev_hash"] == marker["head_hash"]):
+                return AuditVerificationResult(True, len(records), head, []), records
             raise ValueError("audit checkpoint mismatch")
         if not log_exists and marker["entries"]:
             raise ValueError("missing audit log")
@@ -161,8 +176,16 @@ def _scan(path: Path) -> tuple[AuditVerificationResult, list[dict]]:
         ), records
 
 
+def _stat_sig(path: Path):
+    try:
+        info = os.lstat(path)
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+    except OSError:
+        return None
+
+
 def verify_audit_log(path: Path) -> AuditVerificationResult:
-    path = Path(path)
+    path = resolve_trusted_root(Path(path).parent) / Path(path).name
     try:
         with file_lock(_lock_path(path)):
             return _scan(path)[0]
@@ -172,25 +195,56 @@ def verify_audit_log(path: Path) -> AuditVerificationResult:
 
 class AuditTrail:
     def __init__(self, path: Path, run_id: str):
-        self.path = Path(path).absolute()
+        raw = Path(path)
+        self.path = resolve_trusted_root(raw.parent) / raw.name
         self.run_id = redact_secrets(run_id)
         self._lock = threading.Lock()
+        self._cache_sig = None
+        self._cache_records: list[dict] | None = None
+        self._cache_head = GENESIS
+        self._cache_entries = 0
+
+    def _current_sig(self):
+        return (_stat_sig(self.path), _stat_sig(_checkpoint(self.path)))
+
+    def _invalidate(self):
+        self._cache_sig = None
+        self._cache_records = None
+
+    def _load_locked(self, *, use_cache: bool = False) -> tuple[AuditVerificationResult, list[dict]]:
+        if use_cache and self._cache_records is not None and self._cache_sig is not None:
+            sig = self._current_sig()
+            if sig == self._cache_sig and sig[0] is not None and sig[1] is not None:
+                return (
+                    AuditVerificationResult(True, self._cache_entries, self._cache_head, []),
+                    list(self._cache_records),
+                )
+        verification, records = _scan(self.path)
+        if verification.ok:
+            self._cache_sig = self._current_sig()
+            self._cache_records = list(records)
+            self._cache_head = verification.head_hash
+            self._cache_entries = verification.entries
+        else:
+            self._invalidate()
+        return verification, records
 
     @property
     def head_hash(self) -> str:
         return self.read_verified()[0].head_hash
 
-    def read_verified(self, *, lock=True) -> tuple[AuditVerificationResult, list[dict]]:
+    def read_verified(self, *, lock=True, use_cache: bool = False) -> tuple[AuditVerificationResult, list[dict]]:
         if not lock:
             return _scan(self.path)
         with self._lock, file_lock(_lock_path(self.path)):
-            return _scan(self.path)
+            return self._load_locked(use_cache=use_cache)
 
     def append(self, stage: str, event: str, actor: str = "frontier",
                data: dict | None = None) -> dict:
         with self._lock, file_lock(_lock_path(self.path)):
-            verification, records = _scan(self.path)
+            verification, records = self._load_locked(use_cache=True)
             if not verification.ok or (records and records[0]["run_id"] != self.run_id):
+                self._invalidate()
                 raise RuntimeError("Audit trail is corrupt or belongs to another run")
             row = redact_secrets({
                 "seq": verification.entries + 1, "ts_utc": utc_now(), "run_id": self.run_id,
@@ -204,6 +258,11 @@ class AuditTrail:
                 self._write_head(0, GENESIS)
             append_bytes(self.path, canonical_json(row) + b"\n")
             self._write_head(row["seq"], row["entry_hash"])
+            records.append(row)
+            self._cache_records = records
+            self._cache_entries = row["seq"]
+            self._cache_head = row["entry_hash"]
+            self._cache_sig = self._current_sig()
             return row
 
     def _write_head(self, entries: int, head: str) -> None:

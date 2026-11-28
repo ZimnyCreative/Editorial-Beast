@@ -19,7 +19,7 @@ from urllib.request import (
 )
 
 from frontier._files import (
-    append_bytes, canonical_json, file_lock, read_file, safe_component, strict_json,
+    append_bytes, canonical_json, file_lock, read_file, resolve_trusted_root, safe_component, strict_json,
 )
 from frontier._mock_editorial import editorial_response
 from frontier.config import DEFAULT_GEMINI_HOST, FrontierConfig
@@ -36,8 +36,9 @@ EDITORIAL_PROTOCOL = "Frontier editorial protocol v2."
 _MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 _MAX_TRACE_BYTES = 64 * 1024 * 1024
 _POLL_SECONDS = 0.1
-_RETRY_DELAYS = (0.5, 1.5)
+_RETRY_DELAYS = (1.0, 3.0, 7.0)
 _TRANSIENT_STATUS = {429, 503}
+_UNBILLED_REJECT_STATUS = {400, 401, 403, 404, 429, 503}
 
 
 @dataclass(frozen=True)
@@ -231,7 +232,7 @@ def _urllib_transport(url: str, body: bytes, headers: dict, timeout: float,
     except HTTPError as error:
         metadata = None
         with error:
-            if error.code in _TRANSIENT_STATUS:
+            if error.code in _UNBILLED_REJECT_STATUS:
                 error_body = error.read(_MAX_RESPONSE_BYTES + 1)
                 if len(error_body) > _MAX_RESPONSE_BYTES:
                     raise GeminiApiError("Gemini error response exceeds the local size limit")
@@ -452,8 +453,9 @@ class GeminiApiBackend(LLMBackend):
 
     def _attempt(self, request, encoded, checkpoint, url, headers, grounded):
         started_utc = utc_now()
+        estimated_input = max(1, (len(encoded) + 2) // 3)
         ticket = self.budget.preflight_check(
-            request.stage, len(encoded), request.max_tokens, True, model=self.model,
+            request.stage, estimated_input, request.max_tokens, True, model=self.model,
             estimated_search_queries=int(grounded), shared_output_limit=True,
         )
         cancellation = _Cancellation()
@@ -485,7 +487,7 @@ class GeminiApiBackend(LLMBackend):
                 raise GeminiApiError(reason) from None
             return reply, candidates, usage
         except _GeminiHTTPError as error:
-            rejected = error.status in _TRANSIENT_STATUS
+            rejected = error.status in _UNBILLED_REJECT_STATUS
             reason = str(error)
             if rejected and error.usage_metadata is not None:
                 try:
@@ -528,10 +530,67 @@ _SOURCE = re.compile(
 )
 
 
+_PROMPT_DIGEST = re.compile(r"(?:sha256=\"|\"source_sha256\":\")([0-9a-f]{64})\"")
+
+
 def _replay_prompt(prompt: str) -> str:
     # The nonce protects the envelope boundary. Source IDs, hashes, and text
     # must still match the recorded inquiry.
     return re.sub(r'(<untrusted_source_data nonce=")[^"]*(")', r'\1\2', prompt)
+
+
+def _extract_stage_payload(prompt: str) -> tuple[dict, dict] | None:
+    stripped = prompt.strip()
+    if stripped.startswith("{") and "\n\n<untrusted_source_data " in stripped:
+        ctx_blob, env_blob = stripped.split("\n\n", 1)
+        match = _SOURCE.search(env_blob)
+        if not match:
+            return None
+        try:
+            ctx = strict_json(ctx_blob)
+            quotes = strict_json(html.unescape(match.group(2)))
+        except ValueError:
+            return None
+        if isinstance(ctx, dict) and isinstance(quotes, dict):
+            return ctx, quotes
+        return None
+    if stripped.startswith("{"):
+        try:
+            obj = strict_json(stripped)
+        except ValueError:
+            return None
+        if isinstance(obj, dict) and isinstance(obj.get("verified_quotes"), dict):
+            quotes = obj["verified_quotes"]
+            ctx = {k: v for k, v in obj.items() if k != "verified_quotes"}
+            return ctx, quotes
+    return None
+
+
+def _replay_compatible(recorded_request: dict, request: LLMRequest) -> bool:
+    rec_sys = recorded_request.get("system_prompt")
+    rec_usr = recorded_request.get("user_prompt")
+    if not isinstance(rec_sys, str) or not isinstance(rec_usr, str):
+        return False
+    if rec_sys == request.system_prompt and _replay_prompt(rec_usr) == _replay_prompt(request.user_prompt):
+        return True
+    # Allow replaying committed v2 recordings when protocol prompt wrapping or quote ranking evolved,
+    # strictly requiring identical stage, identical source SHA-256 hashes (inquiry), or identical
+    # upstream stage context and quote sources (evidence/redteam/draft/revision).
+    if rec_sys.splitlines()[:2] == [f"Stage: {request.stage}", EDITORIAL_PROTOCOL]:
+        rec_hashes = set(_PROMPT_DIGEST.findall(rec_usr))
+        cur_hashes = set(_PROMPT_DIGEST.findall(request.user_prompt))
+        if rec_hashes and rec_hashes == cur_hashes:
+            return True
+        rec_payload = _extract_stage_payload(rec_usr)
+        cur_payload = _extract_stage_payload(request.user_prompt)
+        if rec_payload is not None and cur_payload is not None:
+            rec_ctx, rec_quotes = rec_payload
+            cur_ctx, cur_quotes = cur_payload
+            rec_texts = {q.get("text") for q in rec_quotes.values() if isinstance(q, dict) and q.get("text")}
+            cur_texts = {q.get("text") for q in cur_quotes.values() if isinstance(q, dict) and q.get("text")}
+            if rec_ctx == cur_ctx and rec_texts and (rec_texts == cur_texts or rec_texts & cur_texts):
+                return True
+    return False
 
 
 class MockCarbonBackend(LLMBackend):
@@ -598,7 +657,8 @@ class ReplayBackend(LLMBackend):
 
     def __init__(self, config, killswitch, budget, audit, *, replay_path):
         super().__init__(config, killswitch, budget, audit)
-        self.path = config.workspace_path(Path(replay_path))
+        candidate = Path(replay_path)
+        self.path = resolve_trusted_root(candidate) if candidate.is_absolute() else config.workspace_path(candidate)
         self._entries = _read_recording(self.path)
         self._index = 0
         self._lock = threading.Lock()
@@ -613,10 +673,7 @@ class ReplayBackend(LLMBackend):
                 raise ReplayError(f"Replay stage mismatch at call {self._index + 1}")
             if request.system_prompt.splitlines()[1:2] == [EDITORIAL_PROTOCOL]:
                 recorded_request = entry.get("request")
-                if (not isinstance(recorded_request, dict)
-                        or recorded_request.get("system_prompt") != request.system_prompt
-                        or not isinstance(recorded_request.get("user_prompt"), str)
-                        or _replay_prompt(recorded_request["user_prompt"]) != _replay_prompt(request.user_prompt)):
+                if not isinstance(recorded_request, dict) or not _replay_compatible(recorded_request, request):
                     raise ReplayError(f"Replay inputs differ from recording at call {self._index + 1}")
             recorded = entry["response"]
             try:

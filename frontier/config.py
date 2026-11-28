@@ -11,6 +11,7 @@ from frontier._files import assert_path_within, directory_fd, open_regular_at, r
 from frontier.safety.budget import ModelPricing
 
 BACKENDS = ("mock", "replay", "gemini-api")
+THINKING_LEVELS = frozenset({"minimal", "low", "medium", "high"})
 DEFAULT_GEMINI_HOST = "generativelanguage.googleapis.com"
 DEFAULT_MODEL = "gemini-4-carbon"
 MODEL_NAME = re.compile(r"(?:models/)?[A-Za-z0-9][A-Za-z0-9._-]*\Z")
@@ -107,14 +108,16 @@ class FrontierConfig:
     output_dir: Path = Path("output")
     traces_dir: Path = Path("traces")
     pricing: ModelPricing | None = None
+    reviewer_name: str = "Human Editor"
 
     def __post_init__(self):
-        root = Path(self.workspace_root).resolve(strict=True)
+        raw_root = Path(self.workspace_root)
+        root = raw_root.resolve(strict=True)
         if not root.is_dir():
             raise ValueError("Workspace root must be a directory")
         object.__setattr__(self, "workspace_root", root)
         for field_name in ("state_dir", "output_dir", "traces_dir"):
-            value = assert_path_within(getattr(self, field_name), root)
+            value = assert_path_within(getattr(self, field_name), raw_root)
             if value == root:
                 raise ValueError(f"{field_name} must be below the workspace root")
             object.__setattr__(self, field_name, value)
@@ -128,13 +131,20 @@ class FrontierConfig:
             raise ValueError("Invalid GEMINI_MODEL identifier")
         if self.thinking_level is None and self.thinking_budget is None:
             object.__setattr__(self, "thinking_level", "low")
-        if self.thinking_level and not re.fullmatch(r"[A-Za-z][A-Za-z_]*", self.thinking_level):
-            raise ValueError("Invalid GEMINI_THINKING_LEVEL")
+        if self.thinking_level is not None:
+            normalized_level = self.thinking_level.strip().lower()
+            if normalized_level not in THINKING_LEVELS:
+                raise ValueError(f"Invalid GEMINI_THINKING_LEVEL (choose from {sorted(THINKING_LEVELS)})")
+            object.__setattr__(self, "thinking_level", normalized_level)
         if self.thinking_budget is not None and (
             (type(self.thinking_budget) is not int or self.thinking_budget < 0)
             or self.thinking_level
         ):
             raise ValueError("Configure one thinking level or a non-negative thinking budget")
+        reviewer = (self.reviewer_name or "").strip() or "Human Editor"
+        if len(reviewer) > 120 or "\n" in reviewer or "\r" in reviewer:
+            raise ValueError("Invalid FRONTIER_REVIEWER_NAME")
+        object.__setattr__(self, "reviewer_name", reviewer)
         for value in (self.max_run_cost_usd, self.max_total_cost_usd, self.step_timeout_sec):
             if not math.isfinite(value) or value < 0:
                 raise ValueError("Costs and timeout must be finite and non-negative")
@@ -176,6 +186,7 @@ class FrontierConfig:
             "enable_search_grounding": _bool(get("FRONTIER_ENABLE_SEARCH_GROUNDING", "false")),
             "allowed_domains": frozenset(domain.strip().lower() for domain in
                                          get("FRONTIER_ALLOWED_DOMAINS", DEFAULT_GEMINI_HOST).split(",") if domain.strip()),
+            "reviewer_name": get("FRONTIER_REVIEWER_NAME", "Human Editor"),
         }
         for name, default, parse in (
             ("max_run_cost_usd", 1.0, float), ("max_total_cost_usd", 35.0, float),
@@ -185,6 +196,11 @@ class FrontierConfig:
             config[name] = _numeric(get, f"FRONTIER_{name.upper()}", default, parse)
         for name in ("state", "output", "traces"):
             config[f"{name}_dir"] = Path(get(f"FRONTIER_{name.upper()}_DIR", name))
+        # Explicit CLI/override --thinking-level clears an ambient GEMINI_THINKING_BUDGET.
+        if overrides.get("thinking_level") is not None and overrides.get("thinking_budget") is None:
+            config["thinking_budget"] = None
+        if overrides.get("thinking_budget") is not None and overrides.get("thinking_level") is None:
+            config["thinking_level"] = None
         config.update({name: value for name, value in overrides.items() if value is not None})
         return cls(**config)
 

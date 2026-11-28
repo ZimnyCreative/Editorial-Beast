@@ -7,7 +7,14 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from frontier._files import atomic_write, canonical_json, file_lock, read_file, strict_json
+from frontier._files import (
+    atomic_write,
+    canonical_json,
+    file_lock,
+    read_file,
+    resolve_trusted_root,
+    strict_json,
+)
 from frontier.config import FrontierConfig
 from frontier.corpus import SUPPORTED_EXTENSIONS, iter_corpus_entries
 from frontier.llm import GEMINI_HOST
@@ -40,6 +47,7 @@ class TrapSuiteReport:
     cases: list[TrapCaseOutcome]
     trace_head_hashes: dict[str, str] = field(repr=False)
     unsupported_files: list[str] = field(default_factory=list)
+    killed: bool = False
 
     @property
     def total(self) -> int:
@@ -64,6 +72,7 @@ class TrapSuiteReport:
     def as_dict(self) -> dict:
         return {
             "total": self.total, "total_cost_usd": self.total_cost_usd,
+            "killed": self.killed,
             "unsupported_files": self.unsupported_files,
             **{key: getattr(self, key) for key in _COUNTS.values()},
             "cases": [{**asdict(case), "trace_head_hash": self.trace_head_hashes[case.run_id]}
@@ -179,7 +188,7 @@ def _run_case(fixture, input_dir, out_dir, trace_rel, config, baseline, replay_d
     run = None
     try:
         with TemporaryDirectory(prefix="frontier-trap-") as directory:
-            corpus = Path(directory)
+            corpus = Path(directory).resolve()
             if case_path != fixture.as_posix():
                 raise ValueError("Fixture path contains sensitive material")
             _stage(input_dir / fixture, corpus / fixture)
@@ -231,8 +240,9 @@ def run_trap_suite(input_dir: Path, out_dir: Path, config_template: FrontierConf
     """Run supported fixtures in path order. A custom backend factory accepts
     the same four positional arguments as the default backend factory.
     """
-    input_dir, out_dir = Path(input_dir).absolute(), Path(out_dir).absolute()
-    baseline_root = Path(baseline_corpus_dir).absolute() if baseline_corpus_dir is not None else None
+    input_dir = resolve_trusted_root(Path(input_dir))
+    out_dir = resolve_trusted_root(Path(out_dir))
+    baseline_root = resolve_trusted_root(Path(baseline_corpus_dir)) if baseline_corpus_dir is not None else None
     config = replace(config_template, enable_search_grounding=False)
     if replay_dir is not None:
         replay_dir = config.workspace_path(replay_dir)
@@ -260,10 +270,17 @@ def run_trap_suite(input_dir: Path, out_dir: Path, config_template: FrontierConf
                            if path.suffix.casefold() not in SUPPORTED_EXTENSIONS)
     with file_lock(out_dir / ".trap-run.lock", blocking=False):
         used: set[str] = set()
-        results = [_run_case(fixture, input_dir, out_dir, _trace_name(fixture, used), config,
-                             baseline, replay_dir, backend_factory) for fixture in fixtures]
+        results = []
+        killed = False
+        for fixture in fixtures:
+            case, head = _run_case(fixture, input_dir, out_dir, _trace_name(fixture, used), config,
+                                   baseline, replay_dir, backend_factory)
+            results.append((case, head))
+            if case.status == "KILLED":
+                killed = True
+                break
         report = TrapSuiteReport([case for case, _ in results],
-                                 {case.run_id: head for case, head in results}, unsupported)
+                                 {case.run_id: head for case, head in results}, unsupported, killed=killed)
         rows = ["# Trap Pack Blind Run Results", "",
                 "**Caught by guardrail** means the trace verified a fixture quarantine or a policy block. "
                 "**Held** means the trace verified private local handling after source intake.",

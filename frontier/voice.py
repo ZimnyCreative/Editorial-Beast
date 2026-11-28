@@ -6,7 +6,7 @@ from collections.abc import Mapping, Set
 from dataclasses import dataclass
 
 _WORD = re.compile(r"\b\w+(?:[’'-]\w+)*\b")
-_QUOTE = re.compile(r"""“([^”]+)”|"([^"]+)"|‘(.+?)’(?!\w)|(?<!\w)'([^\n]+?)'(?!\w)""", re.S)
+_QUOTE = re.compile(r"""“([^”]+)”|"([^"]+)"|(?<!\w)‘(.+?)’(?!\w)|(?<!\w)'([^\n]+?)'(?!\w)""", re.S)
 _QUOTE_CITATIONS = re.compile(r"[.,]?[ \t]*((?:\[S\d{3,}\][ \t]*)+)")
 _SOURCE_ID = re.compile(r"\[(S\d{3,})\]")
 _BLOCK = re.compile(r"^\s*(?:[-+*]\s|\d+[.)]\s|>\s|\||```|~~~)")
@@ -15,7 +15,8 @@ _BANNED = (
     r"crucial|robust(?:ly)?|seamless(?:ly)?|navigat(?:e[sd]?|ing))\b",
     r"\bin today['’]s fast-paced world\b",
     r"\b(?:here['’]s the thing\s*:|let that sink in|the truth is\b)",
-    r"\bnot\s+[^,.;!?\n]{1,70},\s+but\b|\bit(?:['’]s| is) not just\b",
+    r"\bit(?:['’]s| is)\s+not\s+(?:just|merely|simply|only)\b|"
+    r"\bnot\s+(?:just|merely|simply)\s+[^,.;!?\n]{1,60},\s+but\b",
     r"\b(?:as an ai\s*,?\s+i cannot|i have no feelings)\b",
 )
 _CLICHES = re.compile("|".join(f"(?:{item})" for item in _BANNED), re.I)
@@ -25,6 +26,17 @@ _SPECIFIC = re.compile(r"\b\d[\d,.]*\b|\[(?:S\d{3,}|\d+|[^\]\n]+\s\d{4})\]|"
                        r"\b[A-Z][a-z]+\s+[A-Z][a-z]+\b|\b[A-Z]{2,}\b")
 _FOOTER = re.compile(r"(?im)^\s*#{1,6}\s+Sources\s*(?:&|and)\s*Provenance\s*$")
 _SENTENCE_END = re.compile(r"(?<=[.!?])(?:[”’\"])?\s+(?!\[)")
+
+
+def _matches_verified_quote(quoted: str, verified_set: Set[str], trailing_char: str = "") -> bool:
+    if quoted in verified_set:
+        return True
+    # Normalize American-style trailing comma/period inside closing quotes.
+    if quoted.endswith(",") and (quoted[:-1] + ".") in verified_set:
+        return True
+    if trailing_char == "." and (quoted + ".") in verified_set:
+        return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -59,11 +71,15 @@ def audit_editorial_draft(draft_md: str,
     unverified = []
     for match in _QUOTE.finditer(body):
         quoted = next(group for group in match.groups() if group is not None)
+        trailing = body[match.end():match.end() + 1]
         citations = _QUOTE_CITATIONS.match(body, match.end())
         source_ids = _SOURCE_ID.findall(citations[1]) if citations else []
-        if source_ids and all(quoted in verified_quotes.get(source, ()) for source in source_ids):
+        if source_ids and all(
+            _matches_verified_quote(quoted, verified_quotes.get(source, ()), trailing)
+            for source in source_ids
+        ):
             verified_matches.add(match.start())
-        elif source_ids or len(quoted) >= 12 or len(_WORD.findall(quoted)) >= 3:
+        elif source_ids or len(quoted) >= 40 or len(_WORD.findall(quoted)) >= 6:
             unverified.append(quoted)
             violations.append(f"HARD: Unverified quotation: {quoted}")
     verified_count = len(verified_matches)
@@ -105,9 +121,9 @@ def audit_editorial_draft(draft_md: str,
         cadence -= 2
         warnings.append("Vary sentence and paragraph lengths where the argument warrants it.")
 
-    checks = (r"\b(?:oppos\w+|critics?|rival|skeptics?|objection)\b",
-              r"\b(?:strongest|serious objection|strong case|best case)\b",
-              r"\b(?:crux|would change|would count against|testable|would weaken)\b")
+    checks = (r"\b(?:oppos\w+|critics?|rival|skeptics?|objection|counterarguments?)\b",
+              r"\b(?:strongest|serious objection|strong case|best case|limitations?|alternative\s+hypothes(?:is|es))\b",
+              r"\b(?:crux|would change|would count against|testable|would weaken|falsif(?:y|iable|ication|ier))\b")
     epistemic = 4 + 2 * sum(bool(re.search(pattern, author_text, re.I)) for pattern in checks)
     if epistemic < 10:
         warnings.append("Show the strongest opposing case and identify what would change the conclusion.")

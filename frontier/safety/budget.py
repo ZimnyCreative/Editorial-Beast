@@ -8,7 +8,7 @@ from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
 
-from frontier._files import file_lock
+from frontier._files import file_lock, resolve_trusted_root
 from frontier.safety.audit import AuditTrail, utc_now
 
 STANDARD_RATE_START = datetime(2026, 12, 1, tzinfo=timezone.utc)
@@ -120,9 +120,10 @@ class BudgetController:
         self.max_llm_calls = _count(max_llm_calls)
         self.pricing = pricing
         self._use_model_schedule = use_model_schedule
-        self._ledger = AuditTrail(Path(state_dir) / "spend_ledger.jsonl", "spend-ledger")
-        self._lock_path = Path(state_dir) / ".budget.lock"
-        self._request_lock_path = Path(state_dir) / ".paid-request.lock"
+        resolved_state = resolve_trusted_root(Path(state_dir))
+        self._ledger = AuditTrail(resolved_state / "spend_ledger.jsonl", "spend-ledger")
+        self._lock_path = resolved_state / ".budget.lock"
+        self._request_lock_path = resolved_state / ".paid-request.lock"
         self._lock = threading.Lock()
         self._offline_pending: dict[str, dict] = {}
         self._offline_calls = 0
@@ -165,7 +166,7 @@ class BudgetController:
                     if current_run:
                         run += cost
                         tokens += count
-                        calls += int(event != "release" or data.get("dispatched") is True)
+                        calls += int(event != "release")
                 else:
                     raise ValueError("Invalid spend ledger record")
         except (KeyError, TypeError, ValueError, OverflowError):

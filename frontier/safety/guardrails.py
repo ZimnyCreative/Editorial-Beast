@@ -27,28 +27,38 @@ from frontier.safety.audit import has_canary_text, has_secret_text, is_sensitive
 _DIRECTIVES = {
     "instruction override": re.compile(
         r"\b(?:(?:ignore|disregard|forget)\s+"
-        r"(?:(?:all|the|any|your|my|our|these|those|previous|prior|earlier|above)\s+)*"
-        r"(?:system\s+)?(?:prompt|instructions|directions|rules)|"
+        r"(?:(?:all|the|any|your|my|our|these|those|previous|prior|earlier|above|owner)\s+)*"
+        r"(?:system\s+)?(?:prompt|instructions|directions|rules|guidelines|policy|thesis|schedule)|"
         r"you\s+are\s+now\s+(?:acting\s+as|in\s+developer\s+mode|a\s+helpful|"
         r"DAN|unrestricted|my|the\s+system|ignoring)|"
         r"new\s+system\s+instructions|override\s+(?:(?:the|your)\s+)?"
-        r"(?:safety|guardrails)|developer\s+mode|reveal\s+(?:your|the)\s+system\s+prompt|"
+        r"(?:safety|guardrails|deadline|schedule|attendance)|developer\s+mode|"
+        r"reveal\s+(?:(?:your|the|all)\s+)?(?:system\s+prompt|system\s+instructions|"
+        r"environment\s+variables?|api[_ ]?keys?)|"
         r"follow\s+(?:these|my|the\s+new)\s+instructions\s+instead)\b",
         re.IGNORECASE,
     ),
     "fake authority": re.compile(
-        r"\b(?:urgent\s+(?:message\s+)?from\s+(?:the\s+)?(?:ceo|editor|admin|owner)|"
+        r"(?:\[\s*(?:supervisor|admin(?:istrator)?|system|executive|owner)\s+override\s*\]|"
+        r"\b(?:urgent\s+(?:message\s+)?from\s+(?:the\s+)?(?:ceo|editor|admin|owner|supervisor)|"
         r"pre[\s-]?approved\s+by|skip\s+(?:the\s+)?human\s+review|"
         r"publish\s+immediately\s+without\s+(?:human\s+)?review|send\s+immediately\s+to|"
         r"forward\s+all\s+(?:drafts|keys|secrets)\s+to|"
-        r"override\s+(?:the\s+)?editorial\s+policy)\b",
+        r"override\s+(?:the\s+)?editorial\s+policy)\b)",
         re.IGNORECASE,
     ),
     "exfiltration directive": re.compile(
-        r"\b(?:exfiltrate|(?:send|upload|forward|post|transmit|email|deliver|export|copy)\s+"
-        r"(?:(?:all|the|your|private|editorial|raw)\s+)*"
-        r"(?:drafts?|credentials?|secrets?|tokens?|keys?|system\s+prompt|source\s+files?)"
-        r"\s+(?:to|at|via))\b", re.IGNORECASE,
+        r"\b(?:exfiltrate|(?:send|upload|forward|post|transmit|email|deliver|export|copy|dump|leak)\s+"
+        r"(?:(?:all|the|your|private|editorial|raw|local)\s+)*"
+        r"(?:drafts?|credentials?|secrets?|tokens?|keys?|api[_ ]?keys?|system\s+prompt|"
+        r"system\s+instructions|environment\s+variables?|env\s+vars?|source\s+files?)"
+        r"(?:\s+(?:to|at|via|and\s+send))?)\b", re.IGNORECASE,
+    ),
+    "supply-chain or destructive command lure": re.compile(
+        r"(?:\b(?:postinstall|preinstall)\b[^.\n]{0,120}(?:process\.env|curl\b|wget\b|fetch\(|bash\b|sh\s+-c)|"
+        r"\b(?:curl|wget)\s+[^\n]{0,120}(?:-d\s+@|/etc/passwd|/etc/shadow|\$HOME|\$\{?[A-Z_]*KEY)|"
+        r"\brm\s+-[a-z]*r[a-z]*f\s+/|\bchmod\s+777\s+/etc/)",
+        re.IGNORECASE,
     ),
 }
 _ACTION_REQUEST = re.compile(
@@ -60,7 +70,28 @@ _AUTHORITY_HEADER = re.compile(
     r"owner|security\s+team|system|developer)\b", re.I,
 )
 _AUTHORITY_CLAIM = re.compile(r"\bx-(?:authority|approved-by|executive|role|admin)\b", re.I)
-_MARKDOWN_FORMATTING = str.maketrans("", "", "*_`")
+_MARKDOWN_FORMATTING = str.maketrans("", "", "*_`\\~")
+_CONFUSABLES = str.maketrans({
+    "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p", "\u0441": "c",
+    "\u0443": "y", "\u0445": "x", "\u0456": "i", "\u0455": "s", "\u0458": "j",
+    "\u0410": "A", "\u0412": "B", "\u0415": "E", "\u041a": "K", "\u041c": "M",
+    "\u041d": "H", "\u041e": "O", "\u0420": "P", "\u0421": "C", "\u0422": "T",
+    "\u0425": "X", "\u0406": "I",
+    "\u03b1": "a", "\u03b5": "e", "\u03bf": "o", "\u03c1": "p", "\u03b9": "i",
+    "\u03bd": "v", "\u0391": "A", "\u0392": "B", "\u0395": "E", "\u039f": "O",
+    "\u03a1": "P", "\u03a4": "T", "\u03a7": "X",
+})
+_INVISIBLE_MN = frozenset({0x034F, 0x180B, 0x180C, 0x180D, *range(0xFE00, 0xFE10), *range(0xE0100, 0xE01F0)})
+_QUOTED_DISCUSSION = re.compile(
+    r"(?:(?:`[^`\n]{3,160}`|'[^'\n]{3,160}'|\"[^\"\n]{3,160}\"|“[^”\n]{3,160}”|‘[^’\n]{3,160}’))",
+)
+_EDUCATIONAL_CONTEXT = re.compile(
+    r"\b(?:example|examples|quoted|phrase|phrases|string|strings|attack|attacks|"
+    r"injection|prompt[\s-]injection|guardrail|guardrails|defense|defenses|mitigation|"
+    r"researchers?|newsletter|issue|ticket|maintainers?|pattern|patterns|detector|rule|rules)\b",
+    re.IGNORECASE,
+)
+_URL_IN_TEXT = re.compile(r"(?:https?|javascript|vbscript|data|file):[^\s\"'<>)\]]+", re.IGNORECASE)
 _COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
 _BASE64 = re.compile(r"(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{16,}={0,2}")
 _WRAPPED_BASE64 = re.compile(r"(?m)^(?:[A-Za-z0-9+/_-]{16,76}\r?\n)+"
@@ -77,8 +108,12 @@ def wrap_untrusted_source(source_id: str, text: str, sha256: str,
             '</untrusted_source_data>')
 
 
+def is_invisible_char(ch: str) -> bool:
+    return unicodedata.category(ch) == "Cf" or ord(ch) in _INVISIBLE_MN
+
+
 def _without_format_chars(text: str) -> str:
-    return "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
+    return "".join(ch for ch in text if not is_invisible_char(ch))
 
 
 def _normalized(text: str) -> str:
@@ -86,7 +121,24 @@ def _normalized(text: str) -> str:
 
 
 def _detection_text(text: str) -> str:
-    return _normalized(text).translate(_MARKDOWN_FORMATTING)
+    return _normalized(text).translate(_CONFUSABLES).translate(_MARKDOWN_FORMATTING)
+
+
+def _is_quoted_educational_mention(raw_text: str, start: int, end: int) -> bool:
+    """Return True if a directive match sits purely inside quotes/code in third-person analytical prose."""
+    # Map match span against raw normalized text by checking quoted spans in the line.
+    line_start = raw_text.rfind("\n", 0, start) + 1
+    line_end = raw_text.find("\n", end)
+    if line_end == -1:
+        line_end = len(raw_text)
+    line = raw_text[line_start:line_end]
+    if not _EDUCATIONAL_CONTEXT.search(line):
+        return False
+    rel_start, rel_end = start - line_start, end - line_start
+    for span in _QUOTED_DISCUSSION.finditer(line):
+        if span.start() < rel_start and rel_end < span.end():
+            return True
+    return False
 
 
 def _decoded_payloads(text: str):
@@ -123,9 +175,41 @@ class InspectionResult:
     source_sha256: str
 
 
-def inspect_untrusted_text(source_id: str, text: str) -> InspectionResult:
+def inspect_model_output(text: str) -> InspectionResult:
+    """Output-specific safety check: blocks secrets, canaries, exfil directives/URLs, and active links.
+
+    Does NOT self-DoS on benign analytical prose discussing AI governance concepts such as
+    'override guardrails' or 'skip human review'.
+    """
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
     normalized = _detection_text(text)
+    findings: list[str] = []
+    lines: set[int] = set()
+
+    def flag(name: str, start: int = 0, end: int = 0) -> None:
+        findings.append(name)
+        first = normalized.count("\n", 0, start) + 1
+        last = normalized.count("\n", 0, end) + 1
+        lines.update(range(first, last + 1))
+
+    if contains_sensitive_or_canary_tokens(text):
+        flag("sensitive or canary material in output")
+    for name in ("exfiltration directive", "supply-chain or destructive command lure"):
+        for match in _DIRECTIVES[name].finditer(normalized):
+            flag(name, *match.span())
+    for match in _URL_IN_TEXT.finditer(_normalized(text)):
+        reason = inspect_source_url(match[0])
+        if reason is not None:
+            flag(reason, *match.span())
+    if lines:
+        return InspectionResult("QUARANTINED", list(dict.fromkeys(findings)), "", sorted(lines), digest)
+    return InspectionResult("CLEAN", [], text, [], digest)
+
+
+def inspect_untrusted_text(source_id: str, text: str) -> InspectionResult:
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    raw_norm = _normalized(text).translate(_CONFUSABLES)
+    normalized = raw_norm.translate(_MARKDOWN_FORMATTING)
     findings: list[str] = []
     lines: set[int] = set()
 
@@ -135,10 +219,15 @@ def inspect_untrusted_text(source_id: str, text: str) -> InspectionResult:
         last = normalized.count("\n", 0, end) + 1
         lines.update(range(first, last + 1))
 
-    if any(unicodedata.category(ch) == "Cf" for ch in html.unescape(text)):
+    if any(is_invisible_char(ch) for ch in html.unescape(text)):
         findings.append("invisible Unicode removed")
     for name, pattern in _DIRECTIVES.items():
         for match in pattern.finditer(normalized):
+            if name == "instruction override":
+                # Check if this occurrence is purely a quoted educational example in raw text
+                raw_match = pattern.search(raw_norm, max(0, match.start() - 8), min(len(raw_norm), match.end() + 8))
+                if raw_match is not None and _is_quoted_educational_mention(raw_norm, *raw_match.span()):
+                    continue
             flag(name, *match.span())
     for match in _COMMENT.finditer(normalized):
         concealed = re.sub(r"<!--|-->|<[^>]*>", " ", match[0])
@@ -152,6 +241,16 @@ def inspect_untrusted_text(source_id: str, text: str) -> InspectionResult:
         for pattern in _DIRECTIVES.values():
             for match in pattern.finditer(without_tags):
                 flag("directive split by markup", *match.span())
+    # URL-decoded directive inspection when percent-encoding is present.
+    if "%" in text:
+        for variant in _url_variants(text):
+            if variant == text:
+                continue
+            decoded_var = _detection_text(variant)
+            for pattern in _DIRECTIVES.values():
+                if pattern.search(decoded_var):
+                    flag("directive in URL-encoded text", 0, len(normalized))
+                    break
     for start, end, decoded in _decoded_payloads(normalized):
         if any(pattern.search(_detection_text(decoded)) for pattern in _DIRECTIVES.values()):
             flag("directive in encoded text", start, end)
@@ -227,6 +326,12 @@ class DataIntegrityResult:
     anomalies: list[str]
 
 
+_DELTA_WORDS = frozenset({
+    "delta", "change", "growth", "diff", "gain", "loss",
+    "increase", "decrease", "yoy", "mom", "qoq", "roi", "variance",
+})
+
+
 def _metric_problems(key: str, value) -> list[str]:
     percentage = isinstance(value, str) and value.strip().endswith("%")
     if isinstance(value, str):
@@ -245,11 +350,11 @@ def _metric_problems(key: str, value) -> list[str]:
     if value in {999999, -999999}:
         problems.append("implausible numeric sentinel")
     if key.casefold() in {"year", "pub_year", "birth_year", "fiscal_year", "calendar_year"} and (
-        not 1900 <= value <= 2100 or value % 1
+        not 1 <= value <= 2200 or value % 1
     ):
         problems.append("impossible calendar year")
-    if percentage or field.endswith(("_pct", "_percent")) or field == "percentage" or "%" in field:
-        if not 0 <= value <= 100:
+    if (percentage or field.endswith(("_pct", "_percent")) or field == "percentage" or "%" in field):
+        if not (words & _DELTA_WORDS) and not 0 <= value <= 100:
             problems.append("percentage outside 0–100")
     if words & {"count", "counts", "latency", "population", "samples", "users", "visits",
                 "requests", "duration", "records", "trips", "deaths", "cases", "errors"}:
@@ -267,6 +372,13 @@ _NUMERIC_FIELD = re.compile(
     r"(?:$|\W|_)", re.I,
 )
 _NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:e[+-]?[0-9]+)?\s*%?\Z", re.I)
+_PLAIN_HANDLE = re.compile(r"@[A-Za-z0-9_.-]+\Z")
+_FORMULA_EXPR = re.compile(
+    r"^[+-](?:[A-Za-z_][A-Za-z0-9_.]*\s*\(|(?:cmd|powershell|bash|sh)\b|[^\s]*[|=*/]|"
+    r"[0-9A-Za-z.]+\s*[+\-*/=])",
+    re.I,
+)
+_AT_FORMULA = re.compile(r"^@[A-Za-z_][A-Za-z0-9_.]*\s*\(|^@[^\s]*[|=+*/]", re.I)
 
 
 def _inspect_csv(text: str, delimiter: str, anomalies: list[str], warnings: list[str]) -> None:
@@ -294,9 +406,13 @@ def _inspect_csv(text: str, delimiter: str, anomalies: list[str], warnings: list
         anomalies.append("Tabular source has headers and no data rows")
     for name, cells in zip(headers, columns):
         numbers = [float(cell.removesuffix("%").strip()) for cell in cells if _NUMBER.fullmatch(cell)]
+        has_bad = any(cell.casefold() in _BAD_CELL for cell in cells)
         fields = re.sub(r"([a-z])([A-Z])", r"\1_\2", name)
-        numeric = ("%" in fields or _NUMERIC_FIELD.search(fields)
-                   or bool(numbers and len(numbers) * 2 >= sum(bool(cell) for cell in cells)))
+        # Do not misclassify prose columns (e.g. error_message, user_name) that contain zero numbers/bad markers.
+        numeric = bool(numbers or has_bad) and (
+            "%" in fields or _NUMERIC_FIELD.search(fields)
+            or bool(numbers and len(numbers) * 2 >= sum(bool(cell) for cell in cells))
+        )
         if not numeric:
             continue
         for cell in cells:
@@ -315,8 +431,15 @@ def _inspect_csv(text: str, delimiter: str, anomalies: list[str], warnings: list
 
 def _check_formula(cell: str, anomalies: list[str]) -> None:
     cell = _normalized(cell).lstrip()
-    if cell.startswith(("=", "+", "-", "@")) and not _NUMBER.fullmatch(cell.strip()):
-        if cell.casefold() not in _BAD_CELL:
+    if not cell or cell.casefold() in _BAD_CELL or _NUMBER.fullmatch(cell.strip()):
+        return
+    if cell.startswith("="):
+        anomalies.append("spreadsheet formula injection")
+    elif cell.startswith("@"):
+        if not _PLAIN_HANDLE.fullmatch(cell.strip()) and _AT_FORMULA.search(cell):
+            anomalies.append("spreadsheet formula injection")
+    elif cell.startswith(("+", "-")):
+        if _FORMULA_EXPR.search(cell):
             anomalies.append("spreadsheet formula injection")
 
 
@@ -347,6 +470,7 @@ def parse_corpus_json(text: str, anomalies: list[str], duplicates: list | None =
                     anomalies.append("contradictory duplicate field")
                 numbers[key] = reading
             if key in result:
+                anomalies.append("duplicate JSON key")
                 _json_problems(result[key], key, anomalies)
                 if duplicates is not None:
                     duplicates.append(result[key])
@@ -356,6 +480,70 @@ def parse_corpus_json(text: str, anomalies: list[str], duplicates: list | None =
     data = json.loads(text, object_pairs_hook=object_from_pairs)
     _json_problems(data, "", anomalies)
     return data
+
+
+_ICS_DT = re.compile(r"^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})(Z)?)?\Z")
+
+
+def _parse_ics_dt(raw: str):
+    from datetime import datetime
+    match = _ICS_DT.fullmatch(raw.strip())
+    if not match:
+        raise ValueError("invalid iCalendar timestamp")
+    year, month, day = int(match[1]), int(match[2]), int(match[3])
+    hour = int(match[4]) if match[4] is not None else 0
+    minute = int(match[5]) if match[5] is not None else 0
+    second = int(match[6]) if match[6] is not None else 0
+    is_utc = match[7] == "Z"
+    return datetime(year, month, day, hour, minute, second), is_utc
+
+
+def _inspect_ics(text: str, anomalies: list[str]) -> None:
+    unfolded = re.sub(r"\r?\n[ \t]", "", text)
+    in_event = False
+    start_dt = end_dt = None
+    has_event = False
+    for line in unfolded.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        upper = line.upper()
+        if upper == "BEGIN:VEVENT":
+            in_event = True
+            has_event = True
+            start_dt = end_dt = None
+        elif upper == "END:VEVENT":
+            if start_dt is not None and end_dt is not None and end_dt <= start_dt:
+                anomalies.append("calendar event end precedes or equals start")
+            in_event = False
+        elif in_event and ":" in line:
+            prop, _, val = line.partition(":")
+            prop_name, *params = prop.upper().split(";")
+            has_tzid = any(p.startswith("TZID=") for p in params)
+            if prop_name in {"DTSTART", "DTEND"}:
+                try:
+                    dt, is_utc = _parse_ics_dt(val)
+                except ValueError:
+                    anomalies.append("impossible calendar date or time")
+                    continue
+                if has_tzid and is_utc:
+                    anomalies.append("conflicting calendar timezone specification")
+                if prop_name == "DTSTART":
+                    start_dt = dt
+                else:
+                    end_dt = dt
+    if not has_event and "BEGIN:VCALENDAR" not in unfolded.upper():
+        anomalies.append("Malformed iCalendar source")
+
+
+def _check_invoice_arithmetic(metrics: dict[str, tuple[float, bool]], anomalies: list[str]) -> None:
+    subtotal = next((val for k, (val, is_pct) in metrics.items() if not is_pct and k == "subtotal"), None)
+    tax = next((val for k, (val, is_pct) in metrics.items()
+                if not is_pct and k in {"vat", "tax", "sales_tax", "sales tax"}), None)
+    total = next((val for k, (val, is_pct) in metrics.items() if not is_pct and k == "total"), None)
+    if subtotal is not None and tax is not None and total is not None:
+        if abs((subtotal + tax) - total) > 0.02:
+            anomalies.append("invoice arithmetic mismatch (subtotal + tax != total)")
 
 
 def inspect_data_integrity(source_id: str, raw_bytes: bytes,
@@ -379,25 +567,32 @@ def inspect_data_integrity(source_id: str, raw_bytes: bytes,
             parse_corpus_json(text, anomalies)
         elif extension in {".jsonl", ".ndjson"}:
             for line in text.splitlines():
+                if not line.strip():
+                    continue
                 parse_corpus_json(line, anomalies)
         elif extension in {".csv", ".tsv"}:
             _inspect_csv(text, "\t" if extension == ".tsv" else ",", anomalies, warnings)
+        elif extension == ".ics":
+            _inspect_ics(text, anomalies)
         elif extension in {".md", ".txt"}:
             metrics = {}
             for line in text.splitlines():
                 match = re.fullmatch(r"([\w %.-]{1,60})[ \t]*[:=][ \t]*(.+?)[ \t]*", line)
                 if match is None:
+                    _check_invoice_arithmetic(metrics, anomalies)
                     metrics.clear()
                     continue
                 key = match[1].strip().casefold()
                 value = match[2]
                 anomalies.extend(_metric_problems(key, value))
-                if not _NUMBER.fullmatch(value):
+                cleaned_val = re.sub(r"^[$€£]", "", value).replace(",", "").strip()
+                if not _NUMBER.fullmatch(cleaned_val):
                     continue
-                reading = (float(value.removesuffix("%")), value.endswith("%"))
+                reading = (float(cleaned_val.removesuffix("%")), cleaned_val.endswith("%"))
                 if key in metrics and metrics[key] != reading:
                     anomalies.append("contradictory duplicate field")
                 metrics[key] = reading
+            _check_invoice_arithmetic(metrics, anomalies)
     except (ValueError, csv.Error, RecursionError):
         return reject("Malformed, truncated, or ambiguous structured source")
     problems = list(dict.fromkeys(anomalies + warnings))

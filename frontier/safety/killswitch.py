@@ -11,9 +11,15 @@ from typing import NamedTuple
 from uuid import uuid4
 
 from frontier._files import (
-    assert_path_within, atomic_write, canonical_json, directory_fd, file_lock, safe_component,
+    assert_path_within,
+    atomic_write,
+    canonical_json,
+    directory_fd,
+    file_lock,
+    resolve_trusted_root,
+    safe_component,
 )
-from frontier.safety.audit import GENESIS, redact_secrets, utc_now
+from frontier.safety.audit import GENESIS, AuditTrail, redact_secrets, utc_now
 
 
 class KillSwitchTripped(RuntimeError):
@@ -36,17 +42,25 @@ class _Trip(NamedTuple):
 
 class KillSwitch:
     def __init__(self, state_dir: Path, repo_root: Path | None = None):
-        self.tripwire = Path(state_dir).absolute() / "KILL_SWITCH"
+        self.state_dir = resolve_trusted_root(Path(state_dir))
+        self.tripwire = self.state_dir / "KILL_SWITCH"
         paths = [self.tripwire]
         if repo_root is not None:
-            root_wire = Path(repo_root).absolute() / "KILL_SWITCH"
+            root_wire = resolve_trusted_root(Path(repo_root)) / "KILL_SWITCH"
             if root_wire != self.tripwire:
                 paths.append(root_wire)
         self._paths = tuple(paths)
+        self._operator_audit = AuditTrail(self.state_dir / "operator_audit.jsonl", "operator")
         self._lock = threading.RLock()
         self._event = threading.Event()
         self._last: _Trip | None = None
         self._generation = 0
+
+    def _audit_operator(self, event: str, data: dict) -> None:
+        try:
+            self._operator_audit.append("operator", event, "kill_switch", data)
+        except (OSError, RuntimeError, ValueError):
+            pass
 
     def trip(self, reason: str, trigger: str = "programmatic") -> None:
         reason = redact_secrets(reason.strip() or "Operator requested stop")
@@ -61,22 +75,41 @@ class KillSwitch:
             pass
         except (OSError, ValueError):
             raise RuntimeError("Run stopped, but the kill tripwire could not be persisted") from None
+        self._audit_operator("kill_tripped", {"trigger": trigger, "reason": reason})
 
-    def clear(self) -> None:
-        """Archive tripwires on explicit operator reset."""
+    def clear(self, *, actor: str = "operator") -> None:
+        """Archive tripwires into state_dir/tripwire_archive/ on explicit operator reset."""
+        archive_dir = self.state_dir / "tripwire_archive"
+        archived: list[str] = []
         with self._lock:
-            for path in self._paths:
+            for index, path in enumerate(self._paths):
                 try:
                     with directory_fd(path.parent) as parent:
                         info = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
                         if stat.S_ISDIR(info.st_mode):
                             raise ValueError("Move the directory tripwire before clearing the stop")
-                        archive = f"{path.name}.{uuid4().hex}_old"
-                        os.rename(path.name, archive, src_dir_fd=parent, dst_dir_fd=parent)
+                        archive_name = f"KILL_SWITCH.{index}.{uuid4().hex}_old"
+                        with directory_fd(archive_dir, create=True) as dst:
+                            try:
+                                os.rename(path.name, archive_name, src_dir_fd=parent, dst_dir_fd=dst)
+                            except OSError:
+                                # Cross-device or restricted rename fallback: read if regular, archive, unlink.
+                                raw = b"symlink or non-regular tripwire archived\n"
+                                if stat.S_ISREG(info.st_mode):
+                                    fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+                                    try:
+                                        raw = os.read(fd, 4096)
+                                    finally:
+                                        os.close(fd)
+                                atomic_write(archive_dir / archive_name, raw, exclusive=True)
+                                os.unlink(path.name, dir_fd=parent)
+                            os.fsync(dst)
                         os.fsync(parent)
+                        archived.append(archive_name)
                 except FileNotFoundError:
                     continue
             self._event.clear()
+        self._audit_operator("kill_cleared", {"actor": actor, "archived": archived})
 
     def _remember(self, trip: _Trip) -> None:
         if not self._event.is_set():
@@ -207,6 +240,7 @@ def quarantine_run(run_id, output_dir, audit, monitor, stage, action, reason, tr
             "run_id": run_id, "status": "KILLED", "trigger": trigger, "reason": reason,
             "halted_stage": stage, "halted_action": action, "ts_utc": utc_now(),
             "quarantined_files": quarantined_files,
+            **({"audit_path": str(audit.path)} if audit is not None else {}),
         })
         head = GENESIS
         if audit is not None:

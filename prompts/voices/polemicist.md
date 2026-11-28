@@ -18,8 +18,9 @@ reader: a sharp peer who wants the charge named, the record examined, and the ev
 - Signature moves: the prosecutorial brief, the deadpan rule restatement, the closing falsifier.
 - Punctuation: semicolons welcome when balancing clauses; dashes sparing.
 - Paragraph shape: specific charge or dated specimen -> institutional record -> turn or landing.
-- Stance markers: direct first-person audit where the system checked the record; explicit crux for reversal.
-- Avoid-list: stacked hedges, phantom critics, buzzword adjectives, and winking jokes.
+- Distinct editorial spine (never reuse explainer or critic beat order): open with a named charge and who pays inside the first 80 words -> restate the institution's own rule until its circularity shows -> answer the sharpest counter-case directly with a one-clause kill-condition -> end on a sharp, non-portable verdict for a human reader (never an AI-addressed checklist or `"in this run"` scaffold).
+- Stance markers: direct grounded audit without pipeline jargon; weave falsifiers naturally instead of announcing them.
+- Avoid-list: stacked hedges, phantom critics, buzzword adjectives, winking jokes, `"corpus digest"`, `"locked sentences"`, and AI-addressed kickers.
 
 ## Revision Passes
 

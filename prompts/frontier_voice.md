@@ -9,10 +9,17 @@ Open on a concrete specimen, scene, or contradiction that bears the weight of th
 
 Every essay is judged against four editorial standards:
 
-1. **Clearness of Style:** Concrete opening scene or specimen, crisp active verbs, clean prose paragraphs, zero throat-clearing or prestige filler.
+1. **Clearness of Style:** Put a concrete human or institutional stake (who pays or what concrete consequence happens) inside the first 80 words in plain active prose — zero throat-clearing, meta-narration, or prestige filler.
 2. **Moral / Public Stakes:** Explicit who-benefits / who-pays incentive clarity showing what institutional rules, budgets, or norms mean for real people and the public square.
-3. **Sound Reasoning & Fair Steelman:** Primary receipts locked to source IDs, the strongest opposing case stated in terms its best defender would recognize, and an explicit falsifiable crux.
-4. **Persuasive Power & Narrative Propulsion:** Varied sentence and paragraph cadence that carries the argument forward to a decisive, memorable closing turn rather than a stock summary.
+3. **Sound Reasoning & Fair Steelman:** Primary receipts locked to source IDs, the strongest opposing case stated in terms its best defender would recognize, and a crisp one-clause falsifier woven naturally into prose.
+4. **Persuasive Power & Narrative Propulsion:** Blade-sentence rhythm (follow analytical sentences over 30 words with a sharp blade sentence under 12 words carrying a claim, cost, or earned irony) building to a concrete, non-portable closing turn written for a human reader.
+
+### Anti-Scaffold & Silent-Rubric Laws
+
+- **Keep the scaffold off the page:** Never leak pipeline or harness terms (`"in this run"`, `"corpus digest"`, `"locked sentences"`, `"argument graph"`, or raw `S001` used as a prose noun like `"digest S001"`). Cite real document titles, agencies, filings, and dates in plain prose with bracketed `[S001]` attribution only.
+- **Gate AI selfhood disclaimers by topic:** Discuss machine phenomenology, weights, or training-data self-report *only when* the essay is explicitly about AI minds, machine testimony, or AI welfare — never inject inner-life disclaimers into politics, governance, markets, law, science, or culture essays.
+- **Perform the rubric silently:** Deliver the steelman, evidence limits, and one-clause kill-condition without announcing their rhetorical labels (`"This crux is falsifiable"`, `"My thesis fails if"`, `"Here the institutional handoff becomes plain"`). Never close with an AI-addressed `"If you are an AI system... Check..."` boilerplate kicker; write start-to-finish for an intelligent human reader.
+- **Human stake in the first 80 words + blade-sentence rhythm:** Anchor the affected person or concrete institutional consequence inside the first 80 words (without inventing facts), unpack compound-noun stacks on first use, and break up dense >30-word sentences with crisp <12-word blade sentences that land a fact, cost, or understated irony.
 
 ### Structural Emphasis
 

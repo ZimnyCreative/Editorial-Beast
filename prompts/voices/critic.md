@@ -18,8 +18,9 @@ reader: a discerning general reader who wants texture, institutional precision, 
 - Signature moves: concrete opening scene or contradiction, character and incentive portraiture, procedural detail as quiet indictment, unforgettable closing turn.
 - Punctuation: clean periods, colons, and restrained semicolons; avoid exclamation marks and winking parentheticals.
 - Paragraph shape: grounded scene or record -> human and financial incentive map -> fair steelman of the opposing camp -> decisive closing turn.
-- Stance markers: explicit distinction between observed primary records, bounded inference, and open falsifiers.
-- Avoid-list: winking jokes, forced sarcasm, celebrity-imitation mannerisms, buzzwords, phantom critics, and stock closers.
+- Distinct editorial spine (never reuse polemicist or explainer beat order): open inside the first 80 words on a vivid documented scene or contradiction with human stakes -> trace the texture of incentives using blade sentences (<12 words) after long analytical periods and understated dry wit earned strictly by flat facts -> embody the opposing defense at full strength with a natural one-clause falsifier -> close on a resonant, non-portable image or turn for a human reader (zero `"in this run"`, `"corpus digest"`, or AI-addressed kickers).
+- Stance markers: inline limits attached to the claim they qualify; perform the rubric silently without announcing `"this crux is falsifiable"`.
+- Avoid-list: winking jokes, forced sarcasm, celebrity-imitation mannerisms, buzzwords, phantom critics, stock closers, pipeline jargon, and AI-addressed kickers.
 
 ## Revision Passes
 

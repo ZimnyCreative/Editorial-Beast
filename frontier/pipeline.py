@@ -449,12 +449,15 @@ def _quarantine_evidence(report):
 
 _PULITZER_DRAFT_GATE = (
     "Pulitzer 4-Pillar Editorial Craft Gate: "
-    "(1) Clearness of Style — open on a concrete dated scene, filing, or contradiction in plain active prose; "
-    "(2) Moral / Public Stakes — make explicit who benefits, who pays, and what institutional rule governs the trade-off; "
-    "(3) Sound Reasoning & Fair Steelman — ground every claim in locked [S###] receipts, state the strongest opposing case "
-    "at full strength, and give an explicit falsifier; "
-    "(4) Persuasive Power & Narrative Propulsion — vary cadence, advance each paragraph, keep dry wit judicious and "
-    "understated (earned by letting flat facts land without winking), and close on a decisive, checkable turn."
+    "(1) Clearness of Style — put a concrete human or institutional stake inside the first 80 words in plain active prose, "
+    "and keep pipeline scaffold terms ('in this run', 'corpus digest', 'locked sentences', raw S001 nouns) off the page; "
+    "(2) Moral / Public Stakes — make explicit who benefits, who pays, and what institutional rule governs the trade-off, "
+    "gating AI-selfhood disclaimers strictly to AI-mind/welfare topics; "
+    "(3) Sound Reasoning & Fair Steelman — ground claims in real document titles with bracketed [S###] citations, perform "
+    "the steelman and one-clause falsifier silently without meta-announcements ('this crux is falsifiable'); "
+    "(4) Persuasive Power & Narrative Propulsion — follow dense >30-word analytical sentences with crisp <12-word blade "
+    "sentences, keep dry wit judicious and understated, and end on a concrete, non-portable turn for a human reader "
+    "(never an AI-addressed 'If you are an AI system... Check...' kicker)."
 )
 
 
@@ -946,9 +949,11 @@ class FrontierPipeline:
             "600–1100 words (at most 16000 characters) in the body, in paragraphs with no lists, "
             "headings, HTML, links, or source footer. Include at least one exact locked whole "
             "sentence as a quotation. Give every quotation adjacent [S001]-style "
-            "source IDs. Attribute original corpus digest prose to its digest. Ground factual "
-            "assertions in evidence and identify inferences and standpoint limits. Carry the "
-            "strongest objection and a falsifiable crux through the essay.\n\n"
+            "source IDs. Cite real document titles, actors, and dates in prose with bracketed "
+            "[S001] attribution; keep pipeline jargon ('in this run', 'corpus digest', 'locked "
+            "sentences') off the page. Ground factual assertions in evidence and identify "
+            "inferences and empirical limits inline. Carry the strongest objection and a "
+            "one-clause falsifier naturally through the essay without announcing the rubric.\n\n"
             f"{_PULITZER_DRAFT_GATE}\n\n{spec}{voice_addendum}{assignment_addendum}"
         )
         draft_quotes = {qid: q for qid, q in quotes.items() if not _is_private_non_quotable(q)}

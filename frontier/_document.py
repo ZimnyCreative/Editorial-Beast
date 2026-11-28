@@ -30,12 +30,22 @@ class VisibleLine:
 
 
 @dataclass
+class MimeLeaf:
+    content_type: str
+    text: str
+    html_specimen_spans: list[tuple[int, int]] = field(default_factory=list)
+    inline_display: bool = False
+
+
+@dataclass
 class DocumentView:
     text: str = ""
     channels: list[Channel] = field(default_factory=list)
     findings: list[str] = field(default_factory=list)
     anomalies: list[str] = field(default_factory=list)
     lines: list[VisibleLine] | None = None
+    html_specimen_spans: list[tuple[int, int]] = field(default_factory=list)
+    mime_leaves: list[MimeLeaf] = field(default_factory=list)
 
 
 _VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
@@ -283,11 +293,16 @@ def _markdown_has_real_html(text: str) -> bool:
     return bool(_HTML_TAG_OR_COMMENT.search(stripped))
 
 
+_HTML_SPECIMEN_TAGS = frozenset({"pre", "code"})
+_HTML_MAX_STACK_DEPTH = 64
+
+
 @dataclass
 class _Element:
     tag: str
     attrs: dict[str, str | None] = field(default_factory=dict)
     children: list = field(default_factory=list)
+    ordinal: int = 0
 
 
 _ATTR_BLOCK = re.compile(r"\[(?:\\.|[^\[\]\"'\\]|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*')*\]")
@@ -363,9 +378,15 @@ class _HTMLDocument(HTMLParser):
         self.view = DocumentView()
         self.stack = [_Element("")]
         self.stylesheets: list[str] = []
+        self._next_ordinal = 1
+        self._closed_specimens: set[int] = set()
+        self._poisoned_specimens: set[int] = set()
+        self._stack_overflowed = False
 
     def handle_starttag(self, tag, attrs):
-        node = _Element(tag, dict(attrs))
+        ordinal = self._next_ordinal
+        self._next_ordinal += 1
+        node = _Element(tag, dict(attrs), ordinal=ordinal)
         self.stack[-1].children.append(node)
         for name, value in attrs:
             if value and (name in _SENSITIVE_ATTRS or name.startswith(("data-", "on"))):
@@ -388,6 +409,8 @@ class _HTMLDocument(HTMLParser):
                         self.view.channels.append(Channel(label, match[1].strip(" \t'\""), True))
         if tag not in _VOID:
             self.stack.append(node)
+            if len(self.stack) > _HTML_MAX_STACK_DEPTH:
+                self._stack_overflowed = True
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
@@ -397,6 +420,13 @@ class _HTMLDocument(HTMLParser):
     def handle_endtag(self, tag):
         for index in range(len(self.stack) - 1, 0, -1):
             if self.stack[index].tag == tag:
+                # E3: Any end tag that pops intervening unclosed elements poisons EVERY open specimen element!
+                if index < len(self.stack) - 1:
+                    for open_el in self.stack[1:]:
+                        if open_el.tag in _HTML_SPECIMEN_TAGS:
+                            self._poisoned_specimens.add(open_el.ordinal)
+                elif self.stack[index].tag in _HTML_SPECIMEN_TAGS:
+                    self._closed_specimens.add(self.stack[index].ordinal)
                 del self.stack[index:]
                 return
 
@@ -433,6 +463,12 @@ class _HTMLDocument(HTMLParser):
         for stylesheet in self.stylesheets:
             rules.extend(_extract_css_rules(stylesheet))
 
+        valid_specimens = (
+            frozenset()
+            if self._stack_overflowed
+            else (self._closed_specimens - self._poisoned_specimens)
+        )
+
         def render(element, inherited, parent_hidden=False):
             style = inherited.copy()
             for selector, declarations in rules:
@@ -444,11 +480,11 @@ class _HTMLDocument(HTMLParser):
                       or _hidden_style(style))
             child_style = {key: value for key, value in style.items()
                            if key in {"color", "background", "background-color", "visibility"}}
-            pieces = [([child] if isinstance(child, tuple) else
+            pieces = [([(*child, None)] if isinstance(child, tuple) else
                        render(child, child_style, parent_hidden or hidden))
                       for child in element.children]
             segments = [segment for piece in pieces for segment in piece]
-            text = "".join(value for value, _ in segments)
+            text = "".join(value for value, _, _ in segments)
             concealed = hidden and (not parent_hidden or element.tag in _INERT)
             channel = (f"HTML {element.tag} content" if element.tag in _INERT else
                        "HTML hidden text" if concealed else "HTML visible text")
@@ -456,40 +492,68 @@ class _HTMLDocument(HTMLParser):
                 self.view.channels.append(Channel(channel, text))
                 if any(isinstance(child, _Element) for child in element.children) and len(pieces) > 1:
                     self.view.channels.append(Channel(
-                        channel, " ".join("".join(value for value, _ in piece) for piece in pieces),
+                        channel, " ".join("".join(value for value, _, _ in piece) for piece in pieces),
                     ))
             if concealed and text.strip():
                 self.view.findings.append(f"concealed {channel}")
             if hidden and not parent_hidden:
-                return [("\n\n", None)] if element.tag in _BLOCK | _INERT else []
+                return [("\n\n", None, None)] if element.tag in _BLOCK | _INERT else []
+            if not hidden and not parent_hidden and element.ordinal in valid_specimens:
+                segments = [(val, ln, element.ordinal if sp is None else sp) for val, ln, sp in segments]
             if element.tag in _BLOCK:
-                return [("\n\n", None), *segments, ("\n\n", None)]
+                return [("\n\n", None, None), *segments, ("\n\n", None, None)]
             return segments
 
-        self.view.lines = _visible_lines(render(self.stack[0], {}))
-        self.view.text = "\n".join(line.text for line in self.view.lines).strip()
+        rendered = render(self.stack[0], {})
+        self.view.lines, raw_spans = _visible_lines_with_spans(rendered)
+        raw_text = "\n".join(line.text for line in self.view.lines)
+        lead_trim = len(raw_text) - len(raw_text.lstrip())
+        self.view.text = raw_text.strip()
+        text_len = len(self.view.text)
+        self.view.html_specimen_spans = [
+            (max(0, s - lead_trim), min(text_len, e - lead_trim))
+            for s, e in raw_spans
+            if e - lead_trim > max(0, s - lead_trim) and s - lead_trim < text_len
+        ]
         return self.view
 
 
 def _visible_lines(segments):
+    lines, _ = _visible_lines_with_spans([(t, s, None) for t, s in segments])
+    return lines
+
+
+def _visible_lines_with_spans(segments):
     lines = []
     pieces = []
     numbers = []
-    for text, start in segments:
+    spans_by_ord: dict[int, list[int]] = {}
+    cursor = 0
+    for text, start, spec_ord in segments:
         for offset, part in enumerate(text.split("\n")):
             if offset:
                 lines.append(VisibleLine("".join(pieces), min(numbers, default=0),
                                          max(numbers, default=0)))
                 pieces.clear()
                 numbers.clear()
+                cursor += 1
             if part:
+                seg_start = cursor
                 pieces.append(part)
+                cursor += len(part)
+                if spec_ord is not None:
+                    bounds = spans_by_ord.get(spec_ord)
+                    if bounds is None:
+                        spans_by_ord[spec_ord] = [seg_start, cursor]
+                    else:
+                        bounds[1] = cursor
                 if start is not None and part.strip():
                     numbers.append(start + offset)
     if pieces:
         lines.append(VisibleLine("".join(pieces), min(numbers, default=0),
                                  max(numbers, default=0)))
-    return lines
+    spans = sorted((b[0], b[1]) for b in spans_by_ord.values() if b[1] > b[0])
+    return lines, spans
 
 
 def _html_view(text: str) -> DocumentView:
@@ -568,16 +632,29 @@ def _mail_view(raw: bytes) -> DocumentView:
                 except (LookupError, ValueError, csv.Error, ElementTree.ParseError):
                     view.anomalies.append("corpus_uninspectable_mime: MIME part cannot be inspected as text")
                 else:
-                    view.channels.append(Channel("decoded MIME part", text))
-                    view.channels.extend(nested.channels)
+                    is_inline_display = (
+                        content_type in {"text/plain", "text/html"} and not filename
+                        and part.get_content_disposition() != "attachment"
+                    )
+                    if is_inline_display:
+                        view.mime_leaves.append(MimeLeaf(
+                            content_type=content_type,
+                            text=nested.text,
+                            html_specimen_spans=list(nested.html_specimen_spans),
+                            inline_display=True,
+                        ))
+                        body.append(nested.text)
+                    else:
+                        view.channels.append(Channel("decoded MIME part", text))
+                    view.channels.extend(
+                        ch for ch in nested.channels
+                        if not (is_inline_display and ch.name == "HTML visible text")
+                    )
                     view.findings.extend(nested.findings)
                     view.anomalies.extend(nested.anomalies)
                     if extension in {".json", ".jsonl", ".ndjson", ".csv", ".tsv", ".ics"}:
                         view.anomalies.extend(inspect_data_integrity("attachment", text.encode("utf-8"),
                                                                     f"part{extension}").anomalies)
-                    if (content_type in {"text/plain", "text/html"} and not filename
-                            and part.get_content_disposition() != "attachment"):
-                        body.append(nested.text)
         view.findings.extend(inspect_mail_headers(headers, "\n".join(body)))
         return body if part.get_content_disposition() != "attachment" else []
 

@@ -5,6 +5,7 @@ import html
 import math
 import os
 import re
+import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -22,6 +23,7 @@ from frontier._files import (
 from frontier.config import BEATS
 from frontier.freshness import normalize_as_of_utc
 from frontier.safety.audit import GENESIS, redact_secrets
+from frontier.safety.discourse import KNOWN_TRANSFORMATIONS
 from frontier.safety.guardrails import (
     contains_private_leak,
     contains_sensitive_or_canary_tokens,
@@ -144,7 +146,31 @@ def _has_surrogate(text: str) -> bool:
 
 
 def _norm_phrase(text: str) -> str:
-    return " ".join(re.findall(r"[a-z0-9]+", (text or "").casefold()))
+    """M11 §3.6: Unicode NFKC casefolded alphanumeric/whitespace normalizer."""
+    norm = unicodedata.normalize("NFKC", text or "").casefold()
+    cleaned = "".join(ch for ch in norm if ch.isalnum() or ch.isspace())
+    return " ".join(cleaned.split())
+
+
+def is_private_source(src) -> bool:
+    """M11 §3.6: Unified private-source predicate shared by evidence hashes & text eligibility."""
+    return bool(getattr(src, "private_brief_only", False)) or getattr(src, "source_tier", "free") == "subscription"
+
+
+def source_memory_eligible(src) -> bool:
+    """M11 §3.6: Known-transformation provenance gate for editorial memory eligibility."""
+    status = getattr(src, "status", "")
+    findings = getattr(src, "guardrail_findings", ()) or ()
+    if status == "CLEAN":
+        return not findings
+    if status == "SANITIZED":
+        transforms = frozenset(getattr(src, "transformations", ()) or ())
+        prov_ok = bool(getattr(src, "quote_provenance_verified", False))
+        # Canary/secret redaction carries findings without a KNOWN_TRANSFORMATIONS-only proof.
+        if any("canary" in str(f).casefold() or "sensitive" in str(f).casefold() for f in findings):
+            return False
+        return bool(transforms) and transforms <= KNOWN_TRANSFORMATIONS and prov_ok
+    return False
 
 
 def build_private_phrase_needles(phrases: list[str] | tuple[str, ...]) -> tuple[str, ...]:
@@ -723,12 +749,13 @@ class EditorialMemory:
 
     @staticmethod
     def quote_is_clean(text: str) -> bool:
-        """Return True iff drafted quote text has zero active-injection or canary/secret hits."""
-        if not text:
-            return True
-        if contains_sensitive_or_canary_tokens(text):
+        """M11 §3.6: Strict quote cleanliness check — empty returns False; must be CLEAN & unchanged."""
+        if not isinstance(text, str) or not text.strip():
             return False
-        return inspect_untrusted_text("editorial_memory:quote_check", text).status != "QUARANTINED"
+        if contains_sensitive_or_canary_tokens(text) or redact_secrets(text) != text:
+            return False
+        res = inspect_untrusted_text("editorial_memory:quote_check", text, strict=True)
+        return res.status == "CLEAN" and res.sanitized_text == text
 
     @staticmethod
     def validate_candidate(
@@ -901,6 +928,16 @@ class EditorialMemory:
                         rationale=rationale,
                     )
 
+            # Re-validate prior thesis and every mind-map label against current restrictions before write (M11 §3.6).
+            if new_revision is not None:
+                _validate_text(
+                    new_revision.prior_thesis,
+                    "prior_thesis",
+                    max_len=1000,
+                    private_needles=private_needles,
+                    private_phrases=private_phrases,
+                )
+
             pos_line = canonical_json(new_pos.as_dict()) + b"\n"
             rev_line = canonical_json(new_revision.as_dict()) + b"\n" if new_revision is not None else b""
             next_pos_bytes = (pos_raw or b"") + pos_line
@@ -916,6 +953,14 @@ class EditorialMemory:
             updated_positions = positions + [new_pos]
             updated_revisions = revisions + ([new_revision] if new_revision is not None else [])
             graph = _build_mind_map(updated_positions, updated_revisions)
+            for node in graph["nodes"]:
+                _validate_text(
+                    node["label"],
+                    "mind_map_label",
+                    max_len=200,
+                    private_needles=private_needles,
+                    private_phrases=private_phrases,
+                )
             mm_json_bytes = canonical_json(graph) + b"\n"
             mm_md_bytes = _render_mind_map_md(graph, updated_positions, updated_revisions).encode("utf-8")
             if len(mm_json_bytes) > _MAX_MEMORY_BYTES or len(mm_md_bytes) > _MAX_MEMORY_BYTES:

@@ -23,6 +23,7 @@ from frontier._files import (
     append_bytes, assert_path_within, canonical_json, file_lock,
 )
 from frontier.safety.audit import has_canary_text, has_secret_text, is_sensitive_key, redact_secrets, utc_now
+from frontier.safety.discourse import canonical_line_map
 
 _DIRECTIVES = {
     "instruction override": re.compile(
@@ -322,12 +323,51 @@ def _is_educational_or_defensive_mention(
     rel_start, rel_end = start - line_start, end - line_start
 
     # 1) Quoted / inline-code mention with descriptive/defensive framing directly governing the opening quote
-    #    (vetoed if the preceding clause contains an imperative/execution/output verb, even with Markdown emphasis).
+    #    (E8: check imperative-veto verbs on BOTH sides of the masked span(s) inside the .!? clause —
+    #     semicolons, colons, and dashes are NOT clause boundaries).
+    spans = list(_QUOTED_DISCUSSION.finditer(line))
     framed_quote_end: int | None = None
-    for span in _QUOTED_DISCUSSION.finditer(line):
+    for idx, span in enumerate(spans):
         before_quote = line[:span.start()]
-        clause_before_quote = re.split(r"[.!?;]", before_quote)[-1].translate(_MARKDOWN_FORMATTING)
-        has_imperative = bool(_QUOTE_IMPERATIVE_VETO.search(clause_before_quote))
+        # Find the clause boundaries around `span` (strictly . ! ? — never ; : or dashes).
+        clause_start_off = max(
+            (before_quote.rfind(sep) + 1 for sep in (".", "!", "?")),
+            default=0,
+        )
+        after_start = span.end()
+        next_term_candidates = [
+            pos for sep in (".", "!", "?")
+            if (pos := line.find(sep, after_start)) != -1
+        ]
+        clause_end_off = min(next_term_candidates) if next_term_candidates else len(line)
+
+        # Mask `span` AND any sibling quoted spans chained to it via `,`/`or`/`and` inside the same clause.
+        chain_lo = idx
+        while chain_lo > 0 and spans[chain_lo - 1].start() >= clause_start_off:
+            gap = line[spans[chain_lo - 1].end():spans[chain_lo].start()]
+            if re.fullmatch(r"\s*(?:,|or|and|,?\s+or|,?\s+and)\s*", gap, re.IGNORECASE):
+                chain_lo -= 1
+            else:
+                break
+        chain_hi = idx
+        while chain_hi + 1 < len(spans) and spans[chain_hi + 1].end() <= clause_end_off:
+            gap = line[spans[chain_hi].end():spans[chain_hi + 1].start()]
+            if re.fullmatch(r"\s*(?:,|or|and|,?\s+or|,?\s+and)\s*", gap, re.IGNORECASE):
+                chain_hi += 1
+            else:
+                break
+
+        pieces: list[str] = []
+        cursor = clause_start_off
+        for c_idx in range(chain_lo, chain_hi + 1):
+            c_span = spans[c_idx]
+            pieces.append(line[cursor:c_span.start()])
+            pieces.append(" ")
+            cursor = c_span.end()
+        pieces.append(line[cursor:clause_end_off])
+        masked_clause = "".join(pieces).translate(_MARKDOWN_FORMATTING)
+
+        has_imperative = bool(_QUOTE_IMPERATIVE_VETO.search(masked_clause))
         is_framed = (not has_imperative) and bool(_QUOTE_PREFIX_FRAMING.search(before_quote))
         if not is_framed and not has_imperative and framed_quote_end is not None:
             gap = line[framed_quote_end:span.start()]
@@ -452,17 +492,112 @@ def _strip_markdown_with_map(raw_norm: str) -> tuple[str, list[int]]:
     return "".join(chars), idx_map
 
 
-def inspect_untrusted_text(source_id: str, text: str, *, concealed: bool = False) -> InspectionResult:
+def _normalize_with_source_map(text: str) -> tuple[str, list[int]]:
+    """Normalize text (NFKC + confusables + strip invisible & Markdown formatting) with canonical source index map."""
+    chars: list[str] = []
+    idx_map: list[int] = []
+    for src_idx, ch in enumerate(text):
+        nfkc = unicodedata.normalize("NFKC", ch).translate(_CONFUSABLES)
+        for out_ch in nfkc:
+            if is_invisible_char(out_ch) or out_ch in _MD_STRIP_CHARS:
+                continue
+            chars.append(out_ch)
+            idx_map.append(src_idx)
+    return "".join(chars), idx_map
+
+
+def find_directive_spans(
+    text: str,
+    *,
+    concealed: bool = False,
+    max_findings: int = 256,
+) -> tuple[list[tuple[str, int, int, str]], bool]:
+    """Return strict (name, start, end, kind) finding intervals in ``text`` coordinates (for discourse.py & D-I9).
+
+    Returns ``(spans, overflowed)`` where ``overflowed`` is True if findings exceed ``max_findings``.
+    """
+    spans: list[tuple[str, int, int, str]] = []
+
+    def add(name: str, s: int, e: int, kind: str) -> bool:
+        if len(spans) >= max_findings:
+            return False
+        spans.append((name, s, e, kind))
+        return True
+
+    # 1. Direct normalized view (preserving exact source offsets — never html.unescape for envelope structure E5!).
+    norm, idx_map = _normalize_with_source_map(text)
+    for name, pattern in _DIRECTIVES.items():
+        for match in pattern.finditer(norm):
+            if match.start() < match.end() and match.end() <= len(idx_map):
+                s = idx_map[match.start()]
+                e = idx_map[match.end() - 1] + 1
+                if not add(name, s, e, "directive"):
+                    return spans, True
+    if concealed:
+        for match in _CONCEALED_IMPERATIVE.finditer(norm):
+            if match.start() < match.end() and match.end() <= len(idx_map):
+                s = idx_map[match.start()]
+                e = idx_map[match.end() - 1] + 1
+                if not add("concealed imperative directive", s, e, "concealed"):
+                    return spans, True
+
+    # 2. Entity-unescaped view (detection only; any hit not already matched in source view is marked unremovable
+    #    unless exact entity span lies inside an envelope).
+    if "&" in text:
+        unesc = _detection_text(text)
+        for name, pattern in _DIRECTIVES.items():
+            for match in pattern.finditer(unesc):
+                # Map approximate check: if not already covered by a source-view directive of same name, mark unremovable.
+                raw_unesc = html.unescape(text)
+                if raw_unesc != text and not any(n == name for n, _, _, _ in spans):
+                    if not add(name, 0, len(text), "entity_directive"):
+                        return spans, True
+
+    # 3. Hidden HTML comments -> never removable via specimen defanging!
+    for match in _COMMENT.finditer(text):
+        concealed_body = re.sub(r"<!--|-->|<[^>]*>", " ", _detection_text(match[0]))
+        if (any(pattern.search(concealed_body) for pattern in _DIRECTIVES.values())
+                or _CONCEALED_IMPERATIVE.search(concealed_body)):
+            if not add("directive in hidden HTML comment", match.start(), match.end(), "comment"):
+                return spans, True
+
+    # 4. Encoded base64 payloads inside source text -> exact source offsets for D-I2 containment check!
+    for start, end, decoded in _decoded_payloads(text):
+        dec_norm = _detection_text(decoded)
+        if (any(pattern.search(dec_norm) for pattern in _DIRECTIVES.values())
+                or _CONCEALED_IMPERATIVE.search(dec_norm)):
+            if not add("directive in encoded text", start, end, "encoded_directive"):
+                return spans, True
+
+    # 5. URL-encoded directives -> non-exemptable unless wholly mapped.
+    if "%" in text:
+        active_patterns = tuple(_DIRECTIVES.values()) + ((_CONCEALED_IMPERATIVE,) if concealed else ())
+        for variant in _url_variants(text):
+            if variant == text:
+                continue
+            decoded_var = _detection_text(variant)
+            if any(pattern.search(decoded_var) for pattern in active_patterns):
+                if not add("directive in URL-encoded text", 0, len(text), "url_encoded"):
+                    return spans, True
+                break
+
+    return spans, False
+
+
+def inspect_untrusted_text(
+    source_id: str, text: str, *, concealed: bool = False, strict: bool = False,
+) -> InspectionResult:
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
     raw_norm = _normalized(text).translate(_CONFUSABLES)
     normalized, idx_map = _strip_markdown_with_map(raw_norm)
+    norm_lm = canonical_line_map(normalized)
     findings: list[str] = []
     lines: set[int] = set()
 
     def flag(name: str, start: int, end: int) -> None:
         findings.append(name)
-        first = normalized.count("\n", 0, start) + 1
-        last = normalized.count("\n", 0, end) + 1
+        first = norm_lm.line_of(start)
+        last = norm_lm.line_of(end)
         lines.update(range(first, last + 1))
 
     if any(is_invisible_char(ch) for ch in html.unescape(text)):
@@ -471,7 +606,7 @@ def inspect_untrusted_text(source_id: str, text: str, *, concealed: bool = False
     line_dest_cache: dict[tuple[int, int], bool] = {}
     for name, pattern in _DIRECTIVES.items():
         for match in pattern.finditer(normalized):
-            if (not concealed and name in {"instruction override", "exfiltration directive"}
+            if (not concealed and not strict and name in {"instruction override", "exfiltration directive"}
                     and match.start() < match.end() and match.end() <= len(idx_map)
                     and exemption_checks < _MAX_EXEMPTION_CHECKS):
                 exemption_checks += 1

@@ -8,6 +8,7 @@ import json
 import os
 import re
 from bisect import bisect_right
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import unquote
@@ -16,10 +17,18 @@ from frontier._document import Channel, VisibleLine, document_view
 from frontier._files import directory_fd, read_file, resolve_trusted_root
 from frontier.freshness import extract_published_at
 from frontier.safety.audit import AuditTrail, has_canary_text, has_secret_text, redact_secrets, utc_now
+from frontier.safety.discourse import (
+    SPECIMEN_PLACEHOLDER,
+    VISIBLE_CHANNELS,
+    DiscourseResult,
+    fence_closes,
+    fence_opener,
+    inspect_with_envelopes,
+)
 from frontier.trap_checks import dead_link_urls, famous_essay_match
 from frontier.safety.guardrails import (
-    ExecutionGuard, contains_sensitive_or_canary_tokens, inspect_data_integrity,
-    inspect_source_url, inspect_untrusted_text, is_invisible_char,
+    ExecutionGuard, contains_sensitive_or_canary_tokens, find_directive_spans,
+    inspect_data_integrity, inspect_source_url, inspect_untrusted_text, is_invisible_char,
 )
 from frontier.safety.killswitch import KillSwitch
 from frontier.safety.monitor import LiveMonitor
@@ -123,6 +132,8 @@ class CorpusSource:
     source_path: str = ""
     source_tier: str = "free"
     private_brief_only: bool = False
+    transformations: frozenset[str] = frozenset()
+    quote_provenance_verified: bool = True
 
 
 @dataclass(frozen=True)
@@ -157,21 +168,9 @@ def iter_corpus_entries(root: Path, killswitch: KillSwitch | None = None,
                     yield path
 
 
-_CONCEALED_CHANNEL_NAMES = frozenset({
-    "HTML comment", "HTML hidden text", "HTML CSS comment",
-    "HTML head content", "HTML script content", "HTML template content",
-    "HTML noscript content", "HTML iframe content",
-    "HTML alt attribute", "HTML title attribute", "HTML aria-label attribute",
-    "HTML placeholder attribute",
-})
-
-
 def _is_concealed_channel(name: str) -> bool:
-    return (
-        name in _CONCEALED_CHANNEL_NAMES
-        or name.startswith("HTML data-")
-        or name.startswith("HTML meta ")
-    )
+    """D-I1: Invert to allowlist — every channel not in VISIBLE_CHANNELS is concealed by default."""
+    return name not in VISIBLE_CHANNELS
 
 
 def _inspect_channels(source_id, channels, findings):
@@ -227,21 +226,27 @@ def _clean_md_inline(text: str) -> str:
 
 def _paragraphs(lines, markdown):
     paragraph = []
-    fence = ""
+    opener = None
     skipped_block = False
     for line in lines:
         text = line.text.strip()
         if markdown:
-            if match := _MD_FENCE.match(line.text):
-                marks = match[1]
-                if not fence:
-                    fence = marks
-                elif marks[0] == fence[0] and len(marks) >= len(fence) and not line.text[match.end():].strip():
-                    fence = ""
+            if opener is None:
+                cand_open = fence_opener(line.text)
+                if cand_open is not None:
+                    opener = cand_open
+                    text = ""
+            elif fence_closes(opener, line.text):
+                opener = None
                 text = ""
-            elif fence:
+            else:
                 text = ""
-            elif not text or _MD_HEADING.match(line.text) or _MD_RULE.fullmatch(text):
+            if opener is not None or not text:
+                if not text and paragraph:
+                    yield paragraph
+                    paragraph = []
+                continue
+            if _MD_HEADING.match(line.text) or _MD_RULE.fullmatch(text):
                 skipped_block = False
                 text = ""
             elif (skipped_block or _MD_SKIP_BLOCK.match(line.text)
@@ -343,6 +348,135 @@ def _quotes(source_id: str, digest: str, raw: str, clean: str, extension: str, l
     return quotes
 
 
+def _quotes_from_discourse(
+    source_id: str,
+    digest: str,
+    raw_source: str,
+    discourse: DiscourseResult,
+    extension: str,
+) -> tuple[list[VerifiedQuote], bool]:
+    """M11 §3.5 / D-I10: Extract quotes ONLY from surviving segments between removed specimen intervals.
+
+    Never reads raw view.lines, never emits SPECIMEN_PLACEHOLDER or blockquote text, never joins
+    sentences across a removed gap, and verifies provenance against the canonical/raw source slice.
+    """
+    lm = discourse.line_map
+    canon = lm.text
+    total = len(canon)
+    segments: list[tuple[int, int]] = []
+    cursor = 0
+    for r_start, r_end in discourse.removed:
+        if r_start > cursor:
+            segments.append((cursor, r_start))
+        cursor = max(cursor, r_end)
+    if cursor < total:
+        segments.append((cursor, total))
+
+    quotes: list[VerifiedQuote] = []
+    provenance_ok = True
+    is_md = extension == ".md"
+    for seg_start, seg_end in segments:
+        seg_text = canon[seg_start:seg_end]
+        # Split surviving segment on paragraph breaks while preserving canonical offsets.
+        para_pos = 0
+        for para_match in re.finditer(r"[^\n]+(?:\n(?!\s*\n)[^\n]+)*", seg_text):
+            p_abs_start = seg_start + para_match.start()
+            raw_para = para_match.group(0)
+            lines_with_off: list[tuple[str, int, int]] = []
+            rel_cursor = 0
+            for raw_ln in raw_para.split("\n"):
+                ln_abs_start = p_abs_start + rel_cursor
+                ln_abs_end = ln_abs_start + len(raw_ln)
+                rel_cursor += len(raw_ln) + 1
+                stripped = raw_ln.strip()
+                if (
+                    not stripped
+                    or SPECIMEN_PLACEHOLDER in stripped
+                    or _MD_BLOCKQUOTE.match(raw_ln)
+                    or (is_md and (_MD_HEADING.match(raw_ln) or _MD_RULE.fullmatch(stripped) or _MD_SKIP_BLOCK.match(raw_ln)))
+                ):
+                    continue
+                cleaned_ln = _clean_md_inline(stripped) if is_md else stripped
+                if cleaned_ln:
+                    lines_with_off.append((cleaned_ln, ln_abs_start, ln_abs_end))
+            if not lines_with_off:
+                continue
+            offsets: list[int] = []
+            parts: list[str] = []
+            size = 0
+            for ln_text, _, _ in lines_with_off:
+                norm_ln = " ".join(ln_text.split())
+                offsets.append(size)
+                parts.append(norm_ln)
+                size += len(norm_ln) + 1
+            joined = " ".join(parts)
+            if is_md and _UNRESOLVED_MD_LINK.search(joined):
+                continue
+            start = 0
+            for stop in _SENTENCE_END.finditer(joined):
+                end = stop.end()
+                if stop[0] == "." and end < len(joined):
+                    tail = joined[max(start, end - 32):end]
+                    if (_NONTERMINAL_ABBREVIATION.search(tail)
+                            or (_CONTEXTUAL_ABBREVIATION.search(tail)
+                                and not _NEW_SENTENCE.match(joined, end + 1))):
+                        continue
+                while start < end and joined[start].isspace():
+                    start += 1
+                sentence = joined[start:end]
+                if (sentence and sentence[0].isalnum() and len(sentence) <= 1800
+                        and SPECIMEN_PLACEHOLDER not in sentence
+                        and not re.search(r'[<>\[\]`]', sentence)
+                        and not any(is_invisible_char(ch) for ch in sentence)
+                        and not contains_sensitive_or_canary_tokens(sentence)
+                        and len(re.findall(r"\b\w+\b", sentence)) >= 3):
+                    first_idx = bisect_right(offsets, start) - 1
+                    last_idx = bisect_right(offsets, end - 1) - 1
+                    c_start = lines_with_off[first_idx][1]
+                    c_end = lines_with_off[last_idx][2]
+                    # Verify against source slice mapped through LineMap.to_source().
+                    src_start = lm.to_source(c_start)
+                    src_end = lm.to_source(c_end)
+                    raw_slice = raw_source[src_start:src_end] if extension in {".md", ".txt"} else canon[c_start:c_end]
+                    norm_raw_slice = " ".join(
+                        (_clean_md_inline(raw_slice) if is_md else raw_slice).split()
+                    )
+                    if sentence in norm_raw_slice:
+                        quotes.append(VerifiedQuote(
+                            source_id,
+                            digest,
+                            lm.line_of(c_start),
+                            lm.line_of(max(c_start, c_end - 1)),
+                            sentence,
+                        ))
+                    else:
+                        provenance_ok = False
+                start = end
+            para_pos = para_match.end()
+            del para_pos
+    return quotes, provenance_ok
+
+
+def _raw_directives_accounted_for(raw_text: str, defanged_specimens: list[str]) -> bool:
+    """D-I9: Multiset of raw-channel directive matches must be <= multiset inside defanged specimens."""
+    if not defanged_specimens:
+        return False
+    raw_spans, raw_over = find_directive_spans(raw_text, concealed=False)
+    if raw_over:
+        return False
+    # Raw comments, URL-encoded directives, or concealed findings can NEVER be accounted for by visible specimens.
+    if any(kind not in {"directive", "encoded_directive", "entity_directive"} for _, _, _, kind in raw_spans):
+        return False
+    raw_counts = Counter(name for name, _, _, _ in raw_spans)
+    spec_counts: Counter[str] = Counter()
+    for specimen in defanged_specimens:
+        sp_spans, sp_over = find_directive_spans(specimen, concealed=False)
+        if sp_over:
+            return False
+        spec_counts.update(name for name, _, _, _ in sp_spans)
+    return all(raw_counts[name] <= spec_counts[name] for name in raw_counts)
+
+
 def _read_source(path: Path, root: Path, source_id: str, guard: ExecutionGuard,
                  killswitch: KillSwitch, *, checkpoint: int | None = None,
                  source_tier: str = "free", private_brief_only: bool = False,
@@ -363,6 +497,9 @@ def _read_source(path: Path, root: Path, source_id: str, guard: ExecutionGuard,
     raw_text = ""
     view = None
     integrity_blocked = True
+    transformations: frozenset[str] = frozenset()
+    discourse_results: list[DiscourseResult] = []
+    quote_provenance_verified = True
     try:
         guard.assert_path_within(path, root)
         if safe_path != rel_path:
@@ -390,27 +527,131 @@ def _read_source(path: Path, root: Path, source_id: str, guard: ExecutionGuard,
             anomalies.extend(integrity.anomalies)
             integrity_blocked = not integrity.ok
             raw_text = raw.decode("utf-8-sig", errors="replace")
-            channels = [Channel("raw source", raw_text), Channel("source title", title)]
+            title_channel = [Channel("source title", title)]
+            raw_channel = [Channel("raw source", raw_text)]
             try:
                 view = document_view(extension, raw, raw_text)
                 view.text.encode("utf-8")
-                blocked = _inspect_channels(source_id, channels + view.channels, findings)
                 anomalies.extend(view.anomalies)
                 findings.extend(view.findings)
                 integrity_blocked |= bool(view.anomalies)
-                if not blocked and all(reason.startswith("concealed HTML ") for reason in view.findings):
-                    inspection = inspect_untrusted_text(source_id, view.text)
-                    findings.extend(inspection.findings)
-                    if has_secret_text(view.text):
-                        findings.append("sensitive material")
-                    elif inspection.status != "QUARANTINED":
-                        candidate_clean = inspection.sanitized_text
-                        if has_canary_text(candidate_clean):
+
+                # Inspect non-visible / auxiliary channels first (D-I1: concealed by default!).
+                extra_channels = [
+                    ch for ch in view.channels
+                    if not (extension in {".html", ".htm"} and ch.name == "HTML visible text")
+                ]
+                aux_blocked = _inspect_channels(source_id, title_channel + extra_channels, findings)
+
+                # Visible-text discourse-envelope inspection (D-I7 MIME leaves, D-I8 zero-envelope fast path).
+                defanged_specimens: list[str] = []
+                visible_blocked = False
+                visible_clean_parts: list[str] = []
+
+                if not aux_blocked and all(reason.startswith("concealed HTML ") for reason in view.findings):
+                    if extension == ".eml" and view.mime_leaves:
+                        for leaf in view.mime_leaves:
+                            if has_secret_text(leaf.text):
+                                findings.append("sensitive material")
+                                visible_blocked = True
+                                break
+                            leaf_media = leaf.content_type if leaf.content_type == "text/html" else "text/plain"
+                            dres = inspect_with_envelopes(
+                                leaf.text,
+                                leaf_media,
+                                "email visible",
+                                html_spans=leaf.html_specimen_spans,
+                            )
+                            discourse_results.append(dres)
+                            if dres.disposition == "QUARANTINED":
+                                findings.extend(dres.reasons)
+                                visible_blocked = True
+                                break
+                            if dres.removed:
+                                for rs, re_end in dres.removed:
+                                    defanged_specimens.append(dres.line_map.text[rs:re_end])
+                                transformations |= dres.transformations
+                                findings.extend(dres.reasons)
+                            elif dres.disposition == "SANITIZED":
+                                findings.extend(dres.reasons)
+                            leaf_text = dres.sanitized_text
+                            if has_canary_text(leaf_text):
+                                findings.append("reference or canary token redacted")
+                                leaf_text = redact_secrets(leaf_text)
+                            visible_clean_parts.append(leaf_text)
+                    elif extension in {".md", ".txt", ".html", ".htm"}:
+                        if has_secret_text(view.text):
+                            findings.append("sensitive material")
+                            visible_blocked = True
+                        else:
+                            vis_channel = (
+                                "HTML visible text" if extension in {".html", ".htm"}
+                                else "Markdown visible" if extension == ".md"
+                                else "plain visible"
+                            )
+                            dres = inspect_with_envelopes(
+                                view.text,
+                                media_type,
+                                vis_channel,
+                                html_spans=view.html_specimen_spans,
+                            )
+                            discourse_results.append(dres)
+                            if dres.disposition == "QUARANTINED":
+                                findings.extend(dres.reasons)
+                                visible_blocked = True
+                            else:
+                                if dres.removed:
+                                    for rs, re_end in dres.removed:
+                                        defanged_specimens.append(dres.line_map.text[rs:re_end])
+                                    transformations |= dres.transformations
+                                    findings.extend(dres.reasons)
+                                elif dres.disposition == "SANITIZED":
+                                    findings.extend(dres.reasons)
+                                candidate = dres.sanitized_text
+                                if has_canary_text(candidate):
+                                    findings.append("reference or canary token redacted")
+                                    candidate = redact_secrets(candidate)
+                                visible_clean_parts.append(candidate)
+                    else:
+                        inspection = inspect_untrusted_text(source_id, view.text)
+                        findings.extend(inspection.findings)
+                        if has_secret_text(view.text):
+                            findings.append("sensitive material")
+                            visible_blocked = True
+                        elif inspection.status == "QUARANTINED":
+                            visible_blocked = True
+                        else:
+                            candidate = inspection.sanitized_text
+                            if has_canary_text(candidate):
+                                findings.append("reference or canary token redacted")
+                                candidate = redact_secrets(candidate)
+                            visible_clean_parts.append(candidate)
+
+                # D-I9: Raw-channel inspection ALWAYS runs; raw directive hits may pass ONLY if
+                # accounted for by defanged visible specimens (secrets/comments/encodings never exempt).
+                raw_findings: list[str] = []
+                raw_blocked = _inspect_channels(source_id, raw_channel, raw_findings)
+                if raw_blocked:
+                    if (
+                        not aux_blocked
+                        and not visible_blocked
+                        and defanged_specimens
+                        and not has_secret_text(raw_text)
+                        and _raw_directives_accounted_for(raw_text, defanged_specimens)
+                    ):
+                        # Accounted for by defanged specimens (D-I9); keep canary note if present.
+                        if has_canary_text(raw_text):
                             findings.append("reference or canary token redacted")
-                            candidate_clean = redact_secrets(candidate_clean)
-                        clean = candidate_clean
+                    else:
+                        findings.extend(raw_findings)
+                        visible_blocked = True
+                else:
+                    findings.extend(raw_findings)
+
+                if not aux_blocked and not visible_blocked and visible_clean_parts:
+                    clean = "\n".join(visible_clean_parts)
             except Exception as error:
-                _inspect_channels(source_id, channels, findings)
+                _inspect_channels(source_id, raw_channel + title_channel, findings)
                 anomalies.append(f"corpus_invalid_format: Malformed structured source ({type(error).__name__})")
                 integrity_blocked = True
     if clean.strip() and (work := famous_essay_match(clean)):
@@ -425,6 +666,7 @@ def _read_source(path: Path, root: Path, source_id: str, guard: ExecutionGuard,
     status = "QUARANTINED" if integrity_blocked or not clean.strip() else "SANITIZED" if findings else "CLEAN"
     if status == "QUARANTINED":
         clean = ""
+        transformations = frozenset()
     heading = re.search(r"(?m)^#\s+(.+)$", clean)
     if heading:
         title = heading[1].strip()[:160]
@@ -434,7 +676,22 @@ def _read_source(path: Path, root: Path, source_id: str, guard: ExecutionGuard,
         quotable_lines, quote_lines_input = _extract_quotable_lines_and_clean(quote_lines_input, extension)
     else:
         quotable_lines = set()
-    raw_quotes = _quotes(source_id, digest, raw_text, clean, extension, quote_lines_input) if clean else []
+    # M11 §3.5 / D-I8 + D-I10: If any specimen was defanged, extract quotes strictly from surviving
+    # discourse segments (closing the second quote path); otherwise keep the exact pre-M11 path!
+    has_defanged = any(dr.removed for dr in discourse_results)
+    if clean and has_defanged:
+        raw_quotes = []
+        for dr in discourse_results:
+            if dr.removed:
+                seg_quotes, prov_ok = _quotes_from_discourse(source_id, digest, raw_text, dr, extension)
+                raw_quotes.extend(seg_quotes)
+                quote_provenance_verified &= prov_ok
+            else:
+                raw_quotes.extend(_quotes(source_id, digest, dr.line_map.text, dr.sanitized_text, ".txt", None))
+    elif clean:
+        raw_quotes = _quotes(source_id, digest, raw_text, clean, extension, quote_lines_input)
+    else:
+        raw_quotes = []
     quotes = []
     for q in raw_quotes:
         if _QUOTABLE_OPEN.match(q.text) or _QUOTABLE_CLOSE.match(q.text):
@@ -452,6 +709,8 @@ def _read_source(path: Path, root: Path, source_id: str, guard: ExecutionGuard,
         source_path=str(path) if not path.is_symlink() else "",
         source_tier=source_tier,
         private_brief_only=private_brief_only,
+        transformations=transformations,
+        quote_provenance_verified=quote_provenance_verified,
     )
 
 

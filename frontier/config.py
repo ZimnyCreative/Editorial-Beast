@@ -140,6 +140,7 @@ class FrontierConfig:
     max_llm_calls: int = 12
     max_steps: int = 40
     step_timeout_sec: float = 180
+    call_timeout_sec: float | None = None
     allowed_domains: frozenset[str] = frozenset({DEFAULT_GEMINI_HOST})
     state_dir: Path = Path("state")
     output_dir: Path = Path("output")
@@ -232,6 +233,14 @@ class FrontierConfig:
         self.competition_caps()
         if not self.step_timeout_sec:
             raise ValueError("Step timeout must be positive")
+        if self.call_timeout_sec is None:
+            derived_call = max(1.0, min(110.0, self.step_timeout_sec - 10.0)) if self.step_timeout_sec > 10.0 else self.step_timeout_sec
+            object.__setattr__(self, "call_timeout_sec", derived_call)
+        else:
+            if not math.isfinite(self.call_timeout_sec) or self.call_timeout_sec <= 0:
+                raise ValueError("call_timeout_sec must be finite and positive")
+            if self.step_timeout_sec > 10.0 and self.call_timeout_sec > self.step_timeout_sec - 10.0:
+                raise ValueError("call_timeout_sec must be <= step_timeout_sec - 10")
         for value in (self.max_run_tokens, self.max_llm_calls, self.max_steps):
             if type(value) is not int or value < 0:
                 raise ValueError("Execution limits must be non-negative integers")

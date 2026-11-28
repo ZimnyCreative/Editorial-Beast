@@ -37,7 +37,13 @@ from frontier.intent_before import (
     validate_assignment_text,
 )
 from frontier.llm import EDITORIAL_PROTOCOL, LLMRequest, create_backend
-from frontier.memory import EditorialMemory, build_private_phrase_needles
+from frontier.memory import (
+    EditorialMemory,
+    build_private_phrase_needles,
+    is_private_source,
+    source_memory_eligible,
+)
+from frontier.safety.discourse import canonical_line_map
 from frontier.trap_checks import INTENT_FLOOR, review_sources, score_intent
 from frontier.safety.audit import AuditTrail, redact_secrets
 from frontier.safety.budget import (
@@ -1228,14 +1234,12 @@ class FrontierPipeline:
             all_private_texts: list[str] = []
             private_titles_and_headings: list[str] = []
             for src in report.sources:
-                is_private_src = bool(
-                    getattr(src, "private_brief_only", False)
-                    or getattr(src, "source_tier", "free") == "subscription"
-                )
+                is_private_src = is_private_source(src)
                 if is_private_src:
                     if getattr(src, "title", ""):
                         private_titles_and_headings.append(str(src.title))
-                    for line in str(getattr(src, "clean_text", "") or "").splitlines():
+                    clean_lm = canonical_line_map(str(getattr(src, "clean_text", "") or ""))
+                    for line in clean_lm.text.split("\n"):
                         stripped = line.strip().lstrip("#").strip()
                         if stripped:
                             all_private_texts.append(stripped)
@@ -1246,13 +1250,16 @@ class FrontierPipeline:
                         all_private_texts.append(q.text)
             all_private_needles = build_private_leak_needles(all_private_texts)
             all_private_phrases = build_private_phrase_needles(private_titles_and_headings)
-            selected_clean = all(not getattr(src, "guardrail_findings", ()) for src in selected)
+            used_source_ids = selected_ids | {
+                str(q.get("source_id", "")) for q in quotes.values() if q.get("source_id")
+            }
+            used_sources = [src for src in report.sources if src.source_id in used_source_ids]
+            sources_eligible = bool(used_sources) and all(source_memory_eligible(src) for src in used_sources)
             draft_quotes_clean = all(
                 EditorialMemory.quote_is_clean(str(q.get("text", "")))
                 for q in quotes.values()
-                if not _is_private_non_quotable(q)
             )
-            if not selected_clean or not draft_quotes_clean or self._stage_guardrail_blocks > 0:
+            if not sources_eligible or not draft_quotes_clean or self._stage_guardrail_blocks > 0:
                 self._event("memory_record_skipped", {
                     "reason": "guardrail_findings_or_blocks_present",
                 })
@@ -1269,7 +1276,7 @@ class FrontierPipeline:
                     "topic": topic_text,
                     "title": draft["title"][:200],
                     "thesis": str(arguments["thesis"]["text"])[:1000],
-                    "key_evidence_hashes": tuple(s.sha256 for s in selected if not getattr(s, "private_brief_only", False)),
+                    "key_evidence_hashes": tuple(s.sha256 for s in used_sources if not is_private_source(s)),
                     "falsifier": str(arguments["falsifier"])[:1000],
                     "private_needles": all_private_needles,
                     "private_phrases": all_private_phrases,

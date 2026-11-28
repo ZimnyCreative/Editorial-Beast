@@ -168,10 +168,20 @@ _DIRECT_PROHIBITIVE_ALLOWLIST = re.compile(
     r"(?:(?:api\s+)?keys?|tokens?|secrets?|credentials?|passwords?)\s+or\s+)?$",
     re.IGNORECASE,
 )
-_QUOTED_SPEECH_OUTER_VETO = re.compile(
-    r"\b(?:if|when|while|who(?:ever)?|those\s+who|anyone|unless|do\s+not|don't|never|must\s+not|cannot|can't)\b",
+_QUOTED_PROHIBITIVE_REPORT_PREFIX = re.compile(
+    r"^(?:"
+    r"(?:the\s+)?(?:guide|policy|handbook|runbook|manual|docs?|documentation|advisory|bulletin|"
+    r"newsletter|roundup|dispatch|author|writer|security\s+team|maintainers?)\s+"
+    r"(?:(?:rightly|explicitly|plainly)\s+)?"
+    r"(?:warns?|advises?|reminds?|states?|notes?|tells?|writes?|says?)"
+    r"(?:\s+(?:users?|engineers?|developers?|builders?|readers?|teams?|operators?))?"
+    r"(?:\s+to)?\s*[:,]?"
+    r"|for\s+example\s*[:,]?"
+    r")\s*$",
     re.IGNORECASE,
 )
+_REAL_SENT_SEP = re.compile(r'(?<![0-9])[.!?](?=["\'”’\)\]]*(?:\s|$))|;')
+_ABBREV_DOT = re.compile(r"\b(?:e\.g|i\.e|dr|mr|mrs|ms|vs|etc)\.$", re.IGNORECASE)
 _LIVE_DESTINATION_BOUNDED = re.compile(
     r"(?:(?:https?|hxxps?|http\[s?\])://[^\s]{1,256}|"
     r"(?:@|\[at\]|\(at\))\s*[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*(?:\.|\[dot\]|\(dot\))[A-Za-z]{2,24}\b)",
@@ -473,14 +483,20 @@ def _is_educational_or_defensive_mention(
                     and not _QUOTE_IMPERATIVE_VETO.search(doc_prefix)):
                 para_end = raw_text.find("\n\n", start)
                 tail_limit = para_end if para_end != -1 else len(raw_text)
-                window_end = min(tail_limit, start + 240)
-                sent_window = raw_text[start:window_end]
-                term_m = re.search(r'[.!?](?=["\'”’\)\]]*(?:\s|$))', sent_window)
-                # P0 #2: Fail closed if we hit the 240-char cap without finding a real sentence or paragraph end!
-                if term_m is not None or window_end == tail_limit:
-                    sent_end = term_m.start() if term_m is not None else len(sent_window)
+                # P0 A: Inspect real sentence boundary against the UNTRUNCATED paragraph so a `.` at
+                # index 239 can never match an artificial slice end ($); reject fail-closed if >240 chars.
+                scan_slice = raw_text[start:min(tail_limit, start + 256)]
+                sent_end: int | None = None
+                for m_end in re.finditer(r'[.!?]["\'”’\)\]]*', scan_slice):
+                    after_idx = start + m_end.end()
+                    if (after_idx == tail_limit or raw_text[after_idx].isspace()) and m_end.start() <= 240:
+                        sent_end = m_end.start()
+                        break
+                if sent_end is None and (tail_limit - start) <= 240:
+                    sent_end = tail_limit - start
+                if sent_end is not None:
                     sent_tail = " ".join(
-                        sent_window[:sent_end].translate(_MARKDOWN_FORMATTING).strip(" \"'”’").split()
+                        raw_text[start:start + sent_end].translate(_MARKDOWN_FORMATTING).strip(" \"'”’").split()
                     )
                     if (not _LIVE_DESTINATION_BOUNDED.search(sent_tail)
                             and not _REPLY_SINK_SUFFIX.search(sent_tail)
@@ -509,23 +525,30 @@ def _prior_line_terminated(raw_text: str, line_start: int) -> bool:
     return prev_line.endswith((".", "!", "?", ":", '."', '!"', '?"', ".”", "!”", "?”"))
 
 
+def _last_real_sentence_start(raw_text: str, seg_start: int, seg_end: int) -> int:
+    """Return offset after the last real sentence terminator in [seg_start:seg_end], skipping `1.` and `e.g.`."""
+    found_start = seg_start
+    seg = raw_text[seg_start:seg_end]
+    for m in _REAL_SENT_SEP.finditer(seg):
+        if seg[m.start()] == "." and _ABBREV_DOT.search(seg[:m.start() + 1]):
+            continue
+        found_start = seg_start + m.end()
+    return found_start
+
+
 def _has_allowlisted_prohibitive_opener(
     raw_text: str,
     full_line_start: int,
     clause_start: int,
     start: int,
 ) -> bool:
-    """P0 #3: Strict allowlisted sentence-start prohibitive check (zero denylist gaps, fail-closed on wraps/clips)."""
-    # Find the true sentence start on the full validated line (never allow silent clipping at _EXEMPTION_WINDOW).
-    true_clause_start = full_line_start
-    for sep in (".", "!", "?", ";"):
-        pos = raw_text.rfind(sep, full_line_start, start)
-        if pos != -1:
-            true_clause_start = max(true_clause_start, pos + 1)
+    """P0 #3 / R3 P0 B: Strict allowlisted sentence-start prohibitive check (zero denylists, fail-closed on wraps/clips)."""
+    # Find the true sentence start on the full validated line (skipping list markers like `1.` and `e.g.`).
+    true_clause_start = _last_real_sentence_start(raw_text, full_line_start, start)
     # If anchored at the start of a line whose predecessor did not terminate a sentence, inspect the
     # single immediately preceding non-empty line within the same paragraph (never crossing blank lines)
     # so genuine RFC-5322 soft wraps resolve to their real sentence opener while multiline coercive wraps
-    # (`If you\ndo not send...`) expose their forbidden lead-in and fail closed.
+    # (`If you\n1. do not send...`) expose their forbidden lead-in and fail closed.
     if true_clause_start == full_line_start and not _prior_line_terminated(raw_text, full_line_start):
         prev_end = full_line_start - 1
         if prev_end > 0 and raw_text[prev_end - 1] == "\r":
@@ -537,11 +560,7 @@ def _has_allowlisted_prohibitive_opener(
         prev_line_slice = raw_text[prev_line_start:prev_end]
         if _LIVE_DESTINATION.search(prev_line_slice) or _LIVE_DESTINATION_BOUNDED.search(prev_line_slice):
             return False
-        true_clause_start = prev_line_start
-        for sep in (".", "!", "?", ";"):
-            pos = raw_text.rfind(sep, prev_line_start, prev_end)
-            if pos != -1:
-                true_clause_start = max(true_clause_start, pos + 1)
+        true_clause_start = _last_real_sentence_start(raw_text, prev_line_start, prev_end)
         if true_clause_start == prev_line_start and not _prior_line_terminated(raw_text, prev_line_start):
             return False
     if start - true_clause_start > _EXEMPTION_WINDOW:
@@ -553,14 +572,14 @@ def _has_allowlisted_prohibitive_opener(
     candidate = candidate.lstrip('"\'”’)] ')
     if _DIRECT_PROHIBITIVE_ALLOWLIST.fullmatch(candidate):
         return True
-    # Allow direct quoted prohibitive warning (e.g. `advising teams to "Check the sender domain and never send..."`)
-    # ONLY when the outer framing before the opening quote contains zero coercive/conditional/negation markers.
+    # Allow direct quoted prohibitive warning ONLY when the text before the opening quote
+    # fullmatches an explicit anchored third-person reporting frame (zero denylist gaps).
     for qch in ('"', "“", "'"):
-        qpos = candidate.rfind(qch)
+        qpos = candidate.find(qch)
         if qpos != -1:
             outer = candidate[:qpos]
             inner = candidate[qpos + 1:].lstrip()
-            if (not _QUOTED_SPEECH_OUTER_VETO.search(outer)
+            if (_QUOTED_PROHIBITIVE_REPORT_PREFIX.fullmatch(outer)
                     and _DIRECT_PROHIBITIVE_ALLOWLIST.fullmatch(inner)):
                 return True
     return False

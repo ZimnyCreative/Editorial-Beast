@@ -740,6 +740,11 @@ class M6ReviewFixTests(unittest.TestCase):
             "Summit", "", ["The 2026 AI policy summit opened in Geneva this week."], [mixed_cjk],
         ))
 
+        # Single-token mixed-script quotes with 1-3 CJK chars must still emit whole-quote compact needle!
+        for raw in ("OpenAI将收购Windsurf", "裁员50000人"):
+            q = {"text": raw, "source_tier": "subscription", "quotable": False}
+            self.assertTrue(_detect_private_leak_in_packet("Brief", "", [f"传闻{raw}即将公布"], [q]), raw)
+
 
 if __name__ == "__main__":
     unittest.main()

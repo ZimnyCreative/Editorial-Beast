@@ -182,11 +182,11 @@ def build_private_leak_needles(private_texts: list[str]) -> tuple[tuple[str, ...
         if not norm:
             continue
         if _UNSPACED_SCRIPT.search(norm):
-            # Unspaced scripts (CJK/Kana/Thai/Lao/Myanmar/Khmer): require >=4 unspaced-script chars
-            # (or pure unspaced) before emitting compact needles so mixed English+CJK never emits ASCII windows.
+            # Unspaced scripts (CJK/Kana/Thai/Lao/Myanmar/Khmer): always emit whole-quote compact needle
+            # (contains at least 1 unspaced char, so never matches pure English), and gate 8-char sliding
+            # windows on >=4 unspaced-script chars so mixed English+CJK never emits ASCII windows.
             compact = norm.replace(" ", "")
-            unspaced_total = len(_UNSPACED_SCRIPT.findall(compact))
-            if len(compact) >= 6 and (unspaced_total >= 4 or unspaced_total == len(compact)):
+            if len(compact) >= 6:
                 compact_needles.append(compact)
             if len(compact) >= 8:
                 for idx in range(len(compact) - 7):

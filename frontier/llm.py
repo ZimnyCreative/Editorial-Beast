@@ -528,41 +528,54 @@ class GeminiApiBackend(LLMBackend):
         return count
 
     def _bounded_grounding_metadata(self, metadata: dict) -> dict:
+        raw_queries = metadata.get("webSearchQueries")
         queries = [
             self._redact(q.strip())[:240]
-            for q in (metadata.get("webSearchQueries") or [])[:16]
+            for q in (raw_queries[:16] if isinstance(raw_queries, list) else ())
             if isinstance(q, str) and q.strip()
         ]
+        raw_chunks = metadata.get("groundingChunks")
         chunks = []
-        for chunk in (metadata.get("groundingChunks") or [])[:32]:
+        for chunk in (raw_chunks[:32] if isinstance(raw_chunks, list) else ()):
             if isinstance(chunk, dict) and isinstance(chunk.get("web"), dict):
                 web = chunk["web"]
+                uri = web.get("uri")
+                title = web.get("title")
                 chunks.append({
                     "web": {
-                        "uri": self._redact(str(web.get("uri") or ""))[:1024],
-                        "title": self._redact(str(web.get("title") or ""))[:300],
+                        "uri": self._redact(uri)[:1024] if isinstance(uri, str) else "",
+                        "title": self._redact(title)[:300] if isinstance(title, str) else "",
                     }
                 })
+        raw_supports = metadata.get("groundingSupports")
         supports = []
-        for support in (metadata.get("groundingSupports") or [])[:64]:
+        for support in (raw_supports[:64] if isinstance(raw_supports, list) else ()):
             if isinstance(support, dict) and isinstance(support.get("segment"), dict):
                 seg = support["segment"]
+                clean_seg: dict = {}
+                for key in ("partIndex", "startIndex", "endIndex"):
+                    val = seg.get(key)
+                    if type(val) is int and 0 <= val <= 10_000_000:
+                        clean_seg[key] = val
+                if isinstance(seg.get("text"), str):
+                    clean_seg["text"] = self._redact(seg["text"])[:600]
+                raw_indices = support.get("groundingChunkIndices")
                 entry: dict = {
-                    "segment": {
-                        k: (self._redact(v)[:600] if isinstance(v, str) else v)
-                        for k, v in seg.items()
-                        if k in {"partIndex", "startIndex", "endIndex", "text"}
-                    },
+                    "segment": clean_seg,
                     "groundingChunkIndices": [
-                        i for i in (support.get("groundingChunkIndices") or [])[:16]
-                        if type(i) is int and i >= 0
+                        i for i in (raw_indices[:16] if isinstance(raw_indices, list) else ())
+                        if type(i) is int and 0 <= i <= 1024
                     ],
                 }
-                if isinstance(support.get("confidenceScores"), list):
-                    entry["confidenceScores"] = [
-                        float(s) for s in support["confidenceScores"][:16]
-                        if type(s) in {int, float} and math.isfinite(s)
-                    ]
+                raw_scores = support.get("confidenceScores")
+                if isinstance(raw_scores, list):
+                    clean_scores: list[float] = []
+                    for s in raw_scores[:16]:
+                        if type(s) is int and 0 <= s <= 1:
+                            clean_scores.append(float(s))
+                        elif type(s) is float and math.isfinite(s) and 0.0 <= s <= 1.0:
+                            clean_scores.append(s)
+                    entry["confidenceScores"] = clean_scores
                 supports.append(entry)
         return {
             "webSearchQueries": queries,

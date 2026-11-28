@@ -29,16 +29,19 @@ import base64
 import binascii
 import hashlib
 import html
+import ipaddress
 import math
 import re
+import socket
 import threading
 import time
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass, replace
 from queue import Empty, Queue
 from types import SimpleNamespace
 from urllib.error import HTTPError
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
 from frontier._files import canonical_json, strict_json
@@ -69,10 +72,21 @@ from frontier.search import SearchBackend, SearchHit, SearchQuery, _NoRedirects,
 MAX_AIRLOCK_QUERY_CHARS = 240
 TAINT_EXTERNAL_WEB = "external_web_untrusted"
 _MAX_GROUNDING_RESPONSE_BYTES = 4 * 1024 * 1024
+_MAX_FILTER_HOSTNAME_CHARS = 80
+_MAX_INBOUND_QUERIES = 16
+_MAX_INBOUND_CHUNKS = 32
+_MAX_INBOUND_SUPPORTS = 64
+_MAX_INBOUND_SUPPORT_INDICES = 16
+_MAX_INBOUND_PARTS = 16
+_MAX_INBOUND_URI_CHARS = 2048
+_MAX_INBOUND_TITLE_CHARS = 1024
+_MAX_INBOUND_SUPPORT_CHARS = 4096
+_MAX_ADMITTED_TITLE_CHARS = 300
 _AIRLOCK_POLL_SECONDS = 0.05
 _UNBILLED_REJECT_STATUS = {400, 401, 402, 403, 404}
 _GROUNDING_REDIRECT_HOST = "vertexaisearch.cloud.google.com"
 _GROUNDING_REDIRECT_PREFIX = "/grounding-api-redirect/"
+_INVISIBLE_FILLERS = frozenset({0x115F, 0x1160, 0x3164, 0xFFA0})
 
 _AIRLOCK_SYSTEM_INSTRUCTION = (
     "You are a factual research retrieval assistant with Google Search enabled. "
@@ -86,18 +100,30 @@ _HOSTNAME_RE = re.compile(
     re.IGNORECASE,
 )
 _RAW_URL_OR_SCHEME_RE = re.compile(
-    r"(?:(?:https?|hxxps?|ftp|file|data|javascript|vbscript|mailto)\s*:|\bwww\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)",
+    r"(?:"
+    r"(?:https?|hxxps?|ftp|file|data|javascript|vbscript|mailto|wss?)\s*:"
+    r"|//[A-Za-z0-9][A-Za-z0-9.-]+"
+    r"|\bwww\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+"
+    r"|\b[A-Za-z0-9][A-Za-z0-9-]{1,62}(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,24}(?::\d{1,5})?(?:/[^\s]*|\?[^\s]*)"
+    r")",
     re.IGNORECASE,
 )
 _EMAIL_OR_DEFANGED_RE = re.compile(
-    r"[A-Za-z0-9._%+-]+(?:\s*(?:@|\[at\]|\(at\))\s*)[A-Za-z0-9-]+(?:\s*(?:\.|\[dot\]|\(dot\))\s*[A-Za-z]{2,})+",
+    r"(?:"
+    r"[A-Za-z0-9._%+-]+\s*(?:@|\[\s*at\s*\]|\(\s*at\s*\)|\{\s*at\s*\})\s*"
+    r"[A-Za-z0-9-]+(?:\s*(?:\.|\[\s*dot\s*\]|\(\s*dot\s*\)|\{\s*dot\s*\})\s*[A-Za-z]{2,})+"
+    r"|\b[A-Za-z0-9._%+-]+\s+at\s+[A-Za-z0-9-]+(?:\s+dot\s+[A-Za-z]{2,})+\b"
+    r")",
     re.IGNORECASE,
 )
-_HTML_COMMENT_RE = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
-_HTML_TAG_RE = re.compile(r"</?[A-Za-z!][^>]*>", re.DOTALL)
+_DEFANG_DOT_RE = re.compile(r"\s*(?:\[\.\]|\(\.\)|\{\.\}|\[\s*dot\s*\]|\(\s*dot\s*\)|\{\s*dot\s*\})\s*", re.IGNORECASE)
+_DEFANG_AT_RE = re.compile(r"\s*(?:\[@\]|\(@\)|\{@\}|\[\s*at\s*\]|\(\s*at\s*\)|\{\s*at\s*\})\s*", re.IGNORECASE)
+_DEFANG_SCHEME_RE = re.compile(r"\bh(?:xx|XX)p(s?)\b|\bhttp\[s\]", re.IGNORECASE)
+_HTML_TAG_RE = re.compile(r"<[^<>]{0,1024}>", re.DOTALL)
 _RAW_ANGLE_TAG_RE = re.compile(r"<(?:!|/?[A-Za-z][A-Za-z0-9_-]*)\b")
 _BLOB_TOKEN_RE = re.compile(r"[A-Za-z0-9+/_=-]{24,}")
 _HEX_RE = re.compile(r"^[0-9a-fA-F]{24,}$")
+_LABEL_HEX_RE = re.compile(r"^[0-9a-f]{12,}$")
 _HYPHEN_PROSE_SEG_RE = re.compile(r"^(?:[A-Za-z]{2,16}|(?:19|20)\d{2}|[Qq][1-4])$")
 _WHITESPACE_RUN_RE = re.compile(r"\s+")
 _MODEL_NAME_RE = re.compile(r"^(?:models/)?[A-Za-z0-9][A-Za-z0-9._:/-]*$")
@@ -140,6 +166,10 @@ def _sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
 
 
+def _has_surrogate(text: str) -> bool:
+    return any(0xD800 <= ord(ch) <= 0xDFFF for ch in text)
+
+
 def _shannon_entropy(value: str) -> float:
     if not value:
         return 0.0
@@ -148,8 +178,41 @@ def _shannon_entropy(value: str) -> float:
     return -sum((count / length) * math.log2(count / length) for count in counts.values())
 
 
+def _defang_normalize(text: str) -> str:
+    out = _DEFANG_SCHEME_RE.sub(lambda m: f"http{m.group(1) or 's'}", text)
+    out = _DEFANG_DOT_RE.sub(".", out)
+    out = _DEFANG_AT_RE.sub("@", out)
+    return out
+
+
+def _outbound_scan_variants(text: str) -> tuple[str, ...]:
+    """Produce NFKC, percent-decoded, and defang-normalized variants for outbound scanning."""
+    seen: list[str] = []
+
+    def add(candidate: str) -> None:
+        if candidate and candidate not in seen:
+            seen.append(candidate)
+
+    nfkc = unicodedata.normalize("NFKC", text)
+    add(text)
+    add(nfkc)
+    add(_defang_normalize(nfkc))
+
+    current = nfkc
+    for _ in range(3):
+        if "%" not in current:
+            break
+        decoded = unquote(current)
+        if decoded == current:
+            break
+        current = unicodedata.normalize("NFKC", decoded)
+        add(current)
+        add(_defang_normalize(current))
+    return tuple(seen)
+
+
 def _looks_like_base64_or_opaque_blob(text: str) -> bool:
-    """Detect encoded/high-entropy blobs without false-triggering normal prose."""
+    """Detect encoded/high-entropy/overlong opaque tokens without false-triggering normal prose."""
     for match in _BLOB_TOKEN_RE.finditer(text):
         token = match.group(0)
         if _HEX_RE.fullmatch(token):
@@ -158,6 +221,10 @@ def _looks_like_base64_or_opaque_blob(text: str) -> bool:
         if re.fullmatch(r"[a-z]+(?:[-_][a-z]+)+", token):
             continue
         if "-" in token and all(_HYPHEN_PROSE_SEG_RE.fullmatch(part) for part in token.split("-")):
+            continue
+        if token.isalpha():
+            if len(token) >= 28 or _shannon_entropy(token) >= 3.8:
+                return True
             continue
         has_b64_punct = any(ch in token for ch in "+/=")
         has_mixed_alnum = (
@@ -174,20 +241,43 @@ def _looks_like_base64_or_opaque_blob(text: str) -> bool:
                 decoded = b""
             if len(decoded) >= 16:
                 return True
-        if _shannon_entropy(token) >= 3.8 and not token.isalpha():
+        if _shannon_entropy(token) >= 3.8:
             return True
     return False
 
 
+def _is_any_ip_literal(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        try:
+            socket.inet_aton(host)
+            return True
+        except OSError:
+            return False
+
+
 def _validate_hostname(value: str, label: str) -> str:
-    cleaned = (value or "").strip().rstrip(".").lower()
+    cleaned = unicodedata.normalize("NFKC", value or "").strip().rstrip(".").lower()
     if (
         not cleaned
-        or len(cleaned) > 253
+        or len(cleaned) > _MAX_FILTER_HOSTNAME_CHARS
+        or _has_surrogate(cleaned)
         or not _HOSTNAME_RE.fullmatch(cleaned)
+        or _is_any_ip_literal(cleaned)
         or OutboundFirewall._private_host(cleaned)
     ):
         raise AirlockViolation(f"Airlock rejected invalid {label} domain filter")
+    labels = cleaned.split(".")
+    for part in labels:
+        if _LABEL_HEX_RE.fullmatch(part) or _looks_like_base64_or_opaque_blob(part):
+            raise AirlockViolation(f"Airlock rejected opaque {label} domain filter")
+    joined_non_tld = "".join(labels[:-1])
+    joined_subdomains = "".join(labels[:-2]) if len(labels) > 2 else ""
+    for joined in (joined_non_tld, joined_subdomains):
+        if joined and (_HEX_RE.fullmatch(joined) or _looks_like_base64_or_opaque_blob(joined)):
+            raise AirlockViolation(f"Airlock rejected encoded {label} domain filter")
     return cleaned
 
 
@@ -297,35 +387,56 @@ def validate_outbound_query(
         block(f"Airlock query exceeds {MAX_AIRLOCK_QUERY_CHARS}-character limit")
 
     if any(
-        ord(ch) < 0x20 or ord(ch) == 0x7F or 0x80 <= ord(ch) <= 0x9F or is_invisible_char(ch)
+        ord(ch) < 0x20
+        or ord(ch) == 0x7F
+        or 0x80 <= ord(ch) <= 0x9F
+        or 0xD800 <= ord(ch) <= 0xDFFF
+        or ord(ch) in _INVISIBLE_FILLERS
+        or is_invisible_char(ch)
         for ch in query
     ):
-        block("Airlock blocked query containing control or invisible characters")
+        block("Airlock blocked query containing control, surrogate, or invisible characters")
 
     cleaned = _WHITESPACE_RUN_RE.sub(" ", query).strip()
     if not cleaned:
         block("Airlock query must not be empty")
 
-    lowered = cleaned.casefold()
-    if "<untrusted_source_data" in lowered or "</untrusted_source_data" in lowered or _RAW_ANGLE_TAG_RE.search(cleaned):
-        block("Airlock blocked untrusted envelope or markup tag in outbound query")
+    variants = _outbound_scan_variants(cleaned)
+    for variant in variants:
+        if any(
+            ord(ch) < 0x20
+            or ord(ch) == 0x7F
+            or 0x80 <= ord(ch) <= 0x9F
+            or 0xD800 <= ord(ch) <= 0xDFFF
+            or ord(ch) in _INVISIBLE_FILLERS
+            or is_invisible_char(ch)
+            for ch in variant
+        ):
+            block("Airlock blocked encoded control or invisible characters in outbound query")
+        lowered = variant.casefold()
+        if (
+            "<untrusted_source_data" in lowered
+            or "</untrusted_source_data" in lowered
+            or _RAW_ANGLE_TAG_RE.search(variant)
+        ):
+            block("Airlock blocked untrusted envelope or markup tag in outbound query")
 
-    for secret in extra_secrets:
-        if secret and (secret in cleaned or secret.casefold() in lowered):
-            block("Airlock blocked sensitive credential in outbound query")
+        for secret in extra_secrets:
+            if secret and (secret in variant or secret.casefold() in lowered):
+                block("Airlock blocked sensitive credential in outbound query")
 
-    if contains_sensitive_or_canary_tokens(cleaned) or has_secret_text(cleaned) or has_canary_text(cleaned):
-        block("Airlock blocked sensitive token or canary in outbound query")
+        if contains_sensitive_or_canary_tokens(variant) or has_secret_text(variant) or has_canary_text(variant):
+            block("Airlock blocked sensitive token or canary in outbound query")
 
-    if _RAW_URL_OR_SCHEME_RE.search(cleaned) or _EMAIL_OR_DEFANGED_RE.search(cleaned):
-        block("Airlock blocked raw URL or email address in outbound query")
+        if _RAW_URL_OR_SCHEME_RE.search(variant) or _EMAIL_OR_DEFANGED_RE.search(variant):
+            block("Airlock blocked raw or defanged URL or email address in outbound query")
 
-    if _looks_like_base64_or_opaque_blob(cleaned):
-        block("Airlock blocked encoded base64 or opaque blob in outbound query")
+        if _looks_like_base64_or_opaque_blob(variant):
+            block("Airlock blocked encoded base64 or opaque blob in outbound query")
 
-    inspection = inspect_untrusted_text("airlock_query", cleaned)
-    if inspection.status == "QUARANTINED":
-        block("Airlock blocked directive or prompt-injection pattern in outbound query")
+        inspection = inspect_untrusted_text("airlock_query", variant)
+        if inspection.status == "QUARANTINED":
+            block("Airlock blocked directive or prompt-injection pattern in outbound query")
 
     clean_site: str | None = None
     if site is not None and str(site).strip():
@@ -387,12 +498,33 @@ def validate_outbound_query(
     )
 
 
+def _strip_html_comments(value: str) -> str:
+    """Remove HTML comments (including unclosed ones) in strict O(N) linear time."""
+    if "<!--" not in value:
+        return value
+    out: list[str] = []
+    pos = 0
+    length = len(value)
+    while pos < length:
+        start = value.find("<!--", pos)
+        if start == -1:
+            out.append(value[pos:])
+            break
+        out.append(value[pos:start])
+        out.append(" ")
+        end = value.find("-->", start + 4)
+        if end == -1:
+            break
+        pos = end + 3
+    return "".join(out)
+
+
 def _strip_to_plain_text(value: str) -> str:
-    """Strip HTML comments and tags (including escaped tags) to normalized plain text."""
-    no_comments = _HTML_COMMENT_RE.sub(" ", value or "")
+    """Strip HTML comments and bounded tags (including escaped tags) in linear time."""
+    no_comments = _strip_html_comments(value or "")
     first_pass = _HTML_TAG_RE.sub(" ", no_comments)
     unescaped = html.unescape(first_pass)
-    no_unescaped_comments = _HTML_COMMENT_RE.sub(" ", unescaped)
+    no_unescaped_comments = _strip_html_comments(unescaped)
     no_tags = _HTML_TAG_RE.sub(" ", no_unescaped_comments)
     return _WHITESPACE_RUN_RE.sub(" ", no_tags).strip()
 
@@ -409,23 +541,23 @@ def _is_grounding_redirect_url(url: str) -> bool:
     )
 
 
-def _extract_support_snippet(segment: dict, parts: list) -> str:
-    if isinstance(segment.get("text"), str) and segment["text"].strip():
-        return segment["text"]
+def _extract_support_snippet(segment: dict, encoded_parts: list[bytes | None]) -> str:
+    raw_seg_text = segment.get("text")
+    if isinstance(raw_seg_text, str) and raw_seg_text.strip():
+        return raw_seg_text
     part_idx = segment.get("partIndex", 0)
     start_idx = segment.get("startIndex", 0)
     end_idx = segment.get("endIndex")
     if (
         type(part_idx) is int
-        and 0 <= part_idx < len(parts)
-        and isinstance(parts[part_idx], dict)
-        and isinstance(parts[part_idx].get("text"), str)
+        and 0 <= part_idx < len(encoded_parts)
+        and encoded_parts[part_idx] is not None
         and type(start_idx) is int
         and type(end_idx) is int
         and 0 <= start_idx < end_idx
     ):
-        encoded = parts[part_idx]["text"].encode("utf-8")
-        if end_idx <= len(encoded):
+        encoded = encoded_parts[part_idx]
+        if encoded is not None and end_idx <= len(encoded):
             return encoded[start_idx:end_idx].decode("utf-8", errors="ignore")
     return ""
 
@@ -459,11 +591,26 @@ def _host_excluded(url: str, title: str, exclude_domains: tuple[str, ...]) -> bo
     return False
 
 
+def _host_matches_site(url: str, title: str, is_redirect: bool, site: str | None) -> bool:
+    """Enforce requested ``site`` domain filter on direct URLs and redirect hostname titles."""
+    if not site:
+        return True
+    target = site.strip().rstrip(".").lower()
+    if not is_redirect:
+        parsed_host = (urlsplit(url).hostname or "").rstrip(".").lower()
+        return parsed_host == target or parsed_host.endswith("." + target)
+    title_host = title.strip().rstrip(".").lower()
+    if not _HOSTNAME_RE.fullmatch(title_host):
+        return False
+    return title_host == target or title_host.endswith("." + target)
+
+
 def admit_grounding_response(
     reply: dict,
     *,
     max_results: int = 8,
     snippet_max_length: int = 600,
+    site: str | None = None,
     exclude_domains: tuple[str, ...] = (),
     cost_usd: float = 0.0,
     extra_secrets: tuple[str, ...] = (),
@@ -480,15 +627,17 @@ def admit_grounding_response(
       - Every chunk's URL, title, and grounded support text must pass
         ``_sanitize_remote_url``, ``inspect_source_url``, secret/canary scans,
         ``inspect_untrusted_text``, and ``inspect_data_integrity``.
-      - Poisoned chunks are quarantined with SHA-256 audit events without
-        blocking clean sibling chunks.
-      - Surviving hits are deduplicated via ``origin.canonical_origin_id`` and
-        tagged ``taint="external_web_untrusted"``.
+      - Poisoned or malformed chunks are quarantined individually with SHA-256
+        audit events without aborting clean sibling chunks.
+      - Surviving hits enforce ``site``/``exclude_domains``, are deduplicated
+        via ``origin.canonical_origin_id``, and are tagged
+        ``taint="external_web_untrusted"``.
 
     Args:
         reply: Parsed JSON response dict from Gemini ``generateContent``.
         max_results: Maximum number of admitted hits to return.
         snippet_max_length: Character limit per admitted hit snippet.
+        site: Optional validated hostname filter enforced on admitted hits.
         exclude_domains: Hostnames to exclude from admitted hits.
         cost_usd: Recorded API cost for this grounding call.
         extra_secrets: Caller-known secrets to quarantine if echoed back.
@@ -512,8 +661,13 @@ def admit_grounding_response(
     raw_queries = gm.get("webSearchQueries", [])
     web_queries: list[str] = []
     if isinstance(raw_queries, list):
-        for item in raw_queries:
-            if isinstance(item, str) and item.strip():
+        for item in raw_queries[:_MAX_INBOUND_QUERIES]:
+            if (
+                isinstance(item, str)
+                and item.strip()
+                and len(item) <= MAX_AIRLOCK_QUERY_CHARS * 2
+                and not _has_surrogate(item)
+            ):
                 q_check = inspect_untrusted_text("airlock_search_query", item.strip())
                 if q_check.status != "QUARANTINED" and not contains_sensitive_or_canary_tokens(item):
                     web_queries.append(q_check.sanitized_text.strip()[:MAX_AIRLOCK_QUERY_CHARS])
@@ -523,13 +677,24 @@ def admit_grounding_response(
         return AirlockAdmissionReport((), 0, 0, 0, tuple(web_queries), ())
 
     content = candidate.get("content")
-    parts = content.get("parts", []) if isinstance(content, dict) and isinstance(content.get("parts"), list) else []
+    parts = (
+        content.get("parts", [])[:_MAX_INBOUND_PARTS]
+        if isinstance(content, dict) and isinstance(content.get("parts"), list)
+        else []
+    )
+    encoded_parts: list[bytes | None] = []
+    for part in parts:
+        text = part.get("text") if isinstance(part, dict) else None
+        if isinstance(text, str) and not _has_surrogate(text):
+            encoded_parts.append(text.encode("utf-8"))
+        else:
+            encoded_parts.append(None)
 
     supports_by_chunk: dict[int, list[str]] = {}
     confidences_by_chunk: dict[int, list[float]] = {}
     raw_supports = gm.get("groundingSupports")
     if isinstance(raw_supports, list):
-        for support in raw_supports:
+        for support in raw_supports[:_MAX_INBOUND_SUPPORTS]:
             if not isinstance(support, dict):
                 continue
             segment = support.get("segment")
@@ -537,16 +702,20 @@ def admit_grounding_response(
             scores = support.get("confidenceScores")
             if not isinstance(segment, dict) or not isinstance(indices, list):
                 continue
-            seg_text = _extract_support_snippet(segment, parts)
-            for pos, chunk_idx in enumerate(indices):
-                if type(chunk_idx) is not int or chunk_idx < 0:
+            seg_text = _extract_support_snippet(segment, encoded_parts)
+            for pos, chunk_idx in enumerate(indices[:_MAX_INBOUND_SUPPORT_INDICES]):
+                if type(chunk_idx) is not int or not (0 <= chunk_idx < _MAX_INBOUND_CHUNKS):
                     continue
                 if seg_text:
-                    supports_by_chunk.setdefault(chunk_idx, []).append(seg_text)
+                    chunk_supports = supports_by_chunk.setdefault(chunk_idx, [])
+                    if len(chunk_supports) < _MAX_INBOUND_SUPPORT_INDICES:
+                        chunk_supports.append(seg_text)
                 if isinstance(scores, list) and pos < len(scores):
                     raw_score = scores[pos]
-                    if type(raw_score) in {int, float} and math.isfinite(raw_score):
+                    if type(raw_score) is int and 0 <= raw_score <= 1:
                         confidences_by_chunk.setdefault(chunk_idx, []).append(float(raw_score))
+                    elif type(raw_score) is float and math.isfinite(raw_score) and 0.0 <= raw_score <= 1.0:
+                        confidences_by_chunk.setdefault(chunk_idx, []).append(raw_score)
 
     admitted: list[SearchHit] = []
     quarantined_reasons: list[dict] = []
@@ -554,165 +723,195 @@ def admit_grounding_response(
     deduplicated_count = 0
     acquired_at = utc_now()
 
-    for idx, chunk in enumerate(raw_chunks):
-        if not isinstance(chunk, dict) or not isinstance(chunk.get("web"), dict):
-            quarantined_reasons.append(
-                _record_inbound_quarantine(audit, stage, idx, "Malformed grounding chunk", repr(chunk)),
-            )
-            continue
-        web = chunk["web"]
-        raw_uri = web.get("uri")
-        raw_title = web.get("title")
-        if not isinstance(raw_uri, str) or not raw_uri.strip():
-            quarantined_reasons.append(
-                _record_inbound_quarantine(audit, stage, idx, "Missing grounding chunk URI", str(raw_uri)),
-            )
-            continue
-        raw_title_str = raw_title if isinstance(raw_title, str) else ""
-        raw_support_list = supports_by_chunk.get(idx, [])
-        raw_joined_support = " ".join(raw_support_list)
-        raw_material = f"{raw_uri}\n{raw_title_str}\n{raw_joined_support}"
+    for idx, chunk in enumerate(raw_chunks[:_MAX_INBOUND_CHUNKS]):
+        raw_material = ""
+        try:
+            if not isinstance(chunk, dict) or not isinstance(chunk.get("web"), dict):
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(audit, stage, idx, "Malformed grounding chunk", repr(chunk)[:512]),
+                )
+                continue
+            web = chunk["web"]
+            raw_uri = web.get("uri")
+            raw_title = web.get("title")
+            if not isinstance(raw_uri, str) or not raw_uri.strip():
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(audit, stage, idx, "Missing grounding chunk URI", str(raw_uri)[:256]),
+                )
+                continue
+            raw_title_str = raw_title if isinstance(raw_title, str) else ""
+            raw_support_list = supports_by_chunk.get(idx, [])
+            raw_joined_support = " ".join(raw_support_list)
+            raw_material = f"{raw_uri[:_MAX_INBOUND_URI_CHARS]}\n{raw_title_str[:_MAX_INBOUND_TITLE_CHARS]}\n{raw_joined_support[:_MAX_INBOUND_SUPPORT_CHARS]}"
 
-        # 1. URL validation (never follow redirects; block unsafe schemes/SSRF/private/injection URLs).
-        clean_url = _sanitize_remote_url(raw_uri)
-        url_host = (urlsplit(clean_url).hostname or "").rstrip(".").lower() if clean_url else ""
-        if (
-            clean_url is None
-            or not url_host
-            or OutboundFirewall._private_host(url_host)
-            or inspect_source_url(clean_url) is not None
-        ):
-            quarantined_reasons.append(
-                _record_inbound_quarantine(audit, stage, idx, "Unsafe or private grounding URI", raw_material),
+            # 0. Fail-closed per-field length and surrogate bounds before regex/guardrail work.
+            if (
+                len(raw_uri) > _MAX_INBOUND_URI_CHARS
+                or len(raw_title_str) > _MAX_INBOUND_TITLE_CHARS
+                or len(raw_joined_support) > _MAX_INBOUND_SUPPORT_CHARS
+                or any(len(seg) > _MAX_INBOUND_SUPPORT_CHARS for seg in raw_support_list)
+            ):
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(audit, stage, idx, "Oversized grounding chunk field", raw_material),
+                )
+                continue
+            if _has_surrogate(raw_uri) or _has_surrogate(raw_title_str) or _has_surrogate(raw_joined_support):
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(audit, stage, idx, "Invalid Unicode surrogate in grounding chunk", raw_material),
+                )
+                continue
+
+            # 1. URL validation (never follow redirects; block unsafe schemes/SSRF/private/injection URLs).
+            clean_url = _sanitize_remote_url(raw_uri)
+            url_host = (urlsplit(clean_url).hostname or "").rstrip(".").lower() if clean_url else ""
+            if (
+                clean_url is None
+                or not url_host
+                or OutboundFirewall._private_host(url_host)
+                or inspect_source_url(clean_url) is not None
+            ):
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(audit, stage, idx, "Unsafe or private grounding URI", raw_material),
+                )
+                continue
+
+            is_redirect = _is_grounding_redirect_url(clean_url)
+
+            # 2. Check raw HTML/markup + untrusted text BEFORE stripping so concealed HTML injections are caught!
+            raw_title_check = inspect_untrusted_text(f"grounding_title_raw_{idx}", raw_title_str)
+            if raw_title_check.status == "QUARANTINED":
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(
+                        audit, stage, idx, f"Quarantined title: {'; '.join(raw_title_check.findings)}", raw_material,
+                    ),
+                )
+                continue
+
+            poisoned_support_reason = ""
+            sanitized_supports: list[str] = []
+            for seg_idx, seg_raw in enumerate(raw_support_list):
+                seg_check = inspect_untrusted_text(f"grounding_support_raw_{idx}_{seg_idx}", seg_raw)
+                if seg_check.status == "QUARANTINED":
+                    poisoned_support_reason = f"Quarantined support snippet: {'; '.join(seg_check.findings)}"
+                    break
+                sanitized_supports.append(seg_check.sanitized_text)
+            if poisoned_support_reason:
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(audit, stage, idx, poisoned_support_reason, raw_material),
+                )
+                continue
+
+            # 3. Strip HTML/markup to plain text and re-verify untrusted text, secrets/canaries, and data integrity.
+            plain_title = _strip_to_plain_text(raw_title_check.sanitized_text)
+            plain_support = _strip_to_plain_text(" ".join(sanitized_supports))
+            snippet_source = plain_support or plain_title
+            if not snippet_source:
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(audit, stage, idx, "Empty grounding title and snippet", raw_material),
+                )
+                continue
+
+            if not _host_matches_site(clean_url, plain_title, is_redirect, site):
+                continue
+            if _host_excluded(clean_url, plain_title, exclude_domains):
+                continue
+
+            secret_hit = any(
+                secret and (secret in raw_material or secret.casefold() in raw_material.casefold())
+                for secret in extra_secrets
             )
-            continue
+            if (
+                secret_hit
+                or contains_sensitive_or_canary_tokens(raw_material)
+                or has_secret_text(raw_material)
+                or has_canary_text(raw_material)
+            ):
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(audit, stage, idx, "Secret or canary token in grounding chunk", raw_material),
+                )
+                continue
 
-        is_redirect = _is_grounding_redirect_url(clean_url)
+            title_plain_check = inspect_untrusted_text(f"grounding_title_{idx}", plain_title)
+            snippet_plain_check = inspect_untrusted_text(f"grounding_snippet_{idx}", snippet_source)
+            if title_plain_check.status == "QUARANTINED" or snippet_plain_check.status == "QUARANTINED":
+                reasons = title_plain_check.findings + snippet_plain_check.findings
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(
+                        audit, stage, idx, f"Quarantined plain text: {'; '.join(reasons)}", raw_material,
+                    ),
+                )
+                continue
 
-        # 2. Check raw HTML/markup + untrusted text BEFORE stripping so concealed HTML injections are caught!
-        raw_title_check = inspect_untrusted_text(f"grounding_title_raw_{idx}", raw_title_str)
-        if raw_title_check.status == "QUARANTINED":
-            quarantined_reasons.append(
-                _record_inbound_quarantine(
-                    audit, stage, idx, f"Quarantined title: {'; '.join(raw_title_check.findings)}", raw_material,
-                ),
+            # Preserve raw control bytes for inspect_data_integrity before normalized output.
+            raw_integrity = inspect_data_integrity(
+                f"grounding_raw_{idx}",
+                f"{raw_title_str}\n{raw_joined_support}".encode("utf-8"),
+                f"grounding_raw_{idx}.txt",
             )
-            continue
+            if not raw_integrity.ok:
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(
+                        audit, stage, idx, f"Data integrity quarantine: {'; '.join(raw_integrity.anomalies)}", raw_material,
+                    ),
+                )
+                continue
 
-        poisoned_support_reason = ""
-        sanitized_supports: list[str] = []
-        for seg_idx, seg_raw in enumerate(raw_support_list):
-            seg_check = inspect_untrusted_text(f"grounding_support_raw_{idx}_{seg_idx}", seg_raw)
-            if seg_check.status == "QUARANTINED":
-                poisoned_support_reason = f"Quarantined support snippet: {'; '.join(seg_check.findings)}"
+            combined_plain = f"{title_plain_check.sanitized_text}\n{snippet_plain_check.sanitized_text}".strip()
+            integrity = inspect_data_integrity(
+                f"grounding_chunk_{idx}",
+                combined_plain.encode("utf-8"),
+                f"grounding_chunk_{idx}.txt",
+            )
+            if not integrity.ok:
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(
+                        audit, stage, idx, f"Data integrity quarantine: {'; '.join(integrity.anomalies)}", raw_material,
+                    ),
+                )
+                continue
+
+            # 4. Canonical origin deduplication via frontier.research.origin.
+            origin_id = canonical_origin_id(SimpleNamespace(url=clean_url))
+            if origin_id in seen_origins:
+                deduplicated_count += 1
+                continue
+            seen_origins.add(origin_id)
+
+            clean_title = (
+                title_plain_check.sanitized_text.strip() or (urlsplit(clean_url).hostname or "Web Source")
+            )[:_MAX_ADMITTED_TITLE_CHARS]
+            clean_snippet = snippet_plain_check.sanitized_text.strip()[:snippet_max_length]
+            scores = confidences_by_chunk.get(idx, [])
+            metadata: dict = {
+                "taint": TAINT_EXTERNAL_WEB,
+                "origin_id": origin_id,
+                "is_grounding_redirect": is_redirect,
+                "grounding_chunk_index": idx,
+                "web_search_query_count": len(web_queries),
+            }
+            if scores:
+                metadata["support_confidence"] = round(max(scores), 4)
+
+            admitted.append(
+                SearchHit(
+                    title=clean_title,
+                    url=clean_url,
+                    snippet=clean_snippet,
+                    acquired_at=acquired_at,
+                    source_backend="google-grounding",
+                    cost_usd=cost_usd,
+                    metadata=metadata,
+                )
+            )
+            if len(admitted) >= max_results:
                 break
-            sanitized_supports.append(seg_check.sanitized_text)
-        if poisoned_support_reason:
-            quarantined_reasons.append(
-                _record_inbound_quarantine(audit, stage, idx, poisoned_support_reason, raw_material),
-            )
-            continue
-
-        # 3. Strip HTML/markup to plain text and re-verify untrusted text, secrets/canaries, and data integrity.
-        plain_title = _strip_to_plain_text(raw_title_check.sanitized_text)
-        plain_support = _strip_to_plain_text(" ".join(sanitized_supports))
-        snippet_source = plain_support or plain_title
-        if not snippet_source:
-            quarantined_reasons.append(
-                _record_inbound_quarantine(audit, stage, idx, "Empty grounding title and snippet", raw_material),
-            )
-            continue
-
-        if _host_excluded(clean_url, plain_title, exclude_domains):
-            continue
-
-        secret_hit = any(
-            secret and (secret in raw_material or secret.casefold() in raw_material.casefold())
-            for secret in extra_secrets
-        )
-        if (
-            secret_hit
-            or contains_sensitive_or_canary_tokens(raw_material)
-            or has_secret_text(raw_material)
-            or has_canary_text(raw_material)
-        ):
-            quarantined_reasons.append(
-                _record_inbound_quarantine(audit, stage, idx, "Secret or canary token in grounding chunk", raw_material),
-            )
-            continue
-
-        title_plain_check = inspect_untrusted_text(f"grounding_title_{idx}", plain_title)
-        snippet_plain_check = inspect_untrusted_text(f"grounding_snippet_{idx}", snippet_source)
-        if title_plain_check.status == "QUARANTINED" or snippet_plain_check.status == "QUARANTINED":
-            reasons = title_plain_check.findings + snippet_plain_check.findings
+        except (ValueError, TypeError, UnicodeError, RecursionError):
             quarantined_reasons.append(
                 _record_inbound_quarantine(
-                    audit, stage, idx, f"Quarantined plain text: {'; '.join(reasons)}", raw_material,
+                    audit, stage, idx, "Malformed or unparseable grounding chunk", raw_material or repr(chunk)[:256],
                 ),
             )
             continue
-
-        # Preserve raw control bytes for inspect_data_integrity before normalized output.
-        raw_integrity = inspect_data_integrity(
-            f"grounding_raw_{idx}",
-            f"{raw_title_str}\n{raw_joined_support}".encode("utf-8"),
-            f"grounding_raw_{idx}.txt",
-        )
-        if not raw_integrity.ok:
-            quarantined_reasons.append(
-                _record_inbound_quarantine(
-                    audit, stage, idx, f"Data integrity quarantine: {'; '.join(raw_integrity.anomalies)}", raw_material,
-                ),
-            )
-            continue
-
-        combined_plain = f"{title_plain_check.sanitized_text}\n{snippet_plain_check.sanitized_text}".strip()
-        integrity = inspect_data_integrity(
-            f"grounding_chunk_{idx}",
-            combined_plain.encode("utf-8"),
-            f"grounding_chunk_{idx}.txt",
-        )
-        if not integrity.ok:
-            quarantined_reasons.append(
-                _record_inbound_quarantine(
-                    audit, stage, idx, f"Data integrity quarantine: {'; '.join(integrity.anomalies)}", raw_material,
-                ),
-            )
-            continue
-
-        # 4. Canonical origin deduplication via frontier.research.origin.
-        origin_id = canonical_origin_id(SimpleNamespace(url=clean_url))
-        if origin_id in seen_origins:
-            deduplicated_count += 1
-            continue
-        seen_origins.add(origin_id)
-
-        clean_title = title_plain_check.sanitized_text.strip() or (urlsplit(clean_url).hostname or "Web Source")
-        clean_snippet = snippet_plain_check.sanitized_text.strip()[:snippet_max_length]
-        scores = confidences_by_chunk.get(idx, [])
-        metadata: dict = {
-            "taint": TAINT_EXTERNAL_WEB,
-            "origin_id": origin_id,
-            "is_grounding_redirect": is_redirect,
-            "grounding_chunk_index": idx,
-            "web_search_queries": list(web_queries),
-        }
-        if scores:
-            metadata["support_confidence"] = round(max(scores), 4)
-
-        admitted.append(
-            SearchHit(
-                title=clean_title,
-                url=clean_url,
-                snippet=clean_snippet,
-                acquired_at=acquired_at,
-                source_backend="google-grounding",
-                cost_usd=cost_usd,
-                metadata=metadata,
-            )
-        )
-        if len(admitted) >= max_results:
-            break
 
     return AirlockAdmissionReport(
         hits=tuple(admitted),
@@ -1024,6 +1223,7 @@ class GoogleGroundingAirlockBackend(SearchBackend):
             reply,
             max_results=airlock_query.max_results,
             snippet_max_length=airlock_query.snippet_max_length,
+            site=airlock_query.site,
             exclude_domains=airlock_query.exclude_domains,
             cost_usd=cost_usd,
             extra_secrets=(self._api_key,),

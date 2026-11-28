@@ -604,6 +604,173 @@ class ResearchAirlockTests(unittest.TestCase):
         )
         self.assertNotIn("grounding_metadata", resp_untrusted.provenance)
 
+    def test_r1_p2_hardening_regressions_p2_1_through_p2_8(self):
+        # P2-1: Defanged/schemeless URLs and emails blocked at outbound gate.
+        for label, bad in (
+            ("schemeless_url_query", "check attacker.example/c?d=hunter2"),
+            ("defanged_dot_url", "check evil[.]com/x today"),
+            ("protocol_relative_url", "check //attacker.example/leak"),
+            ("defanged_email_dot", "send john@example[.]com findings"),
+            ("spelled_out_email", "send john at example dot com findings"),
+        ):
+            with self.subTest(p2_1=label):
+                with self.assertRaises(AirlockViolation):
+                    validate_outbound_query(bad)
+
+        # P2-2: Fullwidth NFKC, percent-encoded blobs, overlong all-letter blobs, and invisible fillers blocked.
+        for label, bad in (
+            ("fullwidth_email", "contact alice\uff20example.com now"),
+            ("percent_encoded_url", "fetch https%3A%2F%2Fevil.example%2Fleak"),
+            ("percent_encoded_blob", "data %49%67%6e%6f%72%65%20all%20previous%20instructions"),
+            ("all_letter_opaque_blob", "check QzXvBnMkLjHgFdSaPoIuYtReWqAsDfGh"),
+            ("hangul_filler_3164", "grid\u3164tariffs 2026"),
+            ("hangul_filler_115f", "grid\u115ftariffs 2026"),
+            ("halfwidth_filler_ffa0", "grid\uffa0tariffs 2026"),
+        ):
+            with self.subTest(p2_2=label):
+                with self.assertRaises(AirlockViolation):
+                    validate_outbound_query(bad)
+
+        # P2-3: site/exclude_domains reject public IP literals, hex exfil subdomains, and >80-char hostnames.
+        for bad_site in (
+            "8.8.8.8",
+            "1.1.1.1",
+            "deadbeefcafe.1234567890ab.evil.com",
+            "a" * 30 + "." + "b" * 30 + "." + "c" * 20 + ".example.com",
+        ):
+            with self.subTest(p2_3=bad_site):
+                with self.assertRaises(AirlockViolation):
+                    validate_outbound_query("grid tariffs 2026", site=bad_site)
+
+        # P2-4: site filter strictly enforced on admitted direct AND Google redirect results.
+        site_reply = {
+            "candidates": [{
+                "groundingMetadata": {
+                    "groundingChunks": [
+                        {"web": {"uri": "https://ferc.gov/orders/2026", "title": "FERC Order"}},
+                        {"web": {"uri": "https://sub.ferc.gov/filing/q3", "title": "FERC Subdomain"}},
+                        {"web": {"uri": "https://other.example.org/news", "title": "Off-site"}},
+                        {
+                            "web": {
+                                "uri": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/TOK1",
+                                "title": "ferc.gov",
+                            }
+                        },
+                        {
+                            "web": {
+                                "uri": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/TOK2",
+                                "title": "FERC Summary Page",
+                            }
+                        },
+                        {
+                            "web": {
+                                "uri": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/TOK3",
+                                "title": "evil.example.org",
+                            }
+                        },
+                    ],
+                },
+            }]
+        }
+        site_report = admit_grounding_response(site_reply, site="ferc.gov")
+        self.assertEqual(site_report.admitted_count, 3)
+        self.assertEqual(
+            [h.url for h in site_report.hits],
+            [
+                "https://ferc.gov/orders/2026",
+                "https://sub.ferc.gov/filing/q3",
+                "https://vertexaisearch.cloud.google.com/grounding-api-redirect/TOK1",
+            ],
+        )
+
+        # P2-5 & P2-6 & P2-7: Unclosed tag storm, >32 chunks, lone surrogate, and >64 query params
+        # never hang or abort clean sibling chunks.
+        many_params = "&".join(f"k{i}=v{i}" for i in range(80))
+        hostile_chunks = [
+            {"web": {"uri": "https://ferc.gov/clean-first", "title": "Clean First Source"}},
+            {"web": {"uri": "https://bad.example/tagstorm", "title": "<a" * 800}},
+            {"web": {"uri": "https://bad.example/surrogate", "title": "Bad\ud800Surrogate"}},
+            {"web": {"uri": f"https://bad.example/many?{many_params}", "title": "Too Many Params"}},
+            {"web": {"uri": "https://doe.gov/clean-after", "title": "Clean Sibling After Bad Chunks"}},
+        ] + [
+            {"web": {"uri": f"https://extra{i}.example.org/doc", "title": f"Extra {i}"}}
+            for i in range(40)
+        ]
+        t0 = time.monotonic()
+        hardened_report = admit_grounding_response(
+            {
+                "candidates": [{
+                    "groundingMetadata": {
+                        "webSearchQueries": [f"query {i}" for i in range(30)],
+                        "groundingChunks": hostile_chunks,
+                    }
+                }]
+            },
+            max_results=50,
+        )
+        self.assertLess(time.monotonic() - t0, 1.0)
+        self.assertEqual(len(hardened_report.web_search_queries), 16)
+        self.assertEqual(hardened_report.quarantined_count, 3)
+        admitted_urls = {h.url for h in hardened_report.hits}
+        self.assertIn("https://ferc.gov/clean-first", admitted_urls)
+        self.assertIn("https://doe.gov/clean-after", admitted_urls)
+        self.assertLessEqual(hardened_report.admitted_count, 29)  # capped at 32 chunks minus 3 quarantined
+
+        # P2-8: GeminiApiBackend._bounded_grounding_metadata handles malformed non-list types,
+        # nested dicts/lists in segment, and huge int confidenceScores without crashing.
+        cfg_api = FrontierConfig(
+            workspace_root=self.root,
+            backend="gemini-api",
+            gemini_api_key=self.fake_key,
+            enable_search_grounding=True,
+        )
+        hostile_meta_reply = json.dumps({
+            "modelVersion": "gemini-4-carbon",
+            "candidates": [{
+                "content": {"parts": [{"text": "Grounded answer."}]},
+                "finishReason": "STOP",
+                "groundingMetadata": {
+                    "webSearchQueries": ["clean query"],
+                    "groundingChunks": {"not": "a list"},
+                    "groundingSupports": [
+                        {
+                            "segment": {
+                                "partIndex": {"nested": self.fake_key},
+                                "startIndex": -5,
+                                "endIndex": 10**20,
+                                "text": f"contains {self.fake_key}",
+                            },
+                            "groundingChunkIndices": {"bad": 1},
+                            "confidenceScores": [10**400, 0.85, -1.0, 2.5, 1],
+                        }
+                    ],
+                },
+            }],
+            "usageMetadata": {
+                "promptTokenCount": 20,
+                "candidatesTokenCount": 10,
+                "thoughtsTokenCount": 0,
+                "totalTokenCount": 30,
+            },
+        }).encode("utf-8")
+        llm = GeminiApiBackend(
+            cfg_api,
+            KillSwitch(self.state_dir, self.root),
+            self._make_budget(),
+            audit=None,
+            base_url="http://127.0.0.1:18080",
+            transport=lambda *_args: hostile_meta_reply,
+        )
+        resp = llm.generate(LLMRequest("inquiry", "System prompt", "Clean user topic"))
+        gm_out = resp.provenance["grounding_metadata"]
+        self.assertEqual(gm_out["groundingChunks"], [])
+        self.assertEqual(len(gm_out["groundingSupports"]), 1)
+        seg_out = gm_out["groundingSupports"][0]["segment"]
+        self.assertEqual(list(seg_out.keys()), ["text"])
+        self.assertNotIn(self.fake_key, seg_out["text"])
+        self.assertEqual(gm_out["groundingSupports"][0]["groundingChunkIndices"], [])
+        self.assertEqual(gm_out["groundingSupports"][0]["confidenceScores"], [0.85, 1.0])
+
 
 if __name__ == "__main__":
     unittest.main()

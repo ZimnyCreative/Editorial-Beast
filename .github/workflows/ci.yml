@@ -34,3 +34,9 @@ jobs:
           python3 -m frontier verify-audit /tmp/ci-eb/traces/ci-flagship-1.jsonl
       - name: Run Google Codelab declarative $0.00 eval suite
         run: python3 -m frontier eval --json
+      - name: Run $0.00 offline judge gauntlet
+        run: python3 -m frontier gauntlet --json
+      - name: Run $0.00 3-part evolving autonomy live replay verifier
+        run: python3 -I scripts/verify_evolving.py --replay --json
+      - name: Run full unattended Stop-Press Demo Pack ($0.00)
+        run: bash scripts/run_demo.sh

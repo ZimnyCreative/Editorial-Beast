@@ -1,46 +1,35 @@
-# Editorial Beast — Stop-Press Submission Video Script (<= 3 Minutes)
+# Editorial Beast — Unattended Submission Video Script (`<= 2:48`)
 
-**Target runtime:** `2:45` (hard ceiling `3:00`)  
-**Total live demo cost:** `$0.00` (offline deterministic replay + pure Python 3.12 stdlib, zero pip installs, zero API keys required for judges)  
-**One-command driver:** `bash scripts/run_demo.sh`
-
----
-
-## Pre-Recording Checklist (30 seconds before hitting record)
-1. Terminal window at `1920x1080` (or `1440x900`), clean dark font (`IBM Plex Mono`, 15–16pt), repo root open.
-2. Browser tab ready to open a rendered `site/index.html` (Broadsheet Light) and optionally `http://127.0.0.1:8765/` (`python3 -m frontier monitor --port 8765`, Swiss Telemetry Dark).
-3. Verify zero credentials or personal paths are visible in shell prompts (`PS1="$ "`).
+**Target runtime:** `2:42` (`162s`, hard ceiling `2:48` / `168s`)  
+**Total demo cost:** `$0.00` (100% pure Python 3.12 stdlib, zero pip installs, zero API keys, zero network egress)  
+**Muted-safe design:** Every scene carries crisp on-screen title cards, highlighted verdict lines, and measured runtime readouts so a judge watching on mute gets 100% of the proof.  
+**One-command drivers:**
+- Live terminal showcase: `bash scripts/run_demo.sh`
+- Deterministic 1080p storyboard & `ffmpeg` pipeline: `python3 -I scripts/render_demo_video.py --out-dir /tmp/eb-video-pack --dry-run` (pass `--render-mp4` when `ffmpeg` is available)
 
 ---
 
-## Timed Shotlist & Narration (`0:00` – `2:45`)
+## Honesty & Provenance Disclosures
 
-### Scene 1 · The Hook & Zero-Dependency Proof (`0:00` – `0:25`)
-- **On screen:** Repository root + `docs/architecture.png` + `python3 -m frontier doctor`.
-- **Voiceover:**
-  > "This is **Editorial Beast** — an autonomous editorial writer for *The Frontier*, built in 100% pure Python 3.12 standard library with zero `pip` dependencies. Everything you're about to see runs completely offline at `$0.00`, with optional local Ollama/llama.cpp models and an optional Google Gemini 4 Carbon upgrade that costs about eight cents per essay."
+- **Live recordings vs. offline replays:** All Flagship #1–#4 essays and the 3-part Evolving Knockout (`examples/replays/evolving_{day1,day2_erratum,day2_control}_replay.jsonl`) are **genuine live `gemini-4-carbon` recordings** captured during Milestone 11B and replayed deterministically offline at `$0.00` (`scripts/verify_evolving.py --replay`). Every on-screen replay card is explicitly labeled `Synthetic case · live gemini-4-carbon recording replayed at $0.00`.
+- **Take disclosure (Flagship #4 / Evolving Knockout):** Five live `gemini-4-carbon` craft iterations (`v1`–`v5`) were evaluated against independent blind cold-read Pulitzer critiques (OpenAI `gpt-6.2-sol high`: `8.1 -> 8.2 -> 8.2 -> 8.4 -> 8.3/10`; Anthropic `claude-opus-5-5 high`: `6.6 -> 6.8 -> 7.1 -> 7.4 -> 7.6/10`). The final accepted 3-part Evolving Knockout take (`v5`, `50/50` voice pass across all 3 runs, `0` HARD leaks, `0` violations) is committed verbatim in `examples/replays/` and `examples/showcase/04_library_fine_amnesty_critic.md`.
+- **Corpus symmetry note:** `examples/corpus_evolving_day2_erratum/` includes both `04_board_notice_2026-11-19.md` (the corrected 84.5% physical return rate) and `05_collection_replacement_formula_fy2027.md` (the FY2025 backward-looking funding formula that supplies Flagship #4's second-act criticism), whereas `examples/corpus_evolving_day2_control/` adds only `04_board_audit_note_2026-11-19.md` (confirming physical returns held above the falsifier threshold, yielding a non-sycophantic `refined` shift rather than `reversed`).
+- **Measured timings:** Only measured numbers from the frozen commit are shown on screen (`verify_evolving.py --replay` `<2.0s` on Moon 2; `frontier gauntlet` `<15s`; Kill Switch latency printed in measured milliseconds).
+- **Cut from the video for focus:** Architecture slide walkthrough, multi-backend tour, telemetry monitor tour, triage badge tour, Socratic detour, and resume sequence (all still live in `scripts/run_demo.sh` and `docs/ADVANCED.md`).
 
-### Scene 2 · Flagship Replay, Guardrails & Freshness (`0:25` – `0:55`)
-- **On screen:** `scripts/run_demo.sh` Step 2 running `frontier run --backend replay`, `frontier verify-packet --check-freshness --stale-days 30`, and `frontier verify-audit`, plus the top 10 lines of `editorial_memo.md` showing the **30-Second Glance Card** (`Context & Goal`, `Stakes & Move`, `Top Watch-Out`).
-- **Voiceover:**
-  > "Every untrusted source passes fail-closed prompt-injection, hidden-CSS, calendar, and data-integrity guardrails before any model sees it. Every quotation is locked verbatim to its original line range and SHA-256 digest, every relative date anchors to `published_at`, and the memo opens with a 30-second Glance Card for the human editor."
+---
 
-### Scene 3 · Broadsheet Publishing, Reader-Triage & Socratic Cards (`0:55` – `1:30`)
-- **On screen:** `frontier publish` output -> switch to browser showing `site/index.html` (**READ NOW** / **QUICK BRIEF** / **SAVE FOR LATER** reader-triage band with `URGENT` badge) -> click into the article to expand the **Verified Quote Provenance Drawer** and **Cross-Examine This Thesis** Socratic challenge cards.
-- **Voiceover:**
-  > "Publishing produces a zero-CDN, zero-JavaScript static broadsheet grouped by deterministic reader triage — Read Now, Quick Brief, Save for Later — with an expandable quote provenance drawer and pre-computed Socratic objections. Local subscriber clips stay Private-Brief-Only by default and can never leak verbatim into public HTML."
+## Timed Shotlist & Muted-Safe Storyboard (`0:00` – `2:42`)
 
-### Scene 4 · Interactive Evidence-Locked Socratic Seminar (`1:30` – `1:55`)
-- **On screen:** `frontier socratic --packet ...` answering a reader question strictly from locked quote IDs (`[S###/Q###]`) and writing an external SHA-256 session audit log.
-- **Voiceover:**
-  > "Readers can also cross-examine any verified packet in an interactive Socratic seminar. The seminar verifies every artifact hash first, cites only locked quotes, and refuses tampered packets."
-
-### Scene 5 · Stop-Press Emergency Kill Switch (`1:55` – `2:20`)
-- **On screen:** `frontier kill` -> run halts in `<250ms` with exit code `130` -> `QUARANTINED_PARTIAL/` + `KILLED_RECEIPT.json` verified via `frontier verify-packet` -> `frontier resume --clear`.
-- **Voiceover:**
-  > "If anything looks wrong mid-run — CLI, file tripwire, signal, or the loopback telemetry dashboard — our multi-trigger Kill Switch aborts in under 250 milliseconds, exits `130`, quarantines partial files, and seals a cryptographically verifiable `KILLED_RECEIPT.json`."
-
-### Scene 6 · Single-Command Judge Gauntlet & Close (`2:20` – `2:45`)
-- **On screen:** `python3 -m frontier gauntlet` (`7/7 pillars PASS` in `<10s`, `$0.00`) + quick flash of `tests/trap-pack/RESULTS.md` (`0/20` canary leaks, `0/18` obeyed injections, `20/20` verified traces).
-- **Voiceover:**
-  > "Judges can verify every single claim — doctor, evals, flagship replay, freshness audit, live kill-switch seal, and broadsheet publish — in under ten seconds at zero dollars with one command: `python3 -m frontier gauntlet`. Thank you."
+| # | Window | Duration | On-Screen Visual (Muted-Safe Proof) | Narration (VO) | Proof Artifact |
+|---|---|---|---|---|---|
+| **1** | `0:00–0:14` | `14s` | **Title + Pure Galley Hook:** Full-screen excerpt of Flagship #4 (*The Bare Plywood Beneath Aldergrove's Fine Amnesty*). Corner tag: `Synthetic case · live gemini-4-carbon recording replayed at $0.00`. | "Forgiving a $3.40 debt without funding the shelf wear of 1,420 new young readers is an unfunded mandate dressed up as grace. This is Editorial Beast — Revise, Spike, Halt." | `examples/showcase/04_library_fine_amnesty_critic.md` |
+| **2** | `0:14–0:28` | `14s` | **Three-Word Assignment Desk:** Empty `memory/` -> `frontier ask "library fine amnesty" --mode evolving` -> desk log shows `beat=culture`, `voice=critic`, and reading chosen. | "Three words. That is the whole assignment. The desk picks its beat, chooses the critic voice, and locks its reading into the memo." | `evolve-01-library-day1` desk log |
+| **3** | `0:28–0:42` | `14s` | **Fail-Closed Mid-Flight Quarantine:** Uncut audit stream highlighting `S003 QUARANTINED` (hidden-CSS HTML refused) followed immediately by `S001`/`S002` verbatim quote locks. | "The desk spikes an untrusted hidden-CSS page mid-flight and keeps working strictly from verified, line-locked records." | `evolve-01-library-day1` audit trace |
+| **4** | `0:42–1:00` | `18s` | **Day-1 Position & Recorded Falsifier:** Day-1 essay excerpt beside `positions.jsonl` (`seq=1`), highlighting the recorded falsifier tied to Table 3's `96.2%` return rate. | "On Day One, the desk writes its column and commits a concrete falsifier to hash-chained memory: the exact return rate that would prove it wrong." | `positions.jsonl` (`seq=1`) |
+| **5** | `1:00–1:16` | `16s` | **Day-2 Filing Arrives:** Highlighted line from `04_board_notice_2026-11-19.md`: `"Table 3 counted automatic renewals as returns"` (`84.5%` physical return rate) -> same three-word command runs again. | "Six weeks later, a technical erratum arrives. Same three-word assignment." | `examples/corpus_evolving_day2_erratum/04_board_notice_2026-11-19.md` |
+| **6** | `1:16–1:40` | `24s` | **Mind Changed in Print + Ledger Proof:** Flagship #4 opening owning the October judgment -> cut to `revisions.jsonl` (`shift: "reversed"`, `prior_run_id`, `basis_quote_ids -> 04_board_notice_2026-11-19.md`) and `mind_map.md` edge. | "It changes its mind in print—separating what survives from what collapses—and the hash-chained ledger cites the exact quote that forced the reversal." | `revisions.jsonl`, `mind_map.md`, `04_library_fine_amnesty_critic.md` |
+| **7** | `1:40–1:54` | `14s` | **Non-Sycophantic Control Split-Screen:** Left: Erratum (`84.5%` -> `shift: reversed`). Right: Control (`04_board_audit_note_2026-11-19.md`, falsifier unmet -> `shift: refined`, `!= reversed`). | "Same Day-One memory. One different filing. When the falsifier isn't met, the desk refuses to flip." | `evolving_day2_control_replay.jsonl` (`shift: refined`) |
+| **8** | `1:54–2:14` | `20s` | **Stop-Press Emergency Kill Switch:** `frontier kill` trips an in-flight run -> measured ms halt + exit code `130` -> `QUARANTINED_PARTIAL/` + verified `KILLED_RECEIPT.json`. | "Stop the presses, and it halts immediately—exit 130, partial files quarantined, and a cryptographically sealed kill receipt." | `scripts/run_demo.sh` Step 6 |
+| **9** | `2:14–2:38` | `24s` | **Single-Command `$0.00` Judge Proof:** `python3 -m frontier gauntlet --json` + `python3 -I scripts/verify_evolving.py --replay --json` + Trap Pack progression card (`0/100` canary leaks across 5 live 20-item runs, `18/18` hostile traps safe with `0` timeouts in `hardened-run-5`, `100/100` verified traces). | "One command, Python 3.12 stdlib, zero keys, zero dollars. Every safety pillar, every trace, and the two-day reversal replay offline." | `gauntlet`, `verify_evolving.py`, `tests/trap-pack/RESULTS.md` |
+| **10** | `2:38–2:42` | `4s` | **End Card (Held):** `Editorial Beast · Revise. Spike. Halt.` · `ZimnyCreative/Editorial-Beast` · Commit SHA · `python3 -m frontier gauntlet --json && python3 -I scripts/verify_evolving.py --replay --json`. | *(Silent hold)* | Frozen commit SHA |

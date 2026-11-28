@@ -7,7 +7,8 @@ Proves:
      beat=culture & voice=critic, and records position seq=1 with a non-empty falsifier.
   2. Day-2 Erratum branch from that exact Day-1 memory snapshot emits shift=="reversed" with
      basis_quote_ids resolving into `04_board_notice_2026-11-19.md` and updates mind_map.md.
-  3. Day-2 Control branch from that exact same Day-1 memory snapshot emits shift=="held" with
+  3. Day-2 Control branch from that exact same Day-1 memory snapshot emits shift=="held" (mock) or
+     non-sycophantic shift=="refined" (live replay; falsifier unmet, != "reversed") with
      basis_quote_ids resolving into `04_board_audit_note_2026-11-19.md` and updates mind_map.md.
   4. Total offline verification completes in <2.0s at $0.00.
 """

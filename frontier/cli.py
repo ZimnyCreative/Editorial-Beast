@@ -10,12 +10,13 @@ from dataclasses import asdict
 from pathlib import Path
 
 from frontier._files import resolve_trusted_root
-from frontier.config import BACKENDS, BEATS, SEARCH_BACKENDS, FrontierConfig
+from frontier.config import BACKENDS, BEATS, MODES, SEARCH_BACKENDS, FrontierConfig
 from frontier.desk import FrontierDeskRunner
 from frontier.doctor import run_doctor
 from frontier.eval_runner import run_eval_suite
 from frontier.freshness import check_packet_freshness
 from frontier.gauntlet import run_gauntlet
+from frontier.memory import EditorialMemory
 from frontier.pipeline import FrontierPipeline, verify_packet
 from frontier.publish import publish_packets
 from frontier.socratic import run_socratic_seminar
@@ -49,6 +50,8 @@ def _parser():
     run.add_argument("--profile", type=Path, help="Optional reader profile JSON")
     run.add_argument("--voice", choices=("frontier", "polemicist", "explainer", "critic"))
     run.add_argument("--beat", choices=BEATS, default=None, help="Editorial beat (default: auto)")
+    run.add_argument("--mode", choices=MODES, default=None, help="Execution mode: stateless (default) or evolving")
+    run.add_argument("--memory-dir", type=Path, default=None, help="Confined directory for evolving editorial memory")
     run.add_argument("--brief", default=None, help="Optional working headline or short brief (<=15 words activates Assignment Desk mode)")
     run.add_argument("--as-of", dest="as_of_utc", help="Deterministic ISO-8601 UTC run clock")
     run.add_argument("--supersedes", help="Prior run ID superseded by this edition (append-only lineage)")
@@ -162,6 +165,8 @@ def _parser():
     ask.add_argument("--profile", type=Path)
     ask.add_argument("--voice", choices=("frontier", "polemicist", "explainer", "critic"))
     ask.add_argument("--beat", choices=BEATS, default=None)
+    ask.add_argument("--mode", choices=MODES, default=None, help="Execution mode: stateless (default) or evolving")
+    ask.add_argument("--memory-dir", type=Path, default=None, help="Confined directory for evolving editorial memory")
     ask.add_argument("--as-of", dest="as_of_utc")
     ask.add_argument("--supersedes")
     ask.add_argument("--supersedes-reason", default="")
@@ -170,6 +175,14 @@ def _parser():
         ask.add_argument(f"--{name}-dir", type=Path)
     ask.add_argument("--run-id")
     ask.add_argument("--json", action="store_true")
+
+    mem_status = subcommands.add_parser(
+        "memory-status",
+        help="Verify and inspect evolving editorial memory positions, view shifts, and mind map",
+    )
+    mem_status.add_argument("--memory-dir", type=Path, default=None)
+    mem_status.add_argument("--state-dir", type=Path, default=Path("state"))
+    mem_status.add_argument("--json", action="store_true")
     return parser
 
 
@@ -223,6 +236,8 @@ def _run(args):
         max_total_cost_usd=args.max_total_cost_usd, max_run_tokens=args.max_run_tokens,
         max_llm_calls=args.max_llm_calls, enable_search_grounding=args.enable_search_grounding,
         reviewer_name=args.reviewer_name, voice=args.voice, beat=args.beat,
+        mode=args.mode,
+        memory_dir=resolve_trusted_root(args.memory_dir) if args.memory_dir is not None else None,
         profile_path=resolve_trusted_root(args.profile) if args.profile is not None else None,
         subscription_dir=resolve_trusted_root(args.subscription_dir) if args.subscription_dir is not None else None,
         state_dir=state_dir, output_dir=output_dir, traces_dir=traces_dir,
@@ -414,6 +429,24 @@ def main(argv=None) -> int:
                     f"{report['elapsed_sec']:.2f}s · ${report['total_cost_usd']:.4f}"
                 )
             return 0 if report["ok"] else 1
+        if args.command == "memory-status":
+            mem_target = (
+                args.memory_dir
+                if args.memory_dir is not None
+                else (args.state_dir / "memory")
+            )
+            report = EditorialMemory(resolve_trusted_root(mem_target)).status()
+            if args.json:
+                _print_json(report)
+            else:
+                shifts = report["shifts"]
+                print(
+                    f"MEMORY VERIFIED · {report['positions_count']} position(s) · "
+                    f"{report['revisions_count']} shift(s) "
+                    f"(held={shifts['held']}, refined={shifts['refined']}, reversed={shifts['reversed']}) · "
+                    f"mind-map {report['mind_map_nodes']} nodes / {report['mind_map_edges']} edges"
+                )
+            return 0
         if args.command == "verify-audit":
             result = (verify_audit_log(args.trace) if args.trace.is_file() else
                       AuditVerificationResult(False, 0, GENESIS, ["Audit trace does not exist"]))

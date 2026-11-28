@@ -56,6 +56,11 @@ python3 -m frontier run --corpus examples/corpus_culture_media --backend mock \
 # Headline-to-Brief Assignment Desk (expands working headlines autonomously with loaded-premise counter-checks)
 python3 -m frontier ask 'Why streaming buyouts ruined independent cinema' \
   --corpus examples/corpus_culture_media --backend mock
+
+# Evolving Editorial Memory & Mind Map (opt-in; default --mode stateless leaves memory untouched)
+python3 -m frontier run --corpus examples/corpus_culture_media --backend mock \
+  --mode evolving --memory-dir state/memory
+python3 -m frontier memory-status --memory-dir state/memory --json
 ```
 
 ### Search Backends (`--search-backend`, default `local` $0.00)

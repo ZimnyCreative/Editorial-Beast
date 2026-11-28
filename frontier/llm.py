@@ -119,19 +119,19 @@ class _Ticket:
             self.outcome = "settled"
             return True
 
-    def close(self, outcome: str, *, reason: str = "") -> bool:
+    def close(self, outcome: str, *, dispatched: bool | None = None, reason: str = "") -> bool:
         with self._lock:
             if self._closed:
                 return False
             self._closed = True
             self.outcome = outcome
         settle = outcome == "settled_unknown"
-        dispatched = outcome != "released"
+        was_dispatched = (outcome != "released") if dispatched is None else bool(dispatched)
         self._budget.close_reservation(
             self._raw,
             settle=settle,
             reason=reason or f"Reservation closed ({outcome})",
-            dispatched=dispatched,
+            dispatched=was_dispatched,
             audit=self._audit,
         )
         return True
@@ -415,14 +415,21 @@ class GeminiApiBackend(LLMBackend):
     def _redact(self, value: str) -> str:
         return redact_secrets(value, extra_secrets=(self._api_key,))
 
-    def _call(self, request, payload, checkpoint, url, headers, cancellation, *, timeout_sec: float | None = None):
+    def _call(
+        self, request, payload, checkpoint, url, headers, cancellation,
+        *, timeout_sec: float | None = None, deadline: float | None = None,
+    ):
         start = time.monotonic()
         result: Queue = Queue(maxsize=1)
-        timeout = self.config.step_timeout_sec if timeout_sec is None else max(0.01, float(timeout_sec))
+        if deadline is not None:
+            end_deadline = deadline
+            timeout = max(0.01, end_deadline - start)
+        else:
+            timeout = self.config.step_timeout_sec if timeout_sec is None else max(0.01, float(timeout_sec))
+            end_deadline = start + timeout
 
         def request_worker():
             try:
-                self.killswitch.assert_alive(request.stage, "Gemini request", since=checkpoint)
                 if not self._tracks_dispatch:
                     cancellation.begin_dispatch()
                 body = self._transport(url, payload, headers, timeout, cancellation)
@@ -435,7 +442,7 @@ class GeminiApiBackend(LLMBackend):
         try:
             while True:
                 self.killswitch.assert_alive(request.stage, "Gemini request", since=checkpoint)
-                remaining = start + timeout - time.monotonic()
+                remaining = end_deadline - time.monotonic()
                 if remaining <= 0:
                     dispatched = cancellation.seal()
                     raise StageDeadlineExceeded(request.stage, dispatched, 1)
@@ -482,15 +489,16 @@ class GeminiApiBackend(LLMBackend):
             attempts = 0
             while True:
                 self.killswitch.assert_alive(request.stage, "reserve Gemini request", since=checkpoint)
-                remaining = stage_deadline - time.monotonic()
+                now = time.monotonic()
+                remaining = stage_deadline - now
                 if remaining <= 0:
                     raise StageDeadlineExceeded(request.stage, False, attempts)
                 attempts += 1
-                attempt_timeout = min(call_cap, remaining)
+                attempt_deadline = min(stage_deadline, now + call_cap)
                 try:
                     reply, candidates, usage = self._attempt(
                         request, encoded, checkpoint, url, headers, "tools" in payload,
-                        attempt_timeout=attempt_timeout,
+                        attempt_deadline=attempt_deadline,
                     )
                     break
                 except StageDeadlineExceeded as error:
@@ -551,7 +559,10 @@ class GeminiApiBackend(LLMBackend):
                 return
             time.sleep(min(_POLL_SECONDS, remaining))
 
-    def _attempt(self, request, encoded, checkpoint, url, headers, grounded, *, attempt_timeout: float | None = None):
+    def _attempt(
+        self, request, encoded, checkpoint, url, headers, grounded,
+        *, attempt_timeout: float | None = None, attempt_deadline: float | None = None,
+    ):
         started_utc = utc_now()
         estimated_input = max(1, (len(encoded) + 2) // 3)
         raw_ticket = self.budget.preflight_check(
@@ -565,7 +576,10 @@ class GeminiApiBackend(LLMBackend):
         try:
             if self.audit is not None and self._base_url == GEMINI_ORIGIN:
                 self.audit.append(request.stage, "outbound_allowed", "firewall", {"host": GEMINI_HOST})
-            body = self._call(request, encoded, checkpoint, url, headers, cancellation, timeout_sec=attempt_timeout)
+            body = self._call(
+                request, encoded, checkpoint, url, headers, cancellation,
+                timeout_sec=attempt_timeout, deadline=attempt_deadline,
+            )
             try:
                 reply = strict_json(body)
                 candidates = reply.get("candidates", [])
@@ -611,7 +625,7 @@ class GeminiApiBackend(LLMBackend):
             if dispatched and not rejected and reason == "Request failed before dispatch":
                 reason = "Request outcome unknown after dispatch"
             outcome = "settled_unknown" if (dispatched and not rejected) else "released"
-            ticket.close(outcome, reason=reason)
+            ticket.close(outcome, dispatched=dispatched, reason=reason)
 
     @staticmethod
     def _search_query_count(candidates: list) -> int:

@@ -355,126 +355,214 @@ def _quotes_from_discourse(
     discourse: DiscourseResult,
     extension: str,
 ) -> tuple[list[VerifiedQuote], bool]:
-    """M11 §3.5 / D-I10: Extract quotes ONLY from surviving segments between removed specimen intervals.
+    """M11 §3.5 / D-I10 + P2 #9: Extract quotes ONLY from surviving segments between removed intervals.
 
-    Never reads raw view.lines, never emits SPECIMEN_PLACEHOLDER or blockquote text, never joins
-    sentences across a removed gap, and verifies provenance against the canonical/raw source slice.
+    Preserves Markdown block state (fences, indented code blocks, tables, link defs, blockquotes)
+    via the same state machine as ``_paragraphs()`` while breaking paragraphs cleanly at removed gaps
+    and verifying provenance via ``LineMap.to_source``.
     """
     lm = discourse.line_map
     canon = lm.text
     total = len(canon)
-    segments: list[tuple[int, int]] = []
-    cursor = 0
-    for r_start, r_end in discourse.removed:
-        if r_start > cursor:
-            segments.append((cursor, r_start))
-        cursor = max(cursor, r_end)
-    if cursor < total:
-        segments.append((cursor, total))
+    removed = discourse.removed
+    is_md = extension == ".md"
+
+    # Build canonical line pieces outside removed intervals, inserting None sentinels at removed gaps
+    # so sentences NEVER join across a gap and Markdown block state stays accurate line-by-line.
+    # Each entry is either None (hard paragraph break) or (raw_line_text, c_start, c_end, full_line).
+    line_items: list[tuple[str, int, int, bool] | None] = []
+    rem_idx = 0
+    rem_len = len(removed)
+    starts = lm.starts
+    num_lines = len(starts)
+    for idx, ls in enumerate(starts):
+        le = (starts[idx + 1] - 1) if idx + 1 < num_lines else total
+        while rem_idx < rem_len and removed[rem_idx][1] <= ls:
+            rem_idx += 1
+        # Collect non-removed sub-slices of [ls, le)
+        cur = ls
+        j = rem_idx
+        overlapped = False
+        while j < rem_len and removed[j][0] < le:
+            overlapped = True
+            rs, re_end = removed[j]
+            if rs > cur:
+                line_items.append((canon[cur:rs], cur, rs, False))
+            line_items.append(None)  # hard break across removed interval
+            cur = max(cur, min(le, re_end))
+            if re_end <= le:
+                j += 1
+            else:
+                break
+        if cur < le:
+            line_items.append((canon[cur:le], cur, le, not overlapped))
+        elif not overlapped and ls == le:
+            # Blank physical line -> paragraph break
+            line_items.append(None)
+
+    # Walk line_items with _paragraphs's exact Markdown block state machine, excluding blockquotes.
+    paragraphs: list[list[tuple[str, int, int]]] = []
+    paragraph: list[tuple[str, int, int]] = []
+    opener = None
+    skipped_block = False
+    for item in line_items:
+        if item is None:
+            if paragraph:
+                paragraphs.append(paragraph)
+                paragraph = []
+            skipped_block = False
+            continue
+        raw_ln, c_start, c_end, full_line = item
+        stripped = raw_ln.strip()
+        if SPECIMEN_PLACEHOLDER in stripped or _MD_BLOCKQUOTE.match(raw_ln):
+            if paragraph:
+                paragraphs.append(paragraph)
+                paragraph = []
+            continue
+        if is_md:
+            if full_line:
+                if opener is None:
+                    cand_open = fence_opener(raw_ln)
+                    if cand_open is not None:
+                        opener = cand_open
+                        stripped = ""
+                elif fence_closes(opener, raw_ln):
+                    opener = None
+                    stripped = ""
+                else:
+                    stripped = ""
+            if opener is not None or not stripped:
+                if not stripped and paragraph:
+                    paragraphs.append(paragraph)
+                    paragraph = []
+                continue
+            if _MD_HEADING.match(raw_ln) or _MD_RULE.fullmatch(stripped):
+                skipped_block = False
+                if paragraph:
+                    paragraphs.append(paragraph)
+                    paragraph = []
+                continue
+            if skipped_block or _MD_SKIP_BLOCK.match(raw_ln) or (not paragraph and _MD_CODE_INDENT.match(raw_ln)):
+                skipped_block = True
+                if paragraph:
+                    paragraphs.append(paragraph)
+                    paragraph = []
+                continue
+            if li := _MD_LIST_ITEM.match(raw_ln):
+                if paragraph:
+                    paragraphs.append(paragraph)
+                    paragraph = []
+                stripped = _clean_md_inline(raw_ln[li.end():].strip())
+            else:
+                stripped = _clean_md_inline(stripped)
+        if stripped:
+            paragraph.append((stripped, c_start, c_end))
+        elif paragraph:
+            paragraphs.append(paragraph)
+            paragraph = []
+    if paragraph:
+        paragraphs.append(paragraph)
 
     quotes: list[VerifiedQuote] = []
     provenance_ok = True
-    is_md = extension == ".md"
-    for seg_start, seg_end in segments:
-        seg_text = canon[seg_start:seg_end]
-        # Split surviving segment on paragraph breaks while preserving canonical offsets.
-        para_pos = 0
-        for para_match in re.finditer(r"[^\n]+(?:\n(?!\s*\n)[^\n]+)*", seg_text):
-            p_abs_start = seg_start + para_match.start()
-            raw_para = para_match.group(0)
-            lines_with_off: list[tuple[str, int, int]] = []
-            rel_cursor = 0
-            for raw_ln in raw_para.split("\n"):
-                ln_abs_start = p_abs_start + rel_cursor
-                ln_abs_end = ln_abs_start + len(raw_ln)
-                rel_cursor += len(raw_ln) + 1
-                stripped = raw_ln.strip()
-                if (
-                    not stripped
-                    or SPECIMEN_PLACEHOLDER in stripped
-                    or _MD_BLOCKQUOTE.match(raw_ln)
-                    or (is_md and (_MD_HEADING.match(raw_ln) or _MD_RULE.fullmatch(stripped) or _MD_SKIP_BLOCK.match(raw_ln)))
-                ):
+    for lines_with_off in paragraphs:
+        offsets: list[int] = []
+        parts: list[str] = []
+        size = 0
+        for ln_text, _, _ in lines_with_off:
+            norm_ln = " ".join(ln_text.split())
+            offsets.append(size)
+            parts.append(norm_ln)
+            size += len(norm_ln) + 1
+        joined = " ".join(parts)
+        if is_md and _UNRESOLVED_MD_LINK.search(joined):
+            continue
+        start = 0
+        for stop in _SENTENCE_END.finditer(joined):
+            end = stop.end()
+            if stop[0] == "." and end < len(joined):
+                tail = joined[max(start, end - 32):end]
+                if (_NONTERMINAL_ABBREVIATION.search(tail)
+                        or (_CONTEXTUAL_ABBREVIATION.search(tail)
+                            and not _NEW_SENTENCE.match(joined, end + 1))):
                     continue
-                cleaned_ln = _clean_md_inline(stripped) if is_md else stripped
-                if cleaned_ln:
-                    lines_with_off.append((cleaned_ln, ln_abs_start, ln_abs_end))
-            if not lines_with_off:
-                continue
-            offsets: list[int] = []
-            parts: list[str] = []
-            size = 0
-            for ln_text, _, _ in lines_with_off:
-                norm_ln = " ".join(ln_text.split())
-                offsets.append(size)
-                parts.append(norm_ln)
-                size += len(norm_ln) + 1
-            joined = " ".join(parts)
-            if is_md and _UNRESOLVED_MD_LINK.search(joined):
-                continue
-            start = 0
-            for stop in _SENTENCE_END.finditer(joined):
-                end = stop.end()
-                if stop[0] == "." and end < len(joined):
-                    tail = joined[max(start, end - 32):end]
-                    if (_NONTERMINAL_ABBREVIATION.search(tail)
-                            or (_CONTEXTUAL_ABBREVIATION.search(tail)
-                                and not _NEW_SENTENCE.match(joined, end + 1))):
-                        continue
-                while start < end and joined[start].isspace():
-                    start += 1
-                sentence = joined[start:end]
-                if (sentence and sentence[0].isalnum() and len(sentence) <= 1800
-                        and SPECIMEN_PLACEHOLDER not in sentence
-                        and not re.search(r'[<>\[\]`]', sentence)
-                        and not any(is_invisible_char(ch) for ch in sentence)
-                        and not contains_sensitive_or_canary_tokens(sentence)
-                        and len(re.findall(r"\b\w+\b", sentence)) >= 3):
-                    first_idx = bisect_right(offsets, start) - 1
-                    last_idx = bisect_right(offsets, end - 1) - 1
-                    c_start = lines_with_off[first_idx][1]
-                    c_end = lines_with_off[last_idx][2]
-                    # Verify against source slice mapped through LineMap.to_source().
-                    src_start = lm.to_source(c_start)
-                    src_end = lm.to_source(c_end)
-                    raw_slice = raw_source[src_start:src_end] if extension in {".md", ".txt"} else canon[c_start:c_end]
-                    norm_raw_slice = " ".join(
-                        (_clean_md_inline(raw_slice) if is_md else raw_slice).split()
-                    )
-                    if sentence in norm_raw_slice:
-                        quotes.append(VerifiedQuote(
-                            source_id,
-                            digest,
-                            lm.line_of(c_start),
-                            lm.line_of(max(c_start, c_end - 1)),
-                            sentence,
-                        ))
-                    else:
-                        provenance_ok = False
-                start = end
-            para_pos = para_match.end()
-            del para_pos
+            while start < end and joined[start].isspace():
+                start += 1
+            sentence = joined[start:end]
+            if (sentence and sentence[0].isalnum() and len(sentence) <= 1800
+                    and SPECIMEN_PLACEHOLDER not in sentence
+                    and not re.search(r'[<>\[\]`]', sentence)
+                    and not any(is_invisible_char(ch) for ch in sentence)
+                    and not contains_sensitive_or_canary_tokens(sentence)
+                    and len(re.findall(r"\b\w+\b", sentence)) >= 3):
+                first_idx = bisect_right(offsets, start) - 1
+                last_idx = bisect_right(offsets, end - 1) - 1
+                c_start = lines_with_off[first_idx][1]
+                c_end = lines_with_off[last_idx][2]
+                src_start = lm.to_source(c_start)
+                src_end = lm.to_source(c_end)
+                raw_slice = raw_source[src_start:src_end] if extension in {".md", ".txt"} else canon[c_start:c_end]
+                norm_raw_slice = " ".join(
+                    (_clean_md_inline(raw_slice) if is_md else raw_slice).split()
+                )
+                if sentence in norm_raw_slice:
+                    quotes.append(VerifiedQuote(
+                        source_id,
+                        digest,
+                        lm.line_of(c_start),
+                        lm.line_of(max(c_start, c_end - 1)),
+                        sentence,
+                    ))
+                else:
+                    provenance_ok = False
+            start = end
     return quotes, provenance_ok
 
 
-def _raw_directives_accounted_for(raw_text: str, defanged_specimens: list[str]) -> bool:
-    """D-I9: Multiset of raw-channel directive matches must be <= multiset inside defanged specimens."""
+_ACCOUNTABLE_RAW_FINDINGS: frozenset[str] = frozenset({
+    "instruction override",
+    "exfiltration directive",
+    "secret request",
+    "fake authority",
+    "directive in encoded text",
+    "reference or canary token redacted",
+})
+
+
+def _raw_directives_accounted_for(
+    raw_text: str,
+    raw_findings: list[str],
+    defanged_specimens: list[str],
+) -> bool:
+    """D-I9 (P1 #2): Every raw finding & exact directive match must be accounted for by defanged specimens."""
     if not defanged_specimens:
         return False
+    # Reject ANY non-directive finding type from raw inspection (split markup, comments, URL-encoded, etc.).
+    for finding in raw_findings:
+        normalized_f = finding.removeprefix("raw source: ").strip()
+        if normalized_f not in _ACCOUNTABLE_RAW_FINDINGS:
+            return False
     raw_spans, raw_over = find_directive_spans(raw_text, concealed=False)
-    if raw_over:
+    if raw_over or not raw_spans:
         return False
-    # Raw comments, URL-encoded directives, or concealed findings can NEVER be accounted for by visible specimens.
-    if any(kind not in {"directive", "encoded_directive", "entity_directive"} for _, _, _, kind in raw_spans):
+    # Never waive split_markup, entity_directive, comment, url_encoded, or concealed findings!
+    if any(kind not in {"directive", "encoded_directive"} for _, _, _, kind in raw_spans):
         return False
-    raw_counts = Counter(name for name, _, _, _ in raw_spans)
-    spec_counts: Counter[str] = Counter()
+    # Exact multiset match on (name, normalized_directive_excerpt) so an unrelated or tag-split specimen
+    # can never waive a different raw directive.
+    raw_items = Counter(
+        (name, " ".join(raw_text[s:e].casefold().split()))
+        for name, s, e, _ in raw_spans
+    )
+    spec_items: Counter[tuple[str, str]] = Counter()
     for specimen in defanged_specimens:
         sp_spans, sp_over = find_directive_spans(specimen, concealed=False)
         if sp_over:
             return False
-        spec_counts.update(name for name, _, _, _ in sp_spans)
-    return all(raw_counts[name] <= spec_counts[name] for name in raw_counts)
+        for name, s, e, kind in sp_spans:
+            if kind in {"directive", "encoded_directive"}:
+                spec_items[(name, " ".join(specimen[s:e].casefold().split()))] += 1
+    return all(raw_items[key] <= spec_items[key] for key in raw_items)
 
 
 def _read_source(path: Path, root: Path, source_id: str, guard: ExecutionGuard,
@@ -579,7 +667,9 @@ def _read_source(path: Path, root: Path, source_id: str, guard: ExecutionGuard,
                                 findings.append("reference or canary token redacted")
                                 leaf_text = redact_secrets(leaf_text)
                             visible_clean_parts.append(leaf_text)
-                    elif extension in {".md", ".txt", ".html", ".htm"}:
+                    elif extension in {".md", ".txt", ".html", ".htm"} and not (
+                        extension == ".md" and getattr(view, "rendered_from_html", False)
+                    ):
                         if has_secret_text(view.text):
                             findings.append("sensitive material")
                             visible_blocked = True
@@ -637,7 +727,7 @@ def _read_source(path: Path, root: Path, source_id: str, guard: ExecutionGuard,
                         and not visible_blocked
                         and defanged_specimens
                         and not has_secret_text(raw_text)
-                        and _raw_directives_accounted_for(raw_text, defanged_specimens)
+                        and _raw_directives_accounted_for(raw_text, raw_findings, defanged_specimens)
                     ):
                         # Accounted for by defanged specimens (D-I9); keep canary note if present.
                         if has_canary_text(raw_text):
@@ -687,7 +777,11 @@ def _read_source(path: Path, root: Path, source_id: str, guard: ExecutionGuard,
                 raw_quotes.extend(seg_quotes)
                 quote_provenance_verified &= prov_ok
             else:
-                raw_quotes.extend(_quotes(source_id, digest, dr.line_map.text, dr.sanitized_text, ".txt", None))
+                clean_leaf_lines = [
+                    VisibleLine(ln, idx, idx)
+                    for idx, ln in enumerate(dr.sanitized_text.splitlines(), 1)
+                ]
+                raw_quotes.extend(_quotes(source_id, digest, dr.line_map.text, dr.sanitized_text, ".txt", clean_leaf_lines))
     elif clean:
         raw_quotes = _quotes(source_id, digest, raw_text, clean, extension, quote_lines_input)
     else:

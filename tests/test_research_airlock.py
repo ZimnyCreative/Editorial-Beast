@@ -21,6 +21,7 @@ from frontier.research.airlock import (
     TAINT_EXTERNAL_WEB,
     AirlockViolation,
     GoogleGroundingAirlockBackend,
+    UserQuery,
     admit_grounding_response,
     shape_primary_query,
     validate_outbound_query,
@@ -146,11 +147,13 @@ class ResearchAirlockTests(unittest.TestCase):
         self.assertIn("2026-11-28", shaped)
 
         aq = validate_outbound_query(
-            "US-China-2026-semiconductor-tariffs Q3 filing",
-            site="federalreserve.gov",
-            exclude_domains=("spam.example",),
-            published_after="2026-01-01",
-            published_before="2026-11-28",
+            UserQuery(
+                "US-China-2026-semiconductor-tariffs Q3 filing",
+                site="federalreserve.gov",
+                exclude_domains=("spam.example",),
+                published_after="2026-01-01",
+                published_before="2026-11-28",
+            ),
         )
         self.assertEqual(aq.clean_query, "US-China-2026-semiconductor-tariffs Q3 filing")
         self.assertEqual(aq.site, "federalreserve.gov")
@@ -166,7 +169,7 @@ class ResearchAirlockTests(unittest.TestCase):
         ):
             with self.subTest(bad_filter=bad_kwargs):
                 with self.assertRaises(AirlockViolation):
-                    validate_outbound_query("semiconductor export rules 2026", **bad_kwargs)
+                    validate_outbound_query(UserQuery("semiconductor export rules 2026"), **bad_kwargs)
 
     def test_inbound_ssrf_private_hosts_control_bytes_and_proto3_byte_offset_segments(self):
         audit, trace_path = self._make_audit("ssrf_and_offsets.jsonl")
@@ -622,12 +625,20 @@ class ResearchAirlockTests(unittest.TestCase):
         ):
             with self.subTest(p2_1=label):
                 with self.assertRaises(AirlockViolation):
-                    validate_outbound_query(bad)
+                    validate_outbound_query(UserQuery(bad))
 
-        # R2 P2-B: Numeric comparisons (<2% ... >30%, raw & HTML-escaped) survive tag stripping intact.
+        # R2 P2-B + M11 P2 #12: Numeric comparisons survive tag stripping when grounded in content.parts.
         cmp_report = admit_grounding_response(
             {
                 "candidates": [{
+                    "content": {
+                        "parts": [{
+                            "text": (
+                                "<p>Share was <2% in 2020 but >30% in 2025.</p> "
+                                "<b>Share was &lt;2% in 2020 but &gt;30% in 2025.</b>"
+                            ),
+                        }],
+                    },
                     "groundingMetadata": {
                         "groundingChunks": [
                             {"web": {"uri": "https://eia.gov/report-raw", "title": "EIA Raw"}},
@@ -669,7 +680,7 @@ class ResearchAirlockTests(unittest.TestCase):
         ):
             with self.subTest(p2_2=label):
                 with self.assertRaises(AirlockViolation):
-                    validate_outbound_query(bad)
+                    validate_outbound_query(UserQuery(bad))
 
         # P2-3: site/exclude_domains reject public IP literals, hex exfil subdomains, and >80-char hostnames.
         for bad_site in (
@@ -680,9 +691,9 @@ class ResearchAirlockTests(unittest.TestCase):
         ):
             with self.subTest(p2_3=bad_site):
                 with self.assertRaises(AirlockViolation):
-                    validate_outbound_query("grid tariffs 2026", site=bad_site)
+                    validate_outbound_query(UserQuery("grid tariffs 2026"), site=bad_site)
 
-        # P2-4 + M11 §3.7: site filter enforced strictly on direct URLs & verified_domain only (never untrusted title!).
+        # P2-4 + M11 P2 #13: site filter enforced strictly on direct URLs only (never untrusted title or web.verified_domain!).
         site_reply = {
             "candidates": [{
                 "groundingMetadata": {
@@ -720,13 +731,12 @@ class ResearchAirlockTests(unittest.TestCase):
             }]
         }
         site_report = admit_grounding_response(site_reply, site="ferc.gov")
-        self.assertEqual(site_report.admitted_count, 3)
+        self.assertEqual(site_report.admitted_count, 2)
         self.assertEqual(
             [h.url for h in site_report.hits],
             [
                 "https://ferc.gov/orders/2026",
                 "https://sub.ferc.gov/filing/q3",
-                "https://vertexaisearch.cloud.google.com/grounding-api-redirect/TOK_VERIFIED",
             ],
         )
 

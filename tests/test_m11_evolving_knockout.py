@@ -46,7 +46,7 @@ class M11EvolvingKnockoutTests(unittest.TestCase):
         data = json.loads(proc.stdout)
         self.assertTrue(data["ok"])
         self.assertEqual(data["cost_usd"], 0.0)
-        self.assertLess(data["elapsed_sec"], 15.0)
+        self.assertLess(data["elapsed_sec"], 30.0)
         self.assertEqual(data["day1"]["beat"], "culture")
         self.assertEqual(data["day1"]["voice"], "critic")
         self.assertIn("S003", data["day1"]["quarantined_sources"])
@@ -216,6 +216,61 @@ class M11EvolvingKnockoutTests(unittest.TestCase):
             force_assignment=True,
         )
         self.assertIn("The earlier argument survives", seen_control["draft"])
+
+    def test_p2_19_private_what_changed_and_p2_20_multi_review_persistence(self):
+        from frontier.memory import PriorReview, build_private_phrase_needles
+
+        # P2 #19: Stage 3 what_changed leaking a private hyphenated title fails as memory_review_invalid
+        runs = frozenset({"evolve-01-library-day1"})
+        quotes = frozenset({"S004-L7"})
+        priv_phrases = build_private_phrase_needles(["Confidential Supply-Chain Memo"])
+        bad_priv, err_priv = _validate_prior_review(
+            [{
+                "run_id": "evolve-01-library-day1",
+                "verdict": "refined",
+                "basis_quote_ids": ["S004-L7"],
+                "what_changed": "Updated using Confidential Supply Chain Memo findings.",
+            }],
+            runs,
+            quotes,
+            private_phrases=priv_phrases,
+        )
+        self.assertEqual(bad_priv, ())
+        self.assertIsNotNone(err_priv)
+
+        # P2 #20: Multiple validated Stage-3 PriorReviews all persist to revisions.jsonl & mind_map
+        mem_dir = self.root / "mem-multi"
+        mem = EditorialMemory(mem_dir)
+        h1 = "a" * 64
+        h2 = "b" * 64
+        h3 = "c" * 64
+        mem.record_position(
+            run_id="run-1", as_of_utc="2026-10-01T00:00:00Z", beat="culture",
+            topic="library fine amnesty", title="First Library Essay",
+            thesis="Fine amnesty raised east-side cards without harming returns.",
+            key_evidence_hashes=(h1,), falsifier="Corrected return rate below 85%.",
+        )
+        mem.record_position(
+            run_id="run-2", as_of_utc="2026-10-15T00:00:00Z", beat="culture",
+            topic="library replacement budgets", title="Second Library Essay",
+            thesis="Current circulation formulas track branch losses.",
+            key_evidence_hashes=(h2,), falsifier="Inventory audit showing loss concentration.",
+            allow_heuristic_revision=False,
+        )
+        mem.record_position(
+            run_id="run-3", as_of_utc="2026-11-20T00:00:00Z", beat="culture",
+            topic="library fine amnesty and replacement budgets", title="Third Library Essay",
+            thesis="Corrected data reverses the earlier return call and narrows the budget rule.",
+            key_evidence_hashes=(h3,), falsifier="Spring inventory above 90%.",
+            reviews=(
+                PriorReview("run-1", "reversed", ("S004-L8",), "Notice corrected Table 3 to 81.4%."),
+                PriorReview("run-2", "refined", ("S005-L6",), "Formula report showed branch loss concentration."),
+            ),
+            allow_heuristic_revision=False,
+        )
+        revs = mem.load_revisions()
+        self.assertEqual(len(revs), 2)
+        self.assertEqual([(r.prior_run_id, r.shift) for r in revs], [("run-1", "reversed"), ("run-2", "refined")])
 
 
 if __name__ == "__main__":

@@ -160,10 +160,18 @@ def _has_surrogate(text: str) -> bool:
 
 
 def _norm_phrase(text: str) -> str:
-    """M11 §3.6: Unicode NFKC casefolded alphanumeric/whitespace normalizer."""
+    """M11 §3.6 + P1 #5: NFKC+casefold, drop Cf, keep alnum+combining marks, map separators/punct to space."""
     norm = unicodedata.normalize("NFKC", text or "").casefold()
-    cleaned = "".join(ch for ch in norm if ch.isalnum() or ch.isspace())
-    return " ".join(cleaned.split())
+    out: list[str] = []
+    for ch in norm:
+        cat = unicodedata.category(ch)
+        if cat == "Cf":
+            continue
+        if ch.isalnum() or cat in {"Mn", "Mc"}:
+            out.append(ch)
+        else:
+            out.append(" ")
+    return " ".join("".join(out).split())
 
 
 def is_private_source(src) -> bool:
@@ -172,7 +180,7 @@ def is_private_source(src) -> bool:
 
 
 def source_memory_eligible(src) -> bool:
-    """M11 §3.6: Known-transformation provenance gate for editorial memory eligibility."""
+    """M11 §3.6 + P2 #15: Known-transformation provenance gate for editorial memory eligibility."""
     status = getattr(src, "status", "")
     findings = getattr(src, "guardrail_findings", ()) or ()
     if status == "CLEAN":
@@ -180,8 +188,8 @@ def source_memory_eligible(src) -> bool:
     if status == "SANITIZED":
         transforms = frozenset(getattr(src, "transformations", ()) or ())
         prov_ok = bool(getattr(src, "quote_provenance_verified", False))
-        # Canary/secret redaction carries findings without a KNOWN_TRANSFORMATIONS-only proof.
-        if any("canary" in str(f).casefold() or "sensitive" in str(f).casefold() for f in findings):
+        finding_set = {str(f).strip() for f in findings if str(f).strip()}
+        if not (finding_set <= {"specimen_defanged"}):
             return False
         return bool(transforms) and transforms <= KNOWN_TRANSFORMATIONS and prov_ok
     return False
@@ -785,6 +793,22 @@ class EditorialMemory:
         return res.status == "CLEAN" and res.sanitized_text == text
 
     @staticmethod
+    def validate_review_text(
+        text: str,
+        *,
+        private_needles: tuple[tuple[str, ...], tuple[str, ...]] = ((), ()),
+        private_phrases: tuple[str, ...] = (),
+    ) -> str:
+        """P2 #19: Full commit-time validation (incl. private needles/phrases) for Stage-3 what_changed."""
+        return _validate_text(
+            text,
+            "what_changed",
+            max_len=400,
+            private_needles=private_needles,
+            private_phrases=private_phrases,
+        )
+
+    @staticmethod
     def validate_candidate(
         *,
         run_id: str,
@@ -849,6 +873,7 @@ class EditorialMemory:
         private_phrases: tuple[str, ...] = (),
         kill_check: Callable[[], None] | None = None,
         review: PriorReview | None = None,
+        reviews: tuple[PriorReview, ...] | list[PriorReview] = (),
         allow_heuristic_revision: bool = True,
     ) -> MemoryRecordResult:
         """Atomically append a verified position, compute any view revision, and refresh mind_map."""
@@ -901,41 +926,47 @@ class EditorialMemory:
                 concepts=clean["concepts"],
             )
 
-            new_revision: MemoryRevision | None = None
+            new_revisions: list[MemoryRevision] = []
             if positions:
                 q_set = set(_tokenize(f"{new_pos.topic} {new_pos.title} {new_pos.thesis}"))
-                best_prior: MemoryPosition | None = None
-                best_sim = 0.0
-                shift = ""
-                rationale = ""
-                basis_quote_ids: tuple[str, ...] = ()
+                explicit_reviews: list[PriorReview] = list(reviews)
+                if review is not None and all(r.run_id != review.run_id for r in explicit_reviews):
+                    explicit_reviews.insert(0, review)
 
-                if review is not None:
-                    if review.verdict not in _VALID_SHIFTS:
-                        raise ValueError(f"Invalid prior review verdict {review.verdict!r}")
-                    if not review.basis_quote_ids:
-                        raise ValueError("Prior review must cite at least one locked basis_quote_id")
-                    best_prior = next((p for p in positions if p.run_id == review.run_id), None)
-                    if best_prior is None:
-                        raise ValueError(f"Prior review references unknown run_id {review.run_id!r}")
-                    p_set = set(_tokenize(f"{best_prior.topic} {best_prior.title} {best_prior.thesis}"))
-                    best_sim = _token_jaccard(q_set, p_set)
-                    shift = review.verdict
-                    basis_quote_ids = tuple(
-                        _validate_text(
-                            qid, "basis_quote_id", max_len=64,
-                            private_needles=private_needles, private_phrases=private_phrases,
+                rev_entries_to_build: list[tuple[MemoryPosition, str, float, str, tuple[str, ...]]] = []
+                if explicit_reviews:
+                    seen_prior_ids: set[str] = set()
+                    for rev_item in explicit_reviews:
+                        if rev_item.run_id in seen_prior_ids:
+                            continue
+                        seen_prior_ids.add(rev_item.run_id)
+                        if rev_item.verdict not in _VALID_SHIFTS:
+                            raise ValueError(f"Invalid prior review verdict {rev_item.verdict!r}")
+                        if not rev_item.basis_quote_ids:
+                            raise ValueError("Prior review must cite at least one locked basis_quote_id")
+                        best_prior = next((p for p in positions if p.run_id == rev_item.run_id), None)
+                        if best_prior is None:
+                            raise ValueError(f"Prior review references unknown run_id {rev_item.run_id!r}")
+                        p_set = set(_tokenize(f"{best_prior.topic} {best_prior.title} {best_prior.thesis}"))
+                        best_sim = _token_jaccard(q_set, p_set)
+                        basis_qids = tuple(
+                            _validate_text(
+                                qid, "basis_quote_id", max_len=64,
+                                private_needles=private_needles, private_phrases=private_phrases,
+                            )
+                            for qid in dict.fromkeys(rev_item.basis_quote_ids)
                         )
-                        for qid in dict.fromkeys(review.basis_quote_ids)
-                    )
-                    rationale = _validate_text(
-                        review.what_changed,
-                        "rationale",
-                        max_len=600,
-                        private_needles=private_needles,
-                        private_phrases=private_phrases,
-                    )
+                        rationale = _validate_text(
+                            rev_item.what_changed,
+                            "rationale",
+                            max_len=600,
+                            private_needles=private_needles,
+                            private_phrases=private_phrases,
+                        )
+                        rev_entries_to_build.append((best_prior, rev_item.verdict, best_sim, rationale, basis_qids))
                 elif allow_heuristic_revision:
+                    best_prior = None
+                    best_sim = 0.0
                     for prior in reversed(positions):
                         p_set = set(_tokenize(f"{prior.topic} {prior.title} {prior.thesis}"))
                         overlap = len(q_set & p_set)
@@ -956,10 +987,11 @@ class EditorialMemory:
                             private_needles=private_needles,
                             private_phrases=private_phrases,
                         )
+                        rev_entries_to_build.append((best_prior, shift, best_sim, rationale, ()))
 
-                if best_prior is not None:
-                    prev_rev_hash = revisions[-1].entry_hash if revisions else GENESIS
-                    next_rev_seq = len(revisions) + 1
+                prev_rev_hash = revisions[-1].entry_hash if revisions else GENESIS
+                next_rev_seq = len(revisions) + 1
+                for best_prior, shift, best_sim, rationale, basis_quote_ids in rev_entries_to_build:
                     unsigned_rev = {
                         "seq": next_rev_seq,
                         "prev_hash": prev_rev_hash,
@@ -976,7 +1008,7 @@ class EditorialMemory:
                     if basis_quote_ids:
                         unsigned_rev["basis_quote_ids"] = list(basis_quote_ids)
                     rev_hash = compute_entry_hash(unsigned_rev)
-                    new_revision = MemoryRevision(
+                    rev_obj = MemoryRevision(
                         seq=next_rev_seq,
                         prev_hash=prev_rev_hash,
                         entry_hash=rev_hash,
@@ -991,11 +1023,16 @@ class EditorialMemory:
                         rationale=rationale,
                         basis_quote_ids=basis_quote_ids,
                     )
+                    new_revisions.append(rev_obj)
+                    prev_rev_hash = rev_hash
+                    next_rev_seq += 1
+
+            new_revision = new_revisions[0] if new_revisions else None
 
             # Re-validate prior thesis and every mind-map label against current restrictions before write (M11 §3.6).
-            if new_revision is not None:
+            for rev_obj in new_revisions:
                 _validate_text(
-                    new_revision.prior_thesis,
+                    rev_obj.prior_thesis,
                     "prior_thesis",
                     max_len=1000,
                     private_needles=private_needles,
@@ -1003,19 +1040,19 @@ class EditorialMemory:
                 )
 
             pos_line = canonical_json(new_pos.as_dict()) + b"\n"
-            rev_line = canonical_json(new_revision.as_dict()) + b"\n" if new_revision is not None else b""
+            rev_lines = b"".join(canonical_json(r.as_dict()) + b"\n" for r in new_revisions)
             next_pos_bytes = (pos_raw or b"") + pos_line
-            next_rev_bytes = (rev_raw or b"") + rev_line
+            next_rev_bytes = (rev_raw or b"") + rev_lines
 
             # Enforce read-cap bounds BEFORE writing a single byte to either ledger!
             if next_pos_seq > _MAX_MEMORY_RECORDS or len(next_pos_bytes) > _MAX_MEMORY_BYTES:
                 raise ValueError("Editorial memory positions.jsonl would exceed size or record cap")
-            if new_revision is not None:
-                if new_revision.seq > _MAX_MEMORY_RECORDS or len(next_rev_bytes) > _MAX_MEMORY_BYTES:
+            if new_revisions:
+                if new_revisions[-1].seq > _MAX_MEMORY_RECORDS or len(next_rev_bytes) > _MAX_MEMORY_BYTES:
                     raise ValueError("Editorial memory revisions.jsonl would exceed size or record cap")
 
             updated_positions = positions + [new_pos]
-            updated_revisions = revisions + ([new_revision] if new_revision is not None else [])
+            updated_revisions = revisions + new_revisions
             graph = _build_mind_map(updated_positions, updated_revisions)
             for node in graph["nodes"]:
                 _validate_text(

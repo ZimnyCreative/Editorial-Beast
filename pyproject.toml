@@ -20,7 +20,7 @@ packages = ["frontier", "frontier.safety", "frontier.research", "frontier.writer
 package-dir = {"frontier._prompts" = "prompts"}
 
 [tool.setuptools.package-data]
-"frontier._prompts" = ["frontier_voice.md", "reasoning_playbook.md", "voices/*.md"]
+"frontier._prompts" = ["frontier_voice.md", "reasoning_playbook.md", "revision_desk.md", "voices/*.md"]
 
 [tool.ruff]
 target-version = "py312"

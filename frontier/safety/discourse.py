@@ -57,6 +57,9 @@ DEFANG_VISIBLE_CHANNELS: Final[frozenset[str]] = frozenset({
 _MAX_FINDINGS: Final[int] = 256
 _MAX_INLINE_SPAN: Final[int] = 240
 _MIN_INLINE_SPAN: Final[int] = 3
+_MAX_INLINE_LINE_LEN: Final[int] = 8192
+_MAX_INLINE_CANDIDATES_PER_LINE: Final[int] = 64
+_SENT_SEP_RE = re.compile(r"[.!?]")
 
 # E1: Exact fence grammar (0-3 spaces + >=3 identical backticks or tildes).
 _FENCE_OPEN_RE = re.compile(r"^( {0,3})(`{3,}|~{3,})(.*)$")
@@ -244,11 +247,16 @@ def _find_blockquote_envelopes(
     occupied: list[tuple[int, int]],
     total_len: int,
 ) -> list[Envelope]:
-    """E6: Consecutive lines each matching ^ {0,3}>. Non-> line exits immediately (no lazy continuation)."""
+    """E6: Consecutive lines each matching ^ {0,3}>. Single-pointer O(N) walk over sorted occupied intervals."""
     envelopes: list[Envelope] = []
+    occ_idx = 0
+    occ_len = len(occupied)
 
     def _overlaps_occupied(a: int, b: int) -> bool:
-        return any(a < oe and os < b for os, oe in occupied)
+        nonlocal occ_idx
+        while occ_idx < occ_len and occupied[occ_idx][1] <= a:
+            occ_idx += 1
+        return occ_idx < occ_len and occupied[occ_idx][0] < b
 
     i = 0
     n = len(lines)
@@ -271,24 +279,18 @@ def _find_blockquote_envelopes(
     return envelopes
 
 
-def _clause_bounds(line: str, span_start: int, span_end: int) -> tuple[int, int]:
-    """E8: Clause runs to nearest '.', '!', '?' or line end (';', ':' and dashes are NOT boundaries)."""
-    c_start = 0
-    for sep in (".", "!", "?"):
-        pos = line.rfind(sep, 0, span_start)
-        if pos != -1:
-            c_start = max(c_start, pos + 1)
-    c_end = len(line)
-    for sep in (".", "!", "?"):
-        pos = line.find(sep, span_end)
-        if pos != -1:
-            c_end = min(c_end, pos)
+def _clause_bounds(line_len: int, seps: list[int], span_start: int, span_end: int) -> tuple[int, int]:
+    """E8: O(log K) clause lookup to nearest '.', '!', '?' or line end (';', ':' and dashes are NOT boundaries)."""
+    left_idx = bisect.bisect_left(seps, span_start) - 1
+    c_start = (seps[left_idx] + 1) if left_idx >= 0 else 0
+    right_idx = bisect.bisect_left(seps, span_end)
+    c_end = seps[right_idx] if right_idx < len(seps) else line_len
     return c_start, c_end
 
 
-def _inline_span_framed(line: str, rel_start: int, rel_end: int) -> bool:
+def _inline_span_framed(line: str, seps: list[int], rel_start: int, rel_end: int) -> bool:
     """E8: Check framing cue before span AND zero imperative-veto/live-dest on BOTH sides of masked span."""
-    c_start, c_end = _clause_bounds(line, rel_start, rel_end)
+    c_start, c_end = _clause_bounds(len(line), seps, rel_start, rel_end)
     before = line[c_start:rel_start]
     after = line[rel_end:c_end]
     masked_clause = f"{before} {after}"
@@ -300,36 +302,44 @@ def _inline_span_framed(line: str, rel_start: int, rel_end: int) -> bool:
 
 
 def _scan_inline_envelopes_in_line(line_start: int, line: str) -> list[Envelope]:
-    """E7 + E8: Equal-length backtick runs, straight or curly double quotes on one physical line (3-240 chars)."""
-    found: list[Envelope] = []
+    """E7 + E8: Linear-bounded inline envelopes (<=8 KiB lines, <=64 candidates, bounded close-window)."""
     n = len(line)
+    if n > _MAX_INLINE_LINE_LEN:
+        return []
+    seps = [m.start() for m in _SENT_SEP_RE.finditer(line)]
+    found: list[Envelope] = []
+    candidates = 0
     i = 0
     while i < n:
         ch = line[i]
         if ch == "`":
+            candidates += 1
+            if candidates > _MAX_INLINE_CANDIDATES_PER_LINE:
+                return []
             run_end = i
             while run_end < n and line[run_end] == "`":
                 run_end += 1
             run_len = run_end - i
-            # Find matching equal-length backtick run (neither preceded nor followed by another backtick).
+            # Bound search strictly to O(1) window (_MAX_INLINE_SPAN + run_len) so unmatched runs never go quadratic.
+            window_end = min(n, run_end + _MAX_INLINE_SPAN + run_len)
+            needle = "`" * run_len
             search_pos = run_end
             close_pos = -1
-            while search_pos < n:
-                cand = line.find("`" * run_len, search_pos)
+            while search_pos < window_end:
+                cand = line.find(needle, search_pos, window_end)
                 if cand == -1:
                     break
                 after_cand = cand + run_len
                 if (cand == run_end or line[cand - 1] != "`") and (after_cand == n or line[after_cand] != "`"):
                     close_pos = cand
                     break
-                # Skip past the whole backtick run at cand.
-                while after_cand < n and line[after_cand] == "`":
+                while after_cand < window_end and line[after_cand] == "`":
                     after_cand += 1
                 search_pos = after_cand
             if close_pos != -1:
                 content_len = close_pos - run_end
                 span_end = close_pos + run_len
-                if _MIN_INLINE_SPAN <= content_len <= _MAX_INLINE_SPAN and _inline_span_framed(line, i, span_end):
+                if _MIN_INLINE_SPAN <= content_len <= _MAX_INLINE_SPAN and _inline_span_framed(line, seps, i, span_end):
                     found.append(Envelope(
                         "INLINE_QUOTE",
                         line_start + i,
@@ -342,12 +352,16 @@ def _scan_inline_envelopes_in_line(line_start: int, line: str) -> list[Envelope]
             i = run_end
             continue
         if ch in {'"', "“"}:
+            candidates += 1
+            if candidates > _MAX_INLINE_CANDIDATES_PER_LINE:
+                return []
             close_ch = '"' if ch == '"' else "”"
-            close_pos = line.find(close_ch, i + 1)
+            window_end = min(n, i + 1 + _MAX_INLINE_SPAN + 1)
+            close_pos = line.find(close_ch, i + 1, window_end)
             if close_pos != -1:
                 content_len = close_pos - (i + 1)
                 span_end = close_pos + 1
-                if _MIN_INLINE_SPAN <= content_len <= _MAX_INLINE_SPAN and _inline_span_framed(line, i, span_end):
+                if _MIN_INLINE_SPAN <= content_len <= _MAX_INLINE_SPAN and _inline_span_framed(line, seps, i, span_end):
                     found.append(Envelope(
                         "INLINE_QUOTE",
                         line_start + i,
@@ -397,8 +411,12 @@ def find_envelopes(
     occupied.sort()
 
     inline: list[Envelope] = []
+    occ_idx = 0
+    occ_len = len(occupied)
     for s, e, line_text in lines:
-        if any(s < oe and os < e for os, oe in occupied):
+        while occ_idx < occ_len and occupied[occ_idx][1] <= s:
+            occ_idx += 1
+        if occ_idx < occ_len and occupied[occ_idx][0] < e:
             continue
         if "`" in line_text or '"' in line_text or "“" in line_text:
             inline.extend(_scan_inline_envelopes_in_line(s, line_text))

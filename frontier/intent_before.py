@@ -53,7 +53,8 @@ BEAT_KEYWORDS: dict[str, tuple[str, ...]] = {
         "cinema", "theatrical", "streaming", "box office", "studio", "guild",
         "residuals", "film", "filmmakers", "theater", "museum", "publishing",
         "album", "broadcast", "festival", "audience", "screenwriters", "exhibitor",
-        "library", "librarian", "curatorial",
+        "public library", "library board", "library fine", "library amnesty",
+        "library branch", "library system", "librarian", "curatorial",
     ),
     "law": (
         "court", "statute", "statutory", "plaintiff", "ruling", "injunction",

@@ -345,7 +345,7 @@ def shape_primary_query(
 
 
 def validate_outbound_query(
-    query: str | UserQuery,
+    query: UserQuery,
     *,
     max_results: int = 8,
     snippet_max_length: int = 600,
@@ -360,24 +360,28 @@ def validate_outbound_query(
     audit: AuditTrail | None = None,
     stage: str = "research_airlock",
 ) -> AirlockQuery:
-    """Validate a user-originated query before crossing the outbound Castle Gate."""
-    if isinstance(query, UserQuery):
-        site = site if site is not None else query.site
-        exclude_domains = exclude_domains or query.exclude_domains
-        published_after = published_after if published_after is not None else query.published_after
-        published_before = published_before if published_before is not None else query.published_before
-        query = query.text
-    raw_for_hash = query if isinstance(query, str) else repr(query)
+    """Validate a user-originated UserQuery before crossing the outbound Castle Gate (M11 §3.7 + P2 #14)."""
+    raw_for_hash = query.text if isinstance(query, UserQuery) else repr(query)
 
     def block(reason: str) -> None:
         _record_outbound_block(audit, stage, reason, raw_for_hash)
         raise AirlockViolation(reason)
 
+    if not isinstance(query, UserQuery):
+        block("Airlock outbound query must be a UserQuery constructed at a CLI/operator boundary")
+
+    site = site if site is not None else query.site
+    exclude_domains = exclude_domains or query.exclude_domains
+    published_after = published_after if published_after is not None else query.published_after
+    published_before = published_before if published_before is not None else query.published_before
+    query_text = query.text
+
     if untrusted_context or private_context or subscription_context:
         block("Airlock blocked query carrying untrusted, private, or subscription taint context")
 
-    if not isinstance(query, str):
+    if not isinstance(query_text, str):
         block("Airlock query must be a plain string")
+    query = query_text
 
     if len(query) > MAX_AIRLOCK_QUERY_CHARS:
         block(f"Airlock query exceeds {MAX_AIRLOCK_QUERY_CHARS}-character limit")
@@ -576,7 +580,7 @@ def _extract_support_snippet(
         return (sliced, "offsets") if sliced.strip() else None
 
     if isinstance(raw_seg_text, str) and raw_seg_text.strip():
-        if part_text is not None and raw_seg_text not in part_text:
+        if part_text is None or raw_seg_text not in part_text:
             return None
         return (raw_seg_text, "text_only")
     return None
@@ -870,11 +874,10 @@ def admit_grounding_response(
                 )
                 continue
 
-            verified_dom = web.get("verified_domain")
-            verified_dom_str = verified_dom.strip().lower() if isinstance(verified_dom, str) and verified_dom.strip() else None
-            if not _host_matches_site(clean_url, is_redirect, site, verified_domain=verified_dom_str):
+            # P2 #13: NEVER trust inbound web["verified_domain"] from untrusted Gemini JSON.
+            if not _host_matches_site(clean_url, is_redirect, site, verified_domain=None):
                 continue
-            if _host_excluded(clean_url, is_redirect, exclude_domains, verified_domain=verified_dom_str):
+            if _host_excluded(clean_url, is_redirect, exclude_domains, verified_domain=None):
                 continue
 
             secret_hit = any(
@@ -1159,8 +1162,19 @@ class GoogleGroundingAirlockBackend(SearchBackend):
         Returns:
             ``AirlockAdmissionReport`` with admitted sanitized hits and quarantine metadata.
         """
+        user_q = (
+            query.query
+            if isinstance(query.query, UserQuery)
+            else UserQuery(
+                text=query.query,
+                site=query.site,
+                exclude_domains=query.exclude_domains,
+                published_after=query.published_after,
+                published_before=query.published_before,
+            )
+        )
         airlock_query = validate_outbound_query(
-            query.query,
+            user_q,
             max_results=query.max_results,
             snippet_max_length=query.snippet_max_length,
             site=query.site,

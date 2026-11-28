@@ -104,7 +104,7 @@ def _polemicist_body(
     if galley_strict:
         p4 = (
             "Check the dated receipts below before shifting a single engineering hour. "
-            "Until the operating ledger clears that bar, the headline pitch does not hold."
+            "The operating ledger governs how far the headline claim carries."
         )
     else:
         p4 = (
@@ -146,7 +146,7 @@ def _explainer_body(
         f"{first_claim.claim}.{quote_one}"
     )
     p2 = (
-        f"Looking at the chain of actors explains why the public claim diverges from daily operations "
+        f"Looking at the chain of actors shows how benchmark inputs map onto daily operations "
         f"[{support_id}]. Benchmark authors test clean inputs under peak allocation, product teams publish "
         f"the top figure, and operating teams inherit the downtime, tooling work, and contract terms.{quote_two} "
         f"Separating what the cited records observe from what remains unmeasured keeps the conclusion bounded to "
@@ -233,7 +233,7 @@ def _critic_body(
         f"The evidence reviewed here supports a bounded assessment at {analysis.strongest_evidence_grade} "
         f"strength without stretching past what the cited sources directly verify. "
         f"One checkable threshold separates the two sides: {analysis.best_case_against.crux} "
-        f"Until new primary records clear that threshold, the opening discrepancy remains on the ledger."
+        f"Until new primary records clear that threshold, the bounded assessment remains on the ledger."
     )
     if galley_strict:
         return "\n\n".join((p1, p2, p3))

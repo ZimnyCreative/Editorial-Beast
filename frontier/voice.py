@@ -80,13 +80,32 @@ _HARD_LEAK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(r"\b(?:argument\s+graph|(?:source|corpus)\s+digests?|(?:locked|verified)\s+sentences?)\b", re.I),
     ),
     ("confidence score leak", re.compile(r"\bconfidence\s+(?:of\s+)?0?\.\d{2}\b", re.I)),
-    ("threshold callout leak", re.compile(r"\b(?:below|above)\s+(?:the\s+)?0?\.\d+\s+threshold\b", re.I)),
+    (
+        "threshold callout leak",
+        re.compile(
+            r"\b(?:(?:confidence|reading)\b[^.\n]{0,40}\b(?:below|above)\s+(?:the\s+)?0?\.\d+\s+threshold|"
+            r"(?:below|above)\s+(?:the\s+)?0?\.\d+\s+confidence\s+threshold|"
+            r"(?:below|above)\s+(?:the\s+)?0\.65\s+threshold)\b",
+            re.I,
+        ),
+    ),
     ("in-body reading note", re.compile(r"\breading\s+note\s*\(", re.I)),
-    ("evidence grade label", re.compile(r"\bevidence\s+grade\b", re.I)),
+    (
+        "evidence grade label",
+        re.compile(
+            r"(?:\(\s*evidence\s+grade\s*:|\bevidence\s+grade\s*:\s*(?:strong|moderate|weak|preliminary|unsupported)\b|"
+            r"\bstrongest\s+evidence\s+grade\b)",
+            re.I,
+        ),
+    ),
     ("reader goal identifier", re.compile(r"\bgoal\s+G\d+\b", re.I)),
     (
         "editorial memory ledger jargon",
-        re.compile(r"\b(?:editorial\s+memory|prior\s+(?:runs?|positions?)|earlier\s+run|\w+\.jsonl|mind\s+map)\b", re.I),
+        re.compile(
+            r"\b(?:editorial\s+memory|\w+\.jsonl|mind\s+map|"
+            r"(?:in\s+an?\s+earlier|from\s+(?:a|the|my|our)\s+prior|(?:my|our|logged)\s+prior)\s+(?:runs?|positions?))\b",
+            re.I,
+        ),
     ),
     ("pipeline self-narration ('in this run')", re.compile(r"\bin\s+this\s+run\b", re.I)),
     (
@@ -99,8 +118,8 @@ _HARD_LEAK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
 )
 _OFF_TOPIC_AI_SELFHOOD = re.compile(
-    r"\b(?:my\s+(?:own\s+)?(?:weights|activations|training\s+(?:data|logs))|"
-    r"inner\s+(?:life|states)|I\s+cannot\s+inspect)\b",
+    r"\b(?:my\s+(?:own\s+)?(?:weights|activations|training\s+(?:data|logs)|inner\s+(?:life|states))|"
+    r"I\s+cannot\s+inspect\s+(?:my|the)\b)",
     re.I,
 )
 _SOFT_LEAK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -164,7 +183,8 @@ def scaffold_leak_spans(
     """Locate HARD and SOFT scaffold/galley leaks in author prose while ignoring locked quotes (M11 §2.4)."""
     clean = html.unescape(draft_md).replace(r'\"', '"')
     body = _FOOTER.split(clean, maxsplit=1)[0]
-    prose = "\n".join(line for line in body.splitlines() if not line.lstrip().startswith("#"))
+    # P2 #18: Strip only leading '#' markers so '# Title' is scanned too (no hiding run_id/reading notes in Title).
+    prose = "\n".join(re.sub(r"^\s*#+\s*", "", line) for line in body.splitlines())
     if isinstance(verified_quotes, Mapping):
         vq_all = {q for group in verified_quotes.values() for q in group}
     else:

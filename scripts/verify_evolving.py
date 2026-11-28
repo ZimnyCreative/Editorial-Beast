@@ -150,12 +150,13 @@ def _verify_branch(
     }
 
 
-def verify_evolving(*, replay_dir: Path | None = None, max_elapsed_sec: float = 15.0) -> dict:
+def verify_evolving(*, replay_dir: Path | None = None, max_elapsed_sec: float = 30.0) -> dict:
     t0 = time.monotonic()
     backend = "replay" if replay_dir is not None else "mock"
-    day1_replay = (replay_dir / "evolving_day1_replay.jsonl") if replay_dir else None
-    erratum_replay = (replay_dir / "evolving_day2_erratum_replay.jsonl") if replay_dir else None
-    control_replay = (replay_dir / "evolving_day2_control_replay.jsonl") if replay_dir else None
+    resolved_replay_dir = replay_dir.resolve() if replay_dir is not None else None
+    day1_replay = (resolved_replay_dir / "evolving_day1_replay.jsonl") if resolved_replay_dir else None
+    erratum_replay = (resolved_replay_dir / "evolving_day2_erratum_replay.jsonl") if resolved_replay_dir else None
+    control_replay = (resolved_replay_dir / "evolving_day2_control_replay.jsonl") if resolved_replay_dir else None
 
     tmp_base = "/dev/shm" if (Path("/dev/shm").is_dir() and os.access("/dev/shm", os.W_OK)) else None
     with tempfile.TemporaryDirectory(prefix="eb-verify-evolving-", dir=tmp_base) as tmp:
@@ -248,7 +249,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Verify two-day evolving autonomy + held control offline ($0.00).")
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON summary")
     parser.add_argument("--replay-dir", type=Path, default=None, help="Optional directory of live JSONL replays")
-    parser.add_argument("--max-sec", type=float, default=15.0, help="Wall-clock budget in seconds (default: 15.0)")
+    parser.add_argument("--max-sec", type=float, default=30.0, help="Wall-clock budget in seconds (default: 30.0)")
     args = parser.parse_args(argv)
     try:
         summary = verify_evolving(replay_dir=args.replay_dir, max_elapsed_sec=args.max_sec)

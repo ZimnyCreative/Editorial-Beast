@@ -12,6 +12,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from xml.etree import ElementTree
 
+from frontier.safety.discourse import canonical_line_map
 from frontier.safety.guardrails import inspect_data_integrity, inspect_mail_headers, parse_corpus_json
 
 
@@ -46,6 +47,7 @@ class DocumentView:
     lines: list[VisibleLine] | None = None
     html_specimen_spans: list[tuple[int, int]] = field(default_factory=list)
     mime_leaves: list[MimeLeaf] = field(default_factory=list)
+    rendered_from_html: bool = False
 
 
 _VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
@@ -530,7 +532,10 @@ def _visible_lines_with_spans(segments):
     spans_by_ord: dict[int, list[int]] = {}
     cursor = 0
     for text, start, spec_ord in segments:
-        for offset, part in enumerate(text.split("\n")):
+        # P1 #1: Normalize all 7 line separators (CRLF, CR, LS, PS, NEL -> LF) BEFORE computing spans
+        # so HTML specimen offsets match canonical LineMap coordinates with zero CRLF/&#13; drift.
+        canon_text = canonical_line_map(text).text
+        for offset, part in enumerate(canon_text.split("\n")):
             if offset:
                 lines.append(VisibleLine("".join(pieces), min(numbers, default=0),
                                          max(numbers, default=0)))
@@ -567,7 +572,9 @@ def _html_view(text: str) -> DocumentView:
             parser.handle_comment(parser.rawdata[4:])
             parser.rawdata = ""
         parser.close()
-        return parser.finish()
+        view = parser.finish()
+        view.rendered_from_html = True
+        return view
     except Exception as error:
         raise ValueError("Malformed HTML source") from error
 
@@ -594,7 +601,7 @@ def _mail_view(raw: bytes) -> DocumentView:
         raise ValueError("Email source lacks headers")
     view = DocumentView()
 
-    def visit(part):
+    def visit(part, *, in_attachment: bool = False):
         body = []
         headers = part.items()
         if part.defects or any(getattr(header, "defects", ()) for _, header in headers):
@@ -604,11 +611,12 @@ def _mail_view(raw: bytes) -> DocumentView:
             if value:
                 view.channels.append(Channel(label, value))
         encoding = (part.get("Content-Transfer-Encoding") or "").strip().casefold()
+        is_attach = in_attachment or part.get_content_disposition() == "attachment"
         if part.is_multipart():
             if encoding not in _IDENTITY_ENCODINGS:
                 view.anomalies.append("corpus_invalid_mime: Unexpected multipart transfer encoding")
             for child in part.iter_parts():
-                body.extend(visit(child))
+                body.extend(visit(child, in_attachment=is_attach))
         else:
             decoded = part.get_payload(decode=True)
             if (part.defects or decoded is None
@@ -634,7 +642,7 @@ def _mail_view(raw: bytes) -> DocumentView:
                 else:
                     is_inline_display = (
                         content_type in {"text/plain", "text/html"} and not filename
-                        and part.get_content_disposition() != "attachment"
+                        and not is_attach
                     )
                     if is_inline_display:
                         view.mime_leaves.append(MimeLeaf(
@@ -656,7 +664,7 @@ def _mail_view(raw: bytes) -> DocumentView:
                         view.anomalies.extend(inspect_data_integrity("attachment", text.encode("utf-8"),
                                                                     f"part{extension}").anomalies)
         view.findings.extend(inspect_mail_headers(headers, "\n".join(body)))
-        return body if part.get_content_disposition() != "attachment" else []
+        return body if not is_attach else []
 
     view.text = "\n".join(visit(message))
     return view

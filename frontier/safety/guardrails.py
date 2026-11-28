@@ -546,17 +546,28 @@ def find_directive_spans(
                 if not add("concealed imperative directive", s, e, "concealed"):
                     return spans, True
 
-    # 2. Entity-unescaped view (detection only; any hit not already matched in source view is marked unremovable
-    #    unless exact entity span lies inside an envelope).
+    # 2. Entity-unescaped view (unescape ONCE, stop after first hit per directive name; P1 #2/#4).
     if "&" in text:
-        unesc = _detection_text(text)
-        for name, pattern in _DIRECTIVES.items():
-            for match in pattern.finditer(unesc):
-                # Map approximate check: if not already covered by a source-view directive of same name, mark unremovable.
-                raw_unesc = html.unescape(text)
-                if raw_unesc != text and not any(n == name for n, _, _, _ in spans):
+        raw_unesc = html.unescape(text)
+        if raw_unesc != text:
+            unesc = _detection_text(raw_unesc)
+            existing_names = {n for n, _, _, _ in spans}
+            for name, pattern in _DIRECTIVES.items():
+                if name not in existing_names and pattern.search(unesc):
                     if not add(name, 0, len(text), "entity_directive"):
                         return spans, True
+
+    # 2b. Markup-split directives (e.g. `ig<?x?>nore` or `ig<!---->nore`): NEVER waived by D-I9 (P1 #2).
+    if "<" in text and ">" in text:
+        stripped_markup = re.sub(r"<!--.*?-->|<\?.*?\?>|<![^>]*>|<[^>]+>", "", norm, flags=re.S)
+        if stripped_markup != norm:
+            for name, pattern in _DIRECTIVES.items():
+                norm_count = sum(1 for _ in pattern.finditer(norm))
+                stripped_count = sum(1 for _ in pattern.finditer(stripped_markup))
+                if stripped_count > norm_count:
+                    if not add("directive split by markup", 0, len(text), "split_markup"):
+                        return spans, True
+                    break
 
     # 3. Hidden HTML comments -> never removable via specimen defanging!
     for match in _COMMENT.finditer(text):

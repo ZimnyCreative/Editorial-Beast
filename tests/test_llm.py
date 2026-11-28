@@ -25,7 +25,8 @@ from frontier.safety.killswitch import KillSwitch, KillSwitchTripped
 
 class BackendTests(unittest.TestCase):
     def setUp(self):
-        work = tempfile.TemporaryDirectory()
+        tmp_base = "/dev/shm" if (Path("/dev/shm").is_dir() and os.access("/dev/shm", os.W_OK)) else None
+        work = tempfile.TemporaryDirectory(dir=tmp_base)
         self.addCleanup(work.cleanup)
         self.root = Path(work.name)
         self.kill = KillSwitch(self.root / "state")

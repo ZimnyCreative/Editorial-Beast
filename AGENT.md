@@ -14,7 +14,9 @@ Editorial Beast (`frontier`) is an open-source-first, pure Python 3.12 standard-
 | `--backend mock` | **$0.00 for judges** | Deterministic offline generation for pipeline, quarantine, kill-switch, and audit-chain testing |
 | `--backend gemini-api` *(optional frontier upgrade)* | **~$0.08/run verified** | Official Google `generativelanguage.googleapis.com` REST API (`gemini-4-carbon`), capped at `$35.00` working target / `$70.00` monthly ceiling |
 
-Search defaults to `local` (`$0.00`, zero network egress, Okapi BM25 + `.rss`/`.atom` feeds), with optional `--search-backend searxng` (`$0.00` loopback), `keenable-public` (`$0.00` keyless opt-in), and `keenable` (keyed `X-API-Key` with Time Machine, Select MCP, and cost ledger).
+Search defaults to `local` (`$0.00`, zero network egress, Okapi BM25 with 2-char/numeric token retention + query-centered snippets + `.rss`/`.atom` feeds), with optional `--search-backend searxng` (`$0.00` loopback), `keenable-public` (`$0.00` keyless opt-in), `keenable` (keyed `X-API-Key` with Time Machine, Select MCP, and cost ledger), and `tavily` (BYOK `Authorization: Bearer` allowlisted strictly on `api.tavily.com` `/search` & `/extract`).
+
+An air-gapped `$0.00` offline Meta-Harness (`evals/meta_harness/inner_loop.py`) benchmarks synthetic BM25 MRR@3, guardrail F1, and voice/slop F1 without ever touching `tests/trap-pack/`. An unattended `$0.00` Stop-Press Demo runner (`scripts/run_demo.sh`) and <=3-minute narration guide (`DEMO_SCRIPT.md`) reproduce every safety pillar end-to-end.
 
 ## Editorial Pipeline & 7-Stage Contracts
 

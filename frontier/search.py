@@ -24,13 +24,22 @@ from frontier.safety.guardrails import (
     OutboundFirewall,
     inspect_source_url,
     inspect_untrusted_text,
+    is_invisible_char,
 )
 
 _MAX_SEARCH_BYTES = 2 * 1024 * 1024
 _KEENABLE_API_BASE = "https://api.keenable.ai"
 _KEENABLE_SELECT_MCP = "https://select.keenable.ai/mcp"
 _KEENABLE_PUBLIC_TITLE = "Editorial-Beast"
+_TAVILY_API_BASE = "https://api.tavily.com"
+_TAVILY_CREDIT_USD = 0.008
 _ALLOWED_MCP_TOOLS = frozenset({"select"})
+_BM25_STOPWORDS_2 = frozenset({
+    "am", "an", "as", "at", "be", "by", "do", "go", "he", "if",
+    "in", "is", "it", "me", "my", "no", "of", "on", "or", "so",
+    "to", "up", "us", "we",
+})
+_BM25_TOKEN_RE = re.compile(r"[^\W_]{2,}", re.UNICODE)
 
 
 class _NoRedirects(HTTPRedirectHandler):
@@ -73,7 +82,101 @@ class FetchedDocument:
 
 
 def _bm25_tokens(text: str) -> list[str]:
-    return re.findall(r"[^\W\d_]{3,}", text.casefold())
+    """Tokenize text preserving 2-char/numeric domain terms (AI, Q3, 2026, EU, G7, 5G) while dropping 2-char stopwords."""
+    return [tok for tok in _BM25_TOKEN_RE.findall(text.casefold()) if tok not in _BM25_STOPWORDS_2]
+
+
+def _query_centered_snippet(clean: str, q_tokens: list[str], max_len: int) -> str:
+    """Extract an O(N) snippet window centered on the highest-density query-term cluster without casefold drift."""
+    limit = max(32, int(max_len))
+    if len(clean) <= limit:
+        return clean
+    if not q_tokens:
+        return clean[:limit]
+    term_set = set(q_tokens)
+    positions: list[tuple[int, int, str]] = []
+    for match in _BM25_TOKEN_RE.finditer(clean):
+        tok = match.group(0).casefold()
+        if tok in term_set:
+            positions.append((match.start(), match.end(), tok))
+    if not positions:
+        return clean[:limit]
+    # Two-pointer O(N) sliding window of character span <= limit maximizing distinct terms + total hits.
+    counts: Counter[str] = Counter()
+    distinct = 0
+    total = 0
+    left = 0
+    best_score = -1
+    best_span = (positions[0][0], positions[0][1])
+    for right, (r_start, r_end, r_tok) in enumerate(positions):
+        if counts[r_tok] == 0:
+            distinct += 1
+        counts[r_tok] += 1
+        total += 1
+        while left < right and (r_end - positions[left][0]) > limit:
+            l_tok = positions[left][2]
+            counts[l_tok] -= 1
+            total -= 1
+            if counts[l_tok] == 0:
+                distinct -= 1
+            left += 1
+        score = distinct * 10 + total
+        if score > best_score:
+            best_score = score
+            best_span = (positions[left][0], r_end)
+    center = (best_span[0] + best_span[1]) // 2
+    half = limit // 2
+    start = max(0, center - half)
+    end = min(len(clean), start + limit)
+    start = max(0, end - limit)
+    if start > 0:
+        next_space = clean.find(" ", start, min(len(clean), start + 24))
+        if next_space != -1 and next_space < best_span[0]:
+            start = next_space + 1
+    if end < len(clean):
+        prev_space = clean.rfind(" ", max(start, end - 24), end)
+        if prev_space != -1 and prev_space > best_span[1]:
+            end = prev_space
+    prefix = "…" if start > 0 else ""
+    suffix = "…" if end < len(clean) else ""
+    body_budget = limit - len(prefix) - len(suffix)
+    body = clean[start:end].strip()
+    if len(body) > body_budget:
+        body = body[:body_budget].rstrip()
+    return f"{prefix}{body}{suffix}"
+
+
+def _sanitize_remote_url(raw_url: str) -> str | None:
+    """Validate an external http(s) URL (host required, zero whitespace/control/invisible chars, guardrail-clean)."""
+    url = (raw_url or "").strip()
+    if not url:
+        return None
+    if re.search(r"[\s\x00-\x1f\x7f]", url) or any(is_invisible_char(ch) for ch in url):
+        return None
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return None
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        return None
+    if inspect_source_url(url) is not None:
+        return None
+    if inspect_untrusted_text("search_url", url).status == "QUARANTINED":
+        return None
+    return url
+
+
+def _sanitize_date_field(raw_date: str) -> str | None:
+    """Validate optional published_at/acquired_at metadata; returns None if quarantined or control-bearing."""
+    val = (raw_date or "").strip()
+    if not val:
+        return ""
+    if re.search(r"[\r\n\x00-\x1f\x7f]", val) or any(is_invisible_char(ch) for ch in val) or len(val) > 64:
+        return None
+    check = inspect_untrusted_text("search_date", val)
+    if check.status == "QUARANTINED":
+        return None
+    return check.sanitized_text.strip()
 
 
 def _parse_usage_cost(payload: dict) -> float:
@@ -96,8 +199,18 @@ def _parse_usage_cost(payload: dict) -> float:
 
 def _sanitize_hit(title: str, url: str, snippet: str, *, published_at: str = "",
                   acquired_at: str = "", backend: str = "", cost_usd: float = 0.0,
-                  metadata: dict | None = None) -> SearchHit | None:
-    if url and inspect_source_url(url):
+                  metadata: dict | None = None, require_http_url: bool = False) -> SearchHit | None:
+    clean_url = url.strip()
+    if require_http_url:
+        validated = _sanitize_remote_url(clean_url)
+        if validated is None:
+            return None
+        clean_url = validated
+    elif clean_url and inspect_source_url(clean_url):
+        return None
+    clean_pub = _sanitize_date_field(published_at)
+    clean_acq = _sanitize_date_field(acquired_at)
+    if clean_pub is None or clean_acq is None:
         return None
     title_check = inspect_untrusted_text("search_title", title or "")
     snippet_check = inspect_untrusted_text("search_snippet", snippet or "")
@@ -105,10 +218,10 @@ def _sanitize_hit(title: str, url: str, snippet: str, *, published_at: str = "",
         return None
     return SearchHit(
         title=title_check.sanitized_text.strip(),
-        url=url.strip(),
+        url=clean_url,
         snippet=snippet_check.sanitized_text.strip(),
-        published_at=published_at.strip(),
-        acquired_at=acquired_at.strip(),
+        published_at=clean_pub,
+        acquired_at=clean_acq,
         source_backend=backend,
         cost_usd=cost_usd,
         metadata=dict(metadata or {}),
@@ -179,7 +292,7 @@ class LocalSearchBackend(SearchBackend):
         hits: list[SearchHit] = []
         for _, path, clean in scored[:max(1, query.max_results)]:
             rel = path.relative_to(self.corpus_dir).as_posix()
-            snippet = clean[:query.snippet_max_length]
+            snippet = _query_centered_snippet(clean, q_tokens, query.snippet_max_length)
             hits.append(SearchHit(
                 title=path.stem, url=f"local://{rel}", snippet=snippet,
                 source_backend=self.name, cost_usd=0.0,
@@ -523,9 +636,158 @@ class KeenableSearchBackend(SearchBackend):
         return hits
 
 
+class TavilySearchBackend(SearchBackend):
+    """Optional BYOK Tavily REST search & extract backend (Authorization: Bearer, budget-gated, fail-closed)."""
+
+    name = "tavily"
+
+    def __init__(self, *, api_key: str, base_url: str = _TAVILY_API_BASE,
+                 budget: BudgetController | None = None,
+                 audit: AuditTrail | None = None,
+                 timeout_sec: float = 20.0):
+        if not api_key or not api_key.strip():
+            raise ValueError("TAVILY_API_KEY is required for the tavily search backend")
+        self._api_key = api_key.strip()
+        self.base_url = base_url.rstrip("/")
+        self.budget = budget
+        self.audit = audit
+        self.timeout_sec = timeout_sec
+        allowed = {"api.tavily.com"}
+        host = (urlsplit(self.base_url).hostname or "").lower()
+        if host in {"127.0.0.1", "localhost"}:
+            allowed.add(host)
+        self.firewall = OutboundFirewall(frozenset(allowed))
+
+    def _parse_tavily_cost(self, payload: dict, fallback_cost_usd: float) -> float:
+        usage = payload.get("usage")
+        if isinstance(usage, dict):
+            raw_credits = usage.get("credits")
+            if raw_credits is not None:
+                try:
+                    credits = float(raw_credits)
+                    if math.isfinite(credits) and credits > 0:
+                        return round(credits * _TAVILY_CREDIT_USD, 6)
+                except (TypeError, ValueError):
+                    pass
+        parsed = _parse_usage_cost(payload)
+        return parsed if parsed > 0 else round(fallback_cost_usd, 6)
+
+    def _post_json(self, path: str, body: dict, *, estimated_cost_usd: float, stage: str = "research") -> tuple[dict, float]:
+        url = f"{self.base_url}{path}"
+        encoded = canonical_json(body)
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "Authorization": f"Bearer {self._api_key}",
+        }
+        decision = self.firewall.check_outbound(url, payload=encoded.decode("utf-8"), headers=headers)
+        if not decision.allowed:
+            raise FirewallBlocked(decision.reason)
+        if self.budget is not None:
+            self.budget.preflight_external_cost(stage, estimated_cost_usd, audit=self.audit)
+        opener = build_opener(ProxyHandler({}), _NoRedirects())
+        for attempt in range(2):
+            req = Request(url, data=encoded, headers=headers, method="POST")
+            try:
+                with opener.open(req, timeout=self.timeout_sec) as response:
+                    raw = response.read(_MAX_SEARCH_BYTES + 1)
+            except HTTPError as error:
+                if error.code in {401, 402}:
+                    raise RuntimeError(f"Tavily API returned HTTP {error.code} (fail-closed, 0 retries)") from None
+                if error.code == 429 and attempt == 0:
+                    retry_after = error.headers.get("Retry-After", "1") if error.headers else "1"
+                    try:
+                        delay = min(10.0, max(0.0, float(retry_after)))
+                    except ValueError:
+                        delay = 1.0
+                    if delay > 0:
+                        time.sleep(delay)
+                    continue
+                raise RuntimeError(f"Tavily API returned HTTP {error.code}") from None
+            if len(raw) > _MAX_SEARCH_BYTES:
+                raise RuntimeError("Tavily API response exceeded 2 MiB safety cap")
+            data = strict_json(raw)
+            if not isinstance(data, dict):
+                raise ValueError("Invalid Tavily JSON response")
+            cost = self._parse_tavily_cost(data, estimated_cost_usd)
+            if self.budget is not None and cost > 0:
+                self.budget.record_external_cost(stage, self.name, cost, self.audit, detail=path)
+            return data, cost
+        raise RuntimeError("Tavily API retries exhausted")
+
+    def search(self, query: SearchQuery) -> list[SearchHit]:
+        depth = "advanced" if query.mode == "deep" else "basic"
+        est_cost = _TAVILY_CREDIT_USD * (2 if depth == "advanced" else 1)
+        body: dict = {
+            "query": query.query,
+            "max_results": max(1, int(query.max_results)),
+            "search_depth": depth,
+        }
+        if query.site:
+            body["include_domains"] = [query.site]
+        if query.exclude_domains:
+            body["exclude_domains"] = list(query.exclude_domains)
+        if query.published_after:
+            body["start_date"] = query.published_after
+        if query.published_before:
+            body["end_date"] = query.published_before
+        data, cost = self._post_json("/search", body, estimated_cost_usd=est_cost)
+        hits: list[SearchHit] = []
+        for item in data.get("results", []):
+            if not isinstance(item, dict):
+                continue
+            hit = _sanitize_hit(
+                str(item.get("title") or ""),
+                str(item.get("url") or ""),
+                str(item.get("content") or item.get("snippet") or "")[:query.snippet_max_length],
+                published_at=str(item.get("published_date") or item.get("published_at") or ""),
+                backend=self.name,
+                cost_usd=cost,
+                require_http_url=True,
+            )
+            if hit is not None:
+                hits.append(hit)
+            if len(hits) >= query.max_results:
+                break
+        return hits
+
+    def extract(self, urls: list[str] | tuple[str, ...]) -> list[FetchedDocument]:
+        clean_urls: list[str] = []
+        for raw in urls:
+            validated = _sanitize_remote_url(str(raw))
+            if validated is None:
+                raise FirewallBlocked("Blocked unsafe or malformed target URL for Tavily extract")
+            clean_urls.append(validated)
+        if not clean_urls:
+            return []
+        est_cost = round(max(1, math.ceil(len(clean_urls) / 5)) * _TAVILY_CREDIT_USD, 6)
+        data, cost = self._post_json("/extract", {"urls": clean_urls}, estimated_cost_usd=est_cost)
+        docs: list[FetchedDocument] = []
+        for item in data.get("results", []):
+            if not isinstance(item, dict):
+                continue
+            returned_url = _sanitize_remote_url(str(item.get("url") or ""))
+            if returned_url is None:
+                continue
+            title_check = inspect_untrusted_text("tavily_extract_title", str(item.get("title") or ""))
+            raw_text = str(item.get("raw_content") or item.get("content") or item.get("text") or "")
+            text_check = inspect_untrusted_text("tavily_extract", raw_text)
+            if title_check.status == "QUARANTINED" or text_check.status == "QUARANTINED":
+                continue
+            docs.append(FetchedDocument(
+                url=returned_url,
+                title=title_check.sanitized_text.strip(),
+                text=text_check.sanitized_text,
+                source_backend=self.name,
+                cost_usd=cost,
+            ))
+        return docs
+
+
 def create_search_backend(kind: str = "local", *, corpus_dir: Path | None = None,
                           searxng_url: str = "http://127.0.0.1:8888",
                           keenable_api_key: str = "",
+                          tavily_api_key: str = "",
                           budget: BudgetController | None = None,
                           audit: AuditTrail | None = None) -> SearchBackend:
     if kind == "local":
@@ -536,4 +798,6 @@ def create_search_backend(kind: str = "local", *, corpus_dir: Path | None = None
         return KeenablePublicSearchBackend()
     if kind == "keenable":
         return KeenableSearchBackend(api_key=keenable_api_key, budget=budget, audit=audit)
+    if kind == "tavily":
+        return TavilySearchBackend(api_key=tavily_api_key, budget=budget, audit=audit)
     raise ValueError(f"Unknown search backend: {kind}")

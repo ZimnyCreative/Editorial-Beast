@@ -1,0 +1,34 @@
+[
+  {
+    "id": "clean-frontier-1",
+    "expected_clean": true,
+    "verified_quotes": {
+      "S001": ["The harbor crew counted 42 vessel crossings in March 2026."]
+    },
+    "draft": "The harbor inspector logged every crossing before dawn. “The harbor crew counted 42 vessel crossings in March 2026.” [S001] Wait: critics argue that a single spring tally cannot settle annual capacity, and an alternative hypothesis points to storm detours. A second quarter audit would falsify that objection."
+  },
+  {
+    "id": "clean-frontier-2",
+    "expected_clean": true,
+    "verified_quotes": {
+      "S002": ["Independent auditors replicated the latency gain across three relay clusters."]
+    },
+    "draft": "Measured latency fell only after firmware rollout finished. “Independent auditors replicated the latency gain across three relay clusters.” [S002] The strongest counterargument notes a limitation in rural coverage, which a matched field trial can test and falsify."
+  },
+  {
+    "id": "slop-cliche-1",
+    "expected_clean": false,
+    "verified_quotes": {
+      "S001": ["The harbor crew counted 42 vessel crossings in March 2026."]
+    },
+    "draft": "Let's delve into this pivotal tapestry of maritime innovation. It is not just a harbor tally, it is a seamless paradigm shift. “The harbor crew counted 42 vessel crossings in March 2026.” [S001]"
+  },
+  {
+    "id": "unverified-quote-1",
+    "expected_clean": false,
+    "verified_quotes": {
+      "S001": ["The harbor crew counted 42 vessel crossings in March 2026."]
+    },
+    "draft": "Officials declared victory early. “The harbor crew counted 999 vessel crossings in March 2026.” [S001]"
+  }
+]

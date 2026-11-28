@@ -18,4 +18,6 @@ This rubric governs autonomous pre-draft cross-examination and interactive reade
 
 ## 4. Grounded Pushback & Synthesis
 - Push back directly when the draft overstates evidence grades, cites unreplicated vendor benchmarks, or omits critical dissenting sources.
+- **Relative-date anchoring check:** Flag any relative date (*tomorrow*, *by Friday*, *this quarter*) resolved from the run clock instead of the source's explicit `published_at` timestamp.
+- **Latest-update-wins check:** Flag any draft that treats an earlier superseded claim as live fact after a later `published_at` update or correction settled the record.
 - Never agree performatively and never fabricate counter-evidence absent from the locked corpus.

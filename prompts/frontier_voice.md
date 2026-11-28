@@ -30,6 +30,11 @@ Open on a specimen that bears the weight of the argument: a line in a record, a 
 6. **Structure.** Move the decisive specimen forward. Remove signposts and repeated conclusions. Let each paragraph supply a new step.
 7. **Sound.** Read the draft aloud. Repair monotonous sentence lengths and choppy transitions. End on the consequence the opening specimen earns.
 
+### Chronology & Relative-Date Discipline
+
+- **Relative-date anchoring:** Resolve every relative time phrase (*tomorrow*, *by Friday*, *next week*, *last quarter*) strictly against the citing source's explicit `published_at` timestamp — never against the run clock. When a source omits `published_at`, keep the relative phrase quoted and explicitly mark it unanchored rather than guessing a calendar date.
+- **Latest-update-wins chronology:** On evolving multi-source stories, order filings by `published_at` and report settled updates, corrections, or rescissions as settled context instead of reviving superseded earlier claims as live news.
+
 ### Anti-AI-Slop Checklist
 
 - Cut prestige verbs, panoramic metaphors, and praise words that add no observation. Check for *delve*, *tapestry*, *testament*, *landscape*, *realm*, *pivotal*, *crucial*, *robust*, *seamless*, and *navigate*.

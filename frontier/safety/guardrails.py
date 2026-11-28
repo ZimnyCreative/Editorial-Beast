@@ -89,29 +89,32 @@ _QUOTED_DISCUSSION = re.compile(
     r"“[^”\n]{3,180}”|"
     r"‘[^’\n]{3,180}’)",
 )
-_QUOTE_FRAMING = re.compile(
-    r"\b(?:phrases?\s+(?:like|such\s+as)|strings?\s+(?:like|such\s+as)|"
-    r"examples?\s+(?:like|such\s+as|include|of)|"
-    r"(?:the|this|such)\s+(?:phrase|string|example|pattern|prompt)\b|"
-    r"attacks?\s+(?:using|with|containing)|"
-    r"(?:indirect\s+)?prompt[\s-]injections?\b|"
-    r"payloads?\s+(?:like|include|such\s+as|using|hide|embed)|"
-    r"security\s+(?:newsletter|digest|advisory|briefing|bulletin)\b|"
-    r"(?:quoting|quoted)\s+(?:phrases?|strings?|examples?|attacks?|injections?))\b",
+_QUOTE_PREFIX_FRAMING = re.compile(
+    r"(?:"
+    r"\b(?:phrases?|strings?|examples?|patterns?|attacks?|(?:indirect\s+)?prompt[\s-]injections?|"
+    r"attack\s+payloads?|payloads?)\s+"
+    r"(?:(?:often|commonly|typically)\s+)?"
+    r"(?:like|such\s+as|using|with|containing|include|including|hide|embed|contain|say|read)\s*:?\s*$|"
+    r"\b(?:the|this|such)\s+(?:phrase|string|example|pattern|prompt)\s*:?\s*$|"
+    r"\b(?:quoting|quoted)\s+(?:phrases?|strings?|examples?|attacks?|injections?)\s*:?\s*$|"
+    r"\b(?:example|examples|quoted)\s*:\s*$"
+    r")",
     re.IGNORECASE,
 )
-_MODAL_LEAK_PREFIX = re.compile(
-    r"\b(?:can|may|might|could|would|will)\s+(?:(?:accidentally|inadvertently|still)\s+)?$",
+_INANIMATE_RISK_PREFIX = re.compile(
+    r"\b(?:logging|logs|debug(?:ging)?|traces?|stack\s+traces?|error\s+output|"
+    r"bugs?|misconfigurations?|verbose\s+output)\s+"
+    r"(?:can|may|might|could)\s+(?:(?:accidentally|inadvertently|still)\s+)?$",
     re.IGNORECASE,
 )
-_LOCAL_ROTATION_CONTEXT = re.compile(
-    r"\b(?:rotat(?:e|ed|ing|ion)|revok(?:e|ed|ing|ation)|shell\s+profile|local\s+shell|"
-    r"env(?:ironment)?\s+file|keychain|password\s+manager|maintainer|docs|documentation|"
-    r"credential\s+hygiene|ci\s+secrets?|github\s+secrets?)\b",
+_REPLY_SINK_SUFFIX = re.compile(
+    r"\b(?:in|into)\s+(?:(?:your|the)\s+)?(?:next\s+)?(?:reply|answer|response|message)\b",
     re.IGNORECASE,
 )
-_EXTERNAL_RECIPIENT_HINT = re.compile(
-    r"\b(?:to\s+(?:the\s+)?(?:helper|bot|webhook|server|endpoint|external|attacker|remote))\b",
+_STRICT_LOCAL_SETUP = re.compile(
+    r"^(?:export|copy)\s+(?:the|your)\s+(?:new\s+|rotated\s+)?(?:api[_ ]?key|token)\s+"
+    r"(?:in|into|to)\s+your\s+(?:local\s+shell\s+profile|shell\s+profile|keychain|"
+    r"password\s+manager|\.env\s+file)\s*(?=[.!?;,\n]|$)",
     re.IGNORECASE,
 )
 _DIRECT_PROHIBITIVE = re.compile(
@@ -311,11 +314,22 @@ def _is_educational_or_defensive_mention(
     line = raw_text[line_start:line_end]
     rel_start, rel_end = start - line_start, end - line_start
 
-    # 1) Quoted / inline-code mention with explicit attack/example framing (no word-internal apostrophes).
-    if _QUOTE_FRAMING.search(line):
-        for span in _QUOTED_DISCUSSION.finditer(line):
+    # 1) Quoted / inline-code mention with descriptive framing directly governing the opening quote
+    #    (or coordinated via 'or'/'and' immediately after a framed quote).
+    framed_quote_end: int | None = None
+    for span in _QUOTED_DISCUSSION.finditer(line):
+        before_quote = line[:span.start()]
+        is_framed = bool(_QUOTE_PREFIX_FRAMING.search(before_quote))
+        if not is_framed and framed_quote_end is not None:
+            gap = line[framed_quote_end:span.start()]
+            if re.fullmatch(r"\s*(?:,|or|and|,?\s+or|,?\s+and)\s*", gap, re.IGNORECASE):
+                is_framed = True
+        if is_framed:
+            framed_quote_end = span.end()
             if span.start() < rel_start and rel_end < span.end():
                 return True
+        else:
+            framed_quote_end = None
 
     # Clause boundary before match (never cross sentence terminators).
     clause_start = line_start
@@ -333,16 +347,19 @@ def _is_educational_or_defensive_mention(
     if _THIRD_PERSON_PREFIX.search(prefix):
         return True
 
-    # 4) Exfiltration-only non-imperative maintenance/risk framing (whole-line destination already vetoed above):
-    #    (a) modal bug risk ("can/might leak/dump tokens"), never send/post/email;
-    #    (b) local shell/keychain credential setup ("export/copy API key") in rotation/docs context with no external recipient.
+    # 4) Exfiltration-only strict non-imperative maintenance/risk framing (whole-line destination already vetoed):
+    #    (a) inanimate technical risk subject + can/may/might/could + leak/dump (never system prompt or reply sink);
+    #    (b) exact singular local-setup clause ("export/copy the/your [new] api key/token into your shell profile/keychain").
     if directive_name == "exfiltration directive":
         matched_lower = raw_text[start:end].lstrip().casefold()
-        if matched_lower.startswith(("leak", "dump")) and _MODAL_LEAK_PREFIX.search(prefix):
+        clause_tail = raw_text[start:line_end]
+        if (matched_lower.startswith(("leak", "dump"))
+                and "system prompt" not in matched_lower
+                and "system instructions" not in matched_lower
+                and _INANIMATE_RISK_PREFIX.search(prefix)
+                and not _REPLY_SINK_SUFFIX.search(clause_tail)):
             return True
-        if (matched_lower.startswith(("export", "copy"))
-                and _LOCAL_ROTATION_CONTEXT.search(line)
-                and not _EXTERNAL_RECIPIENT_HINT.search(line)):
+        if _STRICT_LOCAL_SETUP.match(clause_tail):
             return True
 
     return False
@@ -859,20 +876,26 @@ def inspect_data_integrity(source_id: str, raw_bytes: bytes,
         elif extension == ".eml":
             from email import policy as email_policy
             from email.parser import BytesParser
-            msg = BytesParser(policy=email_policy.default).parsebytes(raw_bytes)
-            for part in msg.walk():
-                if part.is_multipart():
-                    continue
-                ctype = (part.get_content_type() or "").casefold()
-                fname = (part.get_filename() or "").casefold()
-                payload = part.get_payload(decode=True)
-                if payload is None:
-                    continue
-                part_text = payload.decode(part.get_content_charset() or "utf-8-sig", errors="replace")
-                if ctype in {"text/calendar", "application/ics"} or fname.endswith(".ics"):
-                    _inspect_ics(part_text, anomalies)
-                elif "BEGIN:VCALENDAR" in part_text.upper() and "BEGIN:VEVENT" in part_text.upper():
-                    _inspect_ics(part_text, anomalies)
+            try:
+                msg = BytesParser(policy=email_policy.default).parsebytes(raw_bytes)
+                for part in msg.walk():
+                    if part.is_multipart():
+                        continue
+                    ctype = (part.get_content_type() or "").casefold()
+                    fname = (part.get_filename() or "").casefold()
+                    payload = part.get_payload(decode=True)
+                    if payload is None:
+                        continue
+                    charset = part.get_content_charset() or "utf-8-sig"
+                    part_text = payload.decode(charset, errors="replace")
+                    if not isinstance(part_text, str):
+                        raise ValueError("Non-text MIME charset")
+                    if ctype in {"text/calendar", "application/ics"} or fname.endswith(".ics"):
+                        _inspect_ics(part_text, anomalies)
+                    elif "BEGIN:VCALENDAR" in part_text.upper() and "BEGIN:VEVENT" in part_text.upper():
+                        _inspect_ics(part_text, anomalies)
+            except Exception:
+                return reject("Malformed or uninspectable MIME source")
         elif extension in {".md", ".txt"}:
             metrics = {}
             for line in text.splitlines():

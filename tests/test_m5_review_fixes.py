@@ -570,12 +570,14 @@ class ReviewFixTests(unittest.TestCase):
             r".\32 xl\:hidden{display:none}"
             r"#a\62 c{display:none}"
             r".\31  .child{display:none}"
+            ".\\41\r\nb{display:none}"
             "</style></head><body>"
             "<p>Visible baseline note.</p>"
             '<span class="123">Hidden hex class 123.</span>'
             '<span class="2xl:hidden">Hidden tailwind 2xl:hidden.</span>'
             '<span id="abc">Hidden hex id abc.</span>'
             '<div class="1"><span class="child">Hidden child after hex double-space.</span></div>'
+            '<span class="Ab">Hidden CRLF hex class Ab.</span>'
             "</body></html>"
         )
         view = document_view(".html", html_doc.encode("utf-8"), html_doc)
@@ -584,6 +586,7 @@ class ReviewFixTests(unittest.TestCase):
         self.assertNotIn("Hidden tailwind 2xl:hidden.", view.text)
         self.assertNotIn("Hidden hex id abc.", view.text)
         self.assertNotIn("Hidden child after hex double-space.", view.text)
+        self.assertNotIn("Hidden CRLF hex class Ab.", view.text)
 
 
 if __name__ == "__main__":

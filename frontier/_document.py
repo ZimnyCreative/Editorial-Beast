@@ -48,7 +48,7 @@ _SENSITIVE_ATTRS = _URL_ATTRS | {
     "aria-label", "title", "alt", "placeholder", "content", "style", "srcdoc", "srcset",
 }
 _CSS_COMMENT = re.compile(r"/\*.*?(?:\*/|\Z)", re.S)
-_CSS_ESCAPE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})\s?|([^\n\r\f]))")
+_CSS_ESCAPE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})(?:\r\n|[ \t\n\r\f])?|([^\n\r\f]))")
 _CSS_URL = re.compile(r"url\(\s*(['\"]?)(.*?)\1\s*\)", re.I | re.S)
 _ZERO = re.compile(r"[+-]?(?:0+(?:\.0+)?|\.0+)(?:[a-z%]+)?\Z")
 _OFFSET = re.compile(r"(-?(?:\d+(?:\.\d+)?|\.\d+))(px|rem|em|vw|vh|%)?\Z")

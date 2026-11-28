@@ -60,6 +60,7 @@ python3 -m frontier run --corpus examples/corpus_world_politics --backend mock \
 | `keenable-public` | **$0.00** | Opt-in (`X-Keenable-Title: Editorial-Beast`) | Keyless Keenable public tier (`/v1/search/public` & `/v1/fetch/public`) |
 | `keenable` | Free tier / metered | `KEENABLE_API_KEY` or `KEENABLE_API_KEY_FILE` (mode `0600`) | `X-API-Key`, Time Machine (`/v1/time-machine/*`), Select MCP, cost ledger |
 | `tavily` | BYOK / metered | `TAVILY_API_KEY` or `TAVILY_API_KEY_FILE` (mode `0600`) | `Authorization: Bearer` allowlisted only on `api.tavily.com` (`/search`, `/extract`), all hits sanitized |
+| `google-grounding` | Metered (`$0.014`/query) | `GEMINI_API_KEY` or `GEMINI_API_KEY_FILE` (mode `0600`) | Castle Gate `ResearchAirlock` (`frontier/research/airlock.py`): outbound query airlock, isolated `google_search` grounding (no `responseSchema`, no redirects), inbound de-contamination, origin dedup, `taint=external_web_untrusted` |
 
 > Local BM25 search retains 2-character/numeric domain tokens (`AI`, `Q3`, `2026`, `G7`, `EU`, `5G`) and centers snippets around query matches. Reproduce the air-gapped `$0.00` offline Meta-Harness benchmark (`BM25 MRR@3: 0.3333 -> 1.0000`) via `python3 evals/meta_harness/inner_loop.py --json` (see [evals/meta_harness/RESULTS.md](evals/meta_harness/RESULTS.md)).
 

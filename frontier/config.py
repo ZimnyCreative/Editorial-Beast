@@ -11,7 +11,7 @@ from frontier._files import assert_path_within, directory_fd, open_regular_at, r
 from frontier.safety.budget import CompetitionCaps, ModelPricing
 
 BACKENDS = ("mock", "replay", "gemini-api", "ollama", "openai-compatible")
-SEARCH_BACKENDS = ("local", "searxng", "keenable-public", "keenable", "tavily")
+SEARCH_BACKENDS = ("local", "searxng", "keenable-public", "keenable", "tavily", "google-grounding")
 THINKING_LEVELS = frozenset({"minimal", "low", "medium", "high"})
 DEFAULT_GEMINI_HOST = "generativelanguage.googleapis.com"
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434/v1/chat/completions"
@@ -182,7 +182,7 @@ class FrontierConfig:
         for value in (self.max_run_tokens, self.max_llm_calls, self.max_steps):
             if type(value) is not int or value < 0:
                 raise ValueError("Execution limits must be non-negative integers")
-        if self.backend != "gemini-api":
+        if self.backend != "gemini-api" and self.search_backend != "google-grounding":
             object.__setattr__(self, "gemini_api_key", "")
         if self.gemini_api_key and not re.fullmatch(r"[A-Za-z0-9._~+/=-]{1,4096}", self.gemini_api_key):
             raise ValueError("GEMINI_API_KEY contains invalid header characters")
@@ -199,13 +199,14 @@ class FrontierConfig:
             return os.environ.get(name, values.get(name, default))
 
         kind = backend if backend is not None else get("FRONTIER_BACKEND", "mock")
+        search_backend = overrides.get("search_backend") or get("FRONTIER_SEARCH_BACKEND", "local")
         key = ""
-        if kind == "gemini-api":
+        if kind == "gemini-api" or search_backend == "google-grounding":
             key = _load_key(get("GEMINI_API_KEY_FILE", _DEFAULT_KEY_FILE), root, label="GEMINI_API_KEY_FILE")
             key = key or get("GEMINI_API_KEY").strip()
             if not key:
-                raise ValueError("Set GEMINI_API_KEY_FILE or GEMINI_API_KEY for gemini-api")
-        search_backend = overrides.get("search_backend") or get("FRONTIER_SEARCH_BACKEND", "local")
+                label = "gemini-api" if kind == "gemini-api" else "google-grounding"
+                raise ValueError(f"Set GEMINI_API_KEY_FILE or GEMINI_API_KEY for {label}")
         keenable_key = ""
         if search_backend == "keenable":
             keenable_key = _load_key(

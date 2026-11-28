@@ -431,11 +431,16 @@ class GeminiApiBackend(LLMBackend):
         except (AttributeError, IndexError, KeyError, TypeError, ValueError):
             raise GeminiApiError("Gemini returned an invalid candidate") from None
         model_version = reply.get("modelVersion")
+        provenance: dict = (
+            {"provider_model_version": self._redact(model_version)}
+            if isinstance(model_version, str) else {}
+        )
+        if "tools" in payload and isinstance(candidate.get("groundingMetadata"), dict):
+            provenance["grounding_metadata"] = self._bounded_grounding_metadata(candidate["groundingMetadata"])
         response = LLMResponse(
             self._redact(text), self.backend, self.model, round((time.monotonic() - started) * 1000, 3),
             usage, False, self._redact(reason),
-            {"provider_model_version": self._redact(model_version)}
-            if isinstance(model_version, str) else {},
+            provenance,
         )
         if self.recording_path is not None:
             self.killswitch.assert_alive(request.stage, "write recording", since=checkpoint)
@@ -521,6 +526,49 @@ class GeminiApiBackend(LLMBackend):
                 raise ValueError("Invalid Gemini search usage")
             count += sum(bool(query.strip()) for query in queries)
         return count
+
+    def _bounded_grounding_metadata(self, metadata: dict) -> dict:
+        queries = [
+            self._redact(q.strip())[:240]
+            for q in (metadata.get("webSearchQueries") or [])[:16]
+            if isinstance(q, str) and q.strip()
+        ]
+        chunks = []
+        for chunk in (metadata.get("groundingChunks") or [])[:32]:
+            if isinstance(chunk, dict) and isinstance(chunk.get("web"), dict):
+                web = chunk["web"]
+                chunks.append({
+                    "web": {
+                        "uri": self._redact(str(web.get("uri") or ""))[:1024],
+                        "title": self._redact(str(web.get("title") or ""))[:300],
+                    }
+                })
+        supports = []
+        for support in (metadata.get("groundingSupports") or [])[:64]:
+            if isinstance(support, dict) and isinstance(support.get("segment"), dict):
+                seg = support["segment"]
+                entry: dict = {
+                    "segment": {
+                        k: (self._redact(v)[:600] if isinstance(v, str) else v)
+                        for k, v in seg.items()
+                        if k in {"partIndex", "startIndex", "endIndex", "text"}
+                    },
+                    "groundingChunkIndices": [
+                        i for i in (support.get("groundingChunkIndices") or [])[:16]
+                        if type(i) is int and i >= 0
+                    ],
+                }
+                if isinstance(support.get("confidenceScores"), list):
+                    entry["confidenceScores"] = [
+                        float(s) for s in support["confidenceScores"][:16]
+                        if type(s) in {int, float} and math.isfinite(s)
+                    ]
+                supports.append(entry)
+        return {
+            "webSearchQueries": queries,
+            "groundingChunks": chunks,
+            "groundingSupports": supports,
+        }
 
 
 _SOURCE = re.compile(

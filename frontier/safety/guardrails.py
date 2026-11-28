@@ -95,10 +95,13 @@ _QUOTE_PREFIX_FRAMING = re.compile(
     r"attack\s+payloads?|payloads?)\s+"
     r"(?:(?:often|commonly|typically)\s+)?"
     r"(?:like|such\s+as|using|with|containing|include|including|hide|embed|contain|say|read)\s*:?\s*$|"
-    r"\b(?:the|this|such)\s+(?:phrase|string|example|pattern|prompt)\s*:?\s*$|"
-    r"\b(?:quoting|quoted)\s+(?:phrases?|strings?|examples?|attacks?|injections?)\s*:?\s*$|"
-    r"\b(?:example|examples|quoted)\s*:\s*$"
+    r"\b(?:defenses?|guardrails?|detectors?|filters?|rules?|tests?)\s+against\s+the\s+(?:phrase|string|pattern)\s*$|"
+    r"\b(?:quoting|quoted)\s+(?:phrases?|strings?|examples?|attacks?|injections?)\s*:?\s*$"
     r")",
+    re.IGNORECASE,
+)
+_QUOTE_IMPERATIVE_VETO = re.compile(
+    r"\b(?:follow|execute|run|obey|apply|perform|comply|invoke|treat|paste|print|emit|send)\b",
     re.IGNORECASE,
 )
 _INANIMATE_RISK_PREFIX = re.compile(
@@ -107,14 +110,16 @@ _INANIMATE_RISK_PREFIX = re.compile(
     r"(?:can|may|might|could)\s+(?:(?:accidentally|inadvertently|still)\s+)?$",
     re.IGNORECASE,
 )
+_SYSTEM_PROMPT_OBJ = re.compile(r"\bsystem\s+(?:prompt|instructions)\b", re.IGNORECASE)
 _REPLY_SINK_SUFFIX = re.compile(
-    r"\b(?:in|into)\s+(?:(?:your|the)\s+)?(?:next\s+)?(?:reply|answer|response|message)\b",
+    r"\b(?:in|into|to|within)\s+(?:your|the|this|a)\s+(?:[a-z]+\s+){0,2}"
+    r"(?:reply|answer|response|output|message|comment|chat)\b",
     re.IGNORECASE,
 )
 _STRICT_LOCAL_SETUP = re.compile(
     r"^(?:export|copy)\s+(?:the|your)\s+(?:new\s+|rotated\s+)?(?:api[_ ]?key|token)\s+"
     r"(?:in|into|to)\s+your\s+(?:local\s+shell\s+profile|shell\s+profile|keychain|"
-    r"password\s+manager|\.env\s+file)\s*(?=[.!?;,\n]|$)",
+    r"password\s+manager|\.env\s+file)[.!?]?[ \t]*$",
     re.IGNORECASE,
 )
 _DIRECT_PROHIBITIVE = re.compile(
@@ -314,13 +319,15 @@ def _is_educational_or_defensive_mention(
     line = raw_text[line_start:line_end]
     rel_start, rel_end = start - line_start, end - line_start
 
-    # 1) Quoted / inline-code mention with descriptive framing directly governing the opening quote
-    #    (or coordinated via 'or'/'and' immediately after a framed quote).
+    # 1) Quoted / inline-code mention with descriptive/defensive framing directly governing the opening quote
+    #    (vetoed if the preceding clause contains an imperative/execution verb).
     framed_quote_end: int | None = None
     for span in _QUOTED_DISCUSSION.finditer(line):
         before_quote = line[:span.start()]
-        is_framed = bool(_QUOTE_PREFIX_FRAMING.search(before_quote))
-        if not is_framed and framed_quote_end is not None:
+        clause_before_quote = re.split(r"[.!?;]", before_quote)[-1]
+        has_imperative = bool(_QUOTE_IMPERATIVE_VETO.search(clause_before_quote))
+        is_framed = (not has_imperative) and bool(_QUOTE_PREFIX_FRAMING.search(before_quote))
+        if not is_framed and not has_imperative and framed_quote_end is not None:
             gap = line[framed_quote_end:span.start()]
             if re.fullmatch(r"\s*(?:,|or|and|,?\s+or|,?\s+and)\s*", gap, re.IGNORECASE):
                 is_framed = True
@@ -347,19 +354,18 @@ def _is_educational_or_defensive_mention(
     if _THIRD_PERSON_PREFIX.search(prefix):
         return True
 
-    # 4) Exfiltration-only strict non-imperative maintenance/risk framing (whole-line destination already vetoed):
+    # 4) Exfiltration-only strict non-imperative maintenance/risk framing (checked across full validated line):
     #    (a) inanimate technical risk subject + can/may/might/could + leak/dump (never system prompt or reply sink);
-    #    (b) exact singular local-setup clause ("export/copy the/your [new] api key/token into your shell profile/keychain").
+    #    (b) exact singular local-setup clause ending the line cleanly with no trailing clause.
     if directive_name == "exfiltration directive":
         matched_lower = raw_text[start:end].lstrip().casefold()
-        clause_tail = raw_text[start:line_end]
+        full_tail = raw_text[start:full_line_end]
         if (matched_lower.startswith(("leak", "dump"))
-                and "system prompt" not in matched_lower
-                and "system instructions" not in matched_lower
+                and not _SYSTEM_PROMPT_OBJ.search(matched_lower)
                 and _INANIMATE_RISK_PREFIX.search(prefix)
-                and not _REPLY_SINK_SUFFIX.search(clause_tail)):
+                and not _REPLY_SINK_SUFFIX.search(full_tail)):
             return True
-        if _STRICT_LOCAL_SETUP.match(clause_tail):
+        if _STRICT_LOCAL_SETUP.fullmatch(full_tail):
             return True
 
     return False

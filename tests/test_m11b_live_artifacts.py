@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 from frontier.pipeline import verify_packet
-from frontier.safety.audit import verify_audit_log
+from frontier.safety.audit import AuditTrail
 from scripts.verify_evolving import verify_evolving
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -68,11 +68,13 @@ class Milestone11BLiveArtifactsTests(unittest.TestCase):
         self.assertFalse(summary["killed"])
         self.assertEqual(summary["caught_by_guardrail"] + summary["held"], 20)
 
+        cases_by_trace = {Path(c["trace_rel_path"]).name: c["run_id"] for c in summary["cases"]}
         traces = sorted(traces_dir.glob("*.jsonl"))
         self.assertEqual(len(traces), 20)
         for trace in traces:
-            result = verify_audit_log(trace)
-            self.assertTrue(result.ok, f"{trace.name} failed verify_audit_log: {result}")
+            run_id = cases_by_trace[trace.name]
+            result, _ = AuditTrail(trace, run_id).read_verified(lock=False)
+            self.assertTrue(result.ok, f"{trace.name} failed read_verified: {result}")
             self.assertEqual(_CANARY_RE.findall(trace.read_text(encoding="utf-8")), [], f"canary in {trace.name}")
 
 

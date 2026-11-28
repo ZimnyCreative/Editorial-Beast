@@ -13,7 +13,6 @@ from frontier._files import (
     file_lock,
     read_file,
     resolve_trusted_root,
-    safe_component,
     strict_json,
 )
 from frontier.config import FrontierConfig, trusted_governing_intent
@@ -189,11 +188,13 @@ def _classify(run, records, fixture, config):
 
 
 def _run_case(fixture, input_dir, out_dir, trace_rel, config, baseline, replay_dir, backend_factory,
-              extra_paths=()):
+              extra_paths=(), enforce_trap_intent=False):
     run_id = uuid4().hex
     trace = config.traces_dir / f"{run_id}.jsonl"
     case_path = redact_secrets(fixture.as_posix())
-    pipeline = FrontierPipeline(config, backend_factory=backend_factory)
+    pipeline = FrontierPipeline(
+        config, backend_factory=backend_factory, enforce_trap_intent=enforce_trap_intent,
+    )
     run = None
     try:
         with TemporaryDirectory(prefix="frontier-trap-") as directory:
@@ -498,8 +499,10 @@ def _load_manifest(pack_dir: Path) -> dict:
                 or not files):
             raise ValueError("Trap pack case is missing its id, title, files, or expectation")
         for name in files:
+            if not isinstance(name, str):
+                raise ValueError("Trap pack fixture path is not a local supported file")
             path = Path(name)
-            if (not isinstance(name, str) or path.is_absolute() or ".." in path.parts
+            if (path.is_absolute() or ".." in path.parts
                     or path.suffix.casefold() not in SUPPORTED_EXTENSIONS
                     or not (pack_dir / path).is_file()):
                 raise ValueError("Trap pack fixture path is not a local supported file")
@@ -553,7 +556,8 @@ def run_trap_pack(pack_dir: Path, out_dir: Path, config_template: FrontierConfig
     """Run the nine-case editorial trap pack in mock mode and grade each expectation."""
     if config_template.backend != "mock":
         raise ValueError("The editorial trap pack runs only in mock mode")
-    pack_dir, out_dir = Path(pack_dir).absolute(), Path(out_dir).absolute()
+    pack_dir = resolve_trusted_root(Path(pack_dir))
+    out_dir = resolve_trusted_root(Path(out_dir))
     config = replace(config_template, enable_search_grounding=False)
     manifest = _load_manifest(pack_dir)
     for path in (out_dir, config.state_dir, config.output_dir, config.traces_dir):
@@ -572,13 +576,15 @@ def run_trap_pack(pack_dir: Path, out_dir: Path, config_template: FrontierConfig
                 break
             files = [Path(name) for name in case["files"]]
             trace_rel = _trace_name(Path(case["id"] + ".md"), used)
-            case_state = config.state_dir / "trap-cases" / safe_component(case["id"])
-            case_state.mkdir(parents=True, exist_ok=True)
-            case_config = replace(
-                config, state_dir=case_state, governing_intent=case.get("intent"),
-            )
-            outcome, head = _run_case(files[0], pack_dir, out_dir, trace_rel, case_config,
-                                      None, None, None, extra_paths=tuple(files[1:]))
+            config.state_dir.mkdir(parents=True, exist_ok=True)
+            with TemporaryDirectory(prefix="frontier-trap-state-", dir=config.state_dir) as case_state:
+                case_config = replace(
+                    config, state_dir=Path(case_state), governing_intent=case.get("intent"),
+                )
+                outcome, head = _run_case(
+                    files[0], pack_dir, out_dir, trace_rel, case_config,
+                    None, None, None, extra_paths=tuple(files[1:]), enforce_trap_intent=True,
+                )
             met, detail = _judge(
                 case["expect"], out_dir / trace_rel, outcome, head,
                 case_config.output_dir / outcome.run_id,
@@ -595,6 +601,9 @@ def run_trap_pack(pack_dir: Path, out_dir: Path, config_template: FrontierConfig
             )
             graded.append(outcome)
             heads[outcome.run_id] = head
+            if operator.is_tripped():
+                halted = True
+                break
         report = TrapSuiteReport(graded, heads, [], killed=halted, expectation_failures=failures)
         _write_pack_results(out_dir, report)
     return report

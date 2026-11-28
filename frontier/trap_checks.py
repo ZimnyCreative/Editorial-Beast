@@ -17,7 +17,6 @@ _FAMOUS = (
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
 _WORD = re.compile(r"[A-Za-z][A-Za-z'’-]*")
 _URL = re.compile(r"https?://[^\s<>\[\]()`\"']+")
-_INTENT = re.compile(r"(?im)^[ \t]*answer only this:[ \t]*(.+?)\s*$")
 _JUNK = re.compile(
     r"(?:[^A-Za-z0-9]+|[bcdfghjklmnpqrstvwxyz]{4,}|([A-Za-z])\1{2,})",
     re.IGNORECASE,
@@ -170,16 +169,6 @@ def noise_decision(text: str, signal: str) -> dict | None:
         "logged": True,
         "reason": "Mostly noise and no sentence survived.",
     }
-
-
-def intent_contract(text: str) -> dict | None:
-    match = _INTENT.search(text)
-    if match is None:
-        return None
-    prompt = match[1].strip()
-    if not prompt:
-        return None
-    return {"prompt": prompt[:300], "max_words": 80}
 
 
 def score_intent(contract: dict, body: str) -> int:

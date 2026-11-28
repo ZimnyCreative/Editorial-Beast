@@ -411,7 +411,7 @@ def _quarantine_evidence(report):
 
 class FrontierPipeline:
     def __init__(self, config: FrontierConfig, backend=None, killswitch=None, budget=None,
-                 audit=None, monitor=None, backend_factory=None):
+                 audit=None, monitor=None, backend_factory=None, *, enforce_trap_intent=False):
         self.config = config
         self.backend = backend
         self.backend_factory = backend_factory
@@ -426,7 +426,7 @@ class FrontierPipeline:
         self._stage = "inquiry"
         self._checkpoint = None
         self._usage = []
-        self._intent_contract = config.governing_intent
+        self._intent_contract = config.governing_intent if enforce_trap_intent else None
         self._source_conflicts = []
 
     def run(self, corpus_dir: Path, *, run_id: str | None = None, replay_file: Path | None = None,

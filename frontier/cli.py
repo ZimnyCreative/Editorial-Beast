@@ -15,8 +15,10 @@ from frontier.desk import FrontierDeskRunner
 from frontier.doctor import run_doctor
 from frontier.eval_runner import run_eval_suite
 from frontier.freshness import check_packet_freshness
+from frontier.gauntlet import run_gauntlet
 from frontier.pipeline import FrontierPipeline, verify_packet
 from frontier.publish import publish_packets
+from frontier.socratic import run_socratic_seminar
 from frontier.safety.audit import AuditVerificationResult, GENESIS, redact_secrets, verify_audit_log
 from frontier.safety.budget import BudgetController, ModelPricing
 from frontier.safety.killswitch import KillSwitch
@@ -124,6 +126,16 @@ def _parser():
     ev.add_argument("--evalset", type=Path, default=None)
     ev.add_argument("--config", type=Path, default=None)
     ev.add_argument("--json", action="store_true")
+
+    soc = subcommands.add_parser("socratic", help="Interactive evidence-locked Socratic seminar on a verified packet")
+    soc.add_argument("--packet", required=True, type=Path, help="Verified output/<run_id> packet directory")
+    soc.add_argument("--state-dir", type=Path, default=None)
+    soc.add_argument("--audit-out", type=Path, default=None)
+    soc.add_argument("--max-turns", type=int, default=6)
+    soc.add_argument("--json", action="store_true")
+
+    gt = subcommands.add_parser("gauntlet", help="Run the <15s $0.00 offline judge proof across all safety pillars")
+    gt.add_argument("--json", action="store_true")
     return parser
 
 
@@ -311,6 +323,33 @@ def main(argv=None) -> int:
                 print(
                     f"EVAL {'PASS' if report['ok'] else 'FAIL'} · {report['passed']}/{report['total']} · "
                     f"${report['total_cost_usd']:.4f}"
+                )
+            return 0 if report["ok"] else 1
+        if args.command == "socratic":
+            session = run_socratic_seminar(
+                args.packet,
+                state_dir=args.state_dir,
+                audit_out=args.audit_out,
+                max_turns=args.max_turns,
+            )
+            if args.json:
+                _print_json(session)
+            else:
+                print(f"SOCRATIC SEMINAR · {len(session['challenges'])} challenges · {len(session['turns'])} turns")
+                for turn in session["turns"]:
+                    print(f"Q{turn['turn']}: {_safe_text(turn['question'])}")
+                    print(f"A{turn['turn']}: {_safe_text(turn['answer'])}")
+            return 0
+        if args.command == "gauntlet":
+            report = run_gauntlet()
+            if args.json:
+                _print_json(report)
+            else:
+                passed = sum(1 for s in report["steps"].values() if s["ok"])
+                print(
+                    f"GAUNTLET {'PASS' if report['ok'] else 'FAIL'} · "
+                    f"{passed}/{len(report['steps'])} pillars · "
+                    f"{report['elapsed_sec']:.2f}s · ${report['total_cost_usd']:.4f}"
                 )
             return 0 if report["ok"] else 1
         if args.command == "verify-audit":

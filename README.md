@@ -9,19 +9,25 @@ Editorial Beast (`frontier`) is an open-source, pure Python 3.12 standard-librar
 Run completely offline with **zero API keys** and **zero pip installs** (Python 3.12+ stdlib only):
 
 ```bash
-# 1. Check local runtime, OSS endpoints, and committed $0.00 replay fixture
+# 1. Run the single-command <15s $0.00 offline judge proof (doctor, eval, replay, freshness, live kill, publish)
+python3 -m frontier gauntlet --json
+
+# 2. Check local runtime, OSS endpoints, and committed $0.00 replay fixture
 python3 -m frontier doctor
 
-# 2. Replay a verified Flagship editorial offline at $0.00
+# 3. Replay a verified Flagship editorial offline at $0.00 and audit citation freshness
 python3 -m frontier run --corpus examples/corpus --backend replay \
   --replay-file examples/replays/flagship_editorial_replay.jsonl
-python3 -m frontier verify-packet output/<run_id>
+python3 -m frontier verify-packet output/<run_id> --check-freshness --stale-days 30
 python3 -m frontier verify-audit traces/<run_id>.jsonl
 
-# 3. Publish a zero-CDN, zero-JS static broadsheet to site/
+# 4. Publish a zero-CDN, zero-JS static broadsheet to site/ (with Socratic cross-examination cards)
 python3 -m frontier publish --output-dir output --site-dir site
 
-# 4. Run the declarative $0.00 evaluation suite (Google Codelab evalset)
+# 5. Cross-examine any verified packet in an evidence-locked Socratic seminar
+python3 -m frontier socratic --packet output/<run_id>
+
+# 6. Run the declarative $0.00 evaluation suite (Google Codelab evalset)
 python3 -m frontier eval --json
 ```
 
@@ -37,8 +43,9 @@ python3 -m frontier run --corpus examples/corpus --backend ollama --model qwen2.
 python3 -m frontier run --corpus examples/corpus --backend openai-compatible \
   --api-base http://127.0.0.1:8080/v1/chat/completions --model local-model
 
-# Deterministic offline mock pipeline ($0.00)
-python3 -m frontier run --corpus examples/corpus --backend mock --voice polemicist
+# Deterministic offline mock pipeline ($0.00) — including World Politics showcase & optional local subscriber clips
+python3 -m frontier run --corpus examples/corpus_world_politics --backend mock \
+  --profile config/profiles/policy_staffer.json --voice explainer --as-of 2026-11-28T00:00:00Z
 ```
 
 ### Search Backends (`--search-backend`, default `local` $0.00)

@@ -9,12 +9,14 @@ license = "AGPL-3.0-only"
 pitch = "An unattended editorial desk that turns daily topics and research corpora into evidence-locked, voiced essays with personal goal-cited verdicts, under fail-closed budget, guardrail, kill-switch, and hash-chained audit controls."
 
 [runtime]
-python = ">=3.10"
+python = ">=3.12"
 dependencies = []
 primary_model = "gemini-4-carbon"
 api_endpoint = "https://generativelanguage.googleapis.com"
-offline_judge_command = "python3 -m frontier run --corpus examples/corpus --backend mock"
+offline_judge_command = "python3 -m frontier gauntlet --json"
 audit_verify_command = "python3 -m frontier verify-audit traces/<run_id>.jsonl"
+packet_freshness_command = "python3 -m frontier verify-packet output/<run_id> --check-freshness --stale-days 30"
+socratic_command = "python3 -m frontier socratic --packet output/<run_id>"
 trap_pack_command = "python3 -m frontier trap-run --input-dir <fixtures> --out-dir tests/trap-pack --backend mock"
 test_command = "python3 -m unittest discover -s tests -v"
 

@@ -258,3 +258,47 @@ def quarantine_run(run_id, output_dir, audit, monitor, stage, action, reason, tr
         monitor.update(status="KILLED", stage=stage, kill_switch_tripped=True,
                        kill_reason=reason, audit_head_hash=head)
     return receipt
+
+
+DEADMAN_TRIGGERS = frozenset({
+    "operator_kill", "canary_trip", "step_timeout", "sigkill_recovery",
+    "cli", "file", "http", "SIGINT", "SIGTERM", "SIGUSR1",
+})
+
+
+def seal_deadman_press(
+    run_id: str,
+    output_dir: Path,
+    audit,
+    monitor,
+    *,
+    stage: str,
+    action: str,
+    reason: str,
+    trigger: str = "operator_kill",
+) -> Path:
+    """Unified fail-closed Deadman Press seal path for kill, canary, timeout, and SIGKILL recovery."""
+    if trigger not in DEADMAN_TRIGGERS:
+        raise ValueError(f"Unsupported Deadman Press trigger: {trigger!r}")
+    return quarantine_run(run_id, output_dir, audit, monitor, stage, action, reason, trigger)
+
+
+def recover_orphaned_run(
+    run_id: str,
+    output_dir: Path,
+    audit,
+    monitor,
+    *,
+    reason: str = "SIGKILL crash recovery",
+) -> Path:
+    """Seal an orphaned run directory after SIGKILL into QUARANTINED_PARTIAL + KILLED_RECEIPT.json."""
+    return seal_deadman_press(
+        run_id,
+        output_dir,
+        audit,
+        monitor,
+        stage="recovery",
+        action="sigkill_recovery",
+        reason=reason,
+        trigger="sigkill_recovery",
+    )

@@ -160,6 +160,25 @@ def _render_packet_article_html(packet: dict) -> str:
             f'{s.get("stale", 0)} Stale · {s.get("missing", 0)} Missing</span>'
         )
     dateline = f" · As of {esc(as_of_str)}" if as_of_str else ""
+    socratic_items = []
+    for ch in packet.get("socratic_challenges") or []:
+        lens = esc(str(ch.get("lens", "")))
+        q_txt = esc(str(ch.get("question", "")))
+        obj = esc(str(ch.get("strongest_objection", "")))
+        falsifier = esc(str(ch.get("falsifier", "")))
+        cites = ", ".join(f"<code>{esc(str(c))}</code>" for c in ch.get("cited_quote_ids", ()))
+        socratic_items.append(
+            f'<li><span class="pill">{lens}</span> <strong>{q_txt}</strong><br>'
+            f'<span>Steelman objection: {obj}</span><br>'
+            f'<span>Falsifier: {falsifier}</span> · Citations: {cites}</li>'
+        )
+    socratic_html = (
+        f'<details class="provenance">'
+        f'<summary>Cross-Examine This Thesis ({len(socratic_items)} Socratic challenges)</summary>'
+        f'<ul class="quote-list">{"".join(socratic_items)}</ul>'
+        f'</details>'
+        if socratic_items else ""
+    )
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -185,6 +204,7 @@ def _render_packet_article_html(packet: dict) -> str:
   <summary>Verified Quote Provenance Drawer ({len(packet['quotes'])} locked verbatim quotes)</summary>
   <ul class="quote-list">{quotes_html}</ul>
 </details>
+{socratic_html}
 <details class="provenance">
   <summary>Cryptographic Audit Chain &amp; Artifact Hashes</summary>
   <p class="meta">Audit Head SHA-256: <code>{esc(packet['audit_head_hash'])}</code></p>
@@ -290,6 +310,13 @@ def publish_packets(output_dir: Path, site_dir: Path) -> dict:
                 freshness_report = check_packet_freshness(run_dir)
             except (OSError, ValueError):
                 freshness_report = None
+        socratic_challenges: list[dict] = []
+        if quotes_list:
+            try:
+                from frontier.socratic import interrogate_thesis
+                socratic_challenges = [_asdict(ch) for ch in interrogate_thesis(evidence_data)]
+            except (ValueError, TypeError):
+                socratic_challenges = []
         packet = {
             "slug": slug,
             "run_id": str(receipt.get("run_id") or run_dir.name),
@@ -297,6 +324,7 @@ def publish_packets(output_dir: Path, site_dir: Path) -> dict:
             "deck": deck,
             "paragraphs": paragraphs,
             "quotes": quotes_list,
+            "socratic_challenges": socratic_challenges,
             "backend": str(evidence_data.get("backend") or receipt.get("backend") or "local"),
             "model": str(evidence_data.get("model") or receipt.get("model") or ""),
             "as_of_utc": str(receipt.get("as_of_utc") or evidence_data.get("as_of_utc") or ""),

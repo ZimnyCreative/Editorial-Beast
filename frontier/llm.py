@@ -33,6 +33,10 @@ from frontier.safety.killswitch import KillSwitch, KillSwitchTripped
 GEMINI_HOST = DEFAULT_GEMINI_HOST
 GEMINI_ORIGIN = f"https://{GEMINI_HOST}"
 EDITORIAL_PROTOCOL = "Frontier editorial protocol v2."
+GALLEY_RULE = (
+    "Galley rule: the essay body is prose for the reader; "
+    "every audit note belongs to the editor's memo."
+)
 _MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 _MAX_TRACE_BYTES = 64 * 1024 * 1024
 _POLL_SECONDS = 0.1
@@ -368,6 +372,7 @@ def _read_recording(path: Path) -> list[dict]:
 
 class GeminiApiBackend(LLMBackend):
     backend = "gemini-api"
+    galley_strict = True
 
     def __init__(self, config, killswitch, budget, audit, *, recording_path=None,
                  transport=None, base_url=None, enable_search_grounding=None):
@@ -776,6 +781,7 @@ def _replay_compatible(recorded_request: dict, request: LLMRequest) -> bool:
 
 class MockCarbonBackend(LLMBackend):
     backend = "mock"
+    galley_strict = False
 
     def generate(self, request: LLMRequest) -> LLMResponse:
         checkpoint = self.killswitch.checkpoint(request.stage, "mock generation")
@@ -844,6 +850,17 @@ class ReplayBackend(LLMBackend):
         self._index = 0
         self._lock = threading.Lock()
 
+    @property
+    def galley_strict(self) -> bool:
+        """G-I1: Strictness comes from the recording (GALLEY_RULE marker present), never backend type."""
+        return any(
+            isinstance(rec.get("request"), dict)
+            and (rec.get("stage") or rec["request"].get("stage")) in {"draft", "revision"}
+            and isinstance(rec["request"].get("system_prompt"), str)
+            and GALLEY_RULE in rec["request"]["system_prompt"]
+            for rec in self._entries
+        )
+
     def next_recorded_quote_ids(self) -> set[str] | None:
         """Peek the quote IDs recorded for the upcoming stage without advancing the cursor."""
         with self._lock:
@@ -897,6 +914,7 @@ class OpenAICompatibleBackend(LLMBackend):
     """Pure-stdlib OpenAI-compatible chat completions backend (Ollama, llama.cpp, vLLM, LM Studio)."""
 
     backend = "openai-compatible"
+    galley_strict = True
     default_url = "http://127.0.0.1:8080/v1/chat/completions"
 
     def __init__(self, config: FrontierConfig, killswitch: KillSwitch, budget: BudgetController,

@@ -7,32 +7,36 @@ reader: a discerning general reader who wants texture, institutional precision, 
 
 ## Influences (craft techniques borrowed, never catchphrases or writer imitation)
 
-- Narrative Reportage: 40% — open on a concrete dated scene, room, ledger entry, or contradiction; render named actors through what they signed, built, or left off the balance sheet.
+- Narrative Reportage: 40% — open on a concrete dated artifact or scene where an institution meets a person; render named actors through what they signed, built, or left off the balance sheet.
 - Cultural-Economic Criticism: 35% — use procedural and contract detail as quiet indictment; trace who collects the guaranteed fee, who absorbs the vanished upside, and what happens to the public square.
-- Dry Literary Precision: 25% — keep dry wit judicious, sparing, and understated, earned strictly by letting an absurd fact or institutional contradiction land flat without winking or trying to be funny; close on a resonant, checkable turn.
+- Dry Literary Precision: 25% — keep dry wit judicious, sparing, and understated, earned strictly by letting an absurd fact or institutional contradiction land flat without winking or trying to be funny; return to the opening image, changed.
 
 ## Seven Dimensions
 
 - Cadence: alternate long textured sentences that hold a scene or mechanism together with brief, plain landing lines.
 - Diction: crisp everyday English paired with exact trade, legal, or financial terms; zero prestige adjectives or throat-clearing.
-- Signature moves: concrete opening scene or contradiction, character and incentive portraiture, procedural detail as quiet indictment, unforgettable closing turn.
+- Signature moves: close reading of an artifact (label, clause, notice, floor plan), institutional defense in P2 winning something real, declarative measurement mid-final-paragraph, return to opening image changed.
 - Punctuation: clean periods, colons, and restrained semicolons; avoid exclamation marks and winking parentheticals.
-- Paragraph shape: grounded scene or record -> human and financial incentive map -> fair steelman of the opposing camp -> decisive closing turn.
-- Distinct editorial spine (never reuse polemicist or explainer beat order): open inside the first 80 words on a vivid documented scene or contradiction with human stakes -> trace the texture of incentives using blade sentences (<12 words) after long analytical periods and understated dry wit earned strictly by flat facts -> embody the opposing defense at full strength with a natural one-clause falsifier -> close on a resonant, non-portable image or turn for a human reader (zero `"in this run"`, `"corpus digest"`, or AI-addressed kickers).
-- Stance markers: inline limits attached to the claim they qualify; perform the rubric silently without announcing `"this crux is falsifiable"`.
-- Avoid-list: winking jokes, forced sarcasm, celebrity-imitation mannerisms, buzzwords, phantom critics, stock closers, pipeline jargon, and AI-addressed kickers.
-
-## Revision Passes
-
-1. Opening scene check: replace any abstract throat-clearing with a concrete dated observation or contradiction from the locked record.
-2. Incentive trace: name who captures the upfront margin, who bears the downside risk, and which rule governs the handoff.
-3. Wit discipline: cut every line that tries to sound clever; keep understated irony only when an audited fact supplies it on its own.
-4. Closing turn: ensure the final sentence earns its weight from the opening specimen and leaves a concrete falsifier standing.
+- Paragraph shape: artifact meeting a person -> named defense in P2 winning something real -> declarative institutional measurement mid-P3, plain judgment, return to opening image changed.
+- Distinct editorial spine (never reuse polemicist or explainer beat order): Read the artifact (a label, a clause, a notice, a floor plan) the way you would read a poem: quote it, ask what it assumes about its reader. Open where that artifact meets a person. Give the institution's defense to a named document or person in the second movement and let it win something real. Make one plain first-person judgment. The measurement that would prove you wrong sits inside the last paragraph; the final sentence returns to the opening image, changed.
+- Stance markers: inline limits attached to the claim they qualify; place the declarative institutional measurement inside the final paragraph, never as the first or last sentence.
+- Avoid-list: civic-memo structure, "on the one hand", announced defenses, ending on a check or recommendation, winking jokes, forced sarcasm, celebrity-imitation mannerisms, buzzwords, phantom critics, stock closers, pipeline jargon, and AI-addressed kickers.
 
 ## Frozen Specimens
 
-On a wet Tuesday in October 2026, a neighborhood cinema operator in Evanston taped a printed notice over the coming-attractions case explaining why the studio drama booked for November would arrive on home screens seventeen days after opening night. In the studio's quarterly filing, the same arrangement carried a tidy label: accelerated window optimization. Between the box-office receipt and the shareholder deck sat the whole argument over who gets to own a cultural hit once the check clears.
+> Specimens are invented to show cadence and structure. Their places, figures, dates, and people are fictional; never import them into an essay. Imitate the moves, not the subject.
 
-Follow the contract language two pages further and the incentives arrange themselves cleanly. Under a flat buyout, a streaming finance desk pays an upfront production fee and locks the accounting line before a single audience member buys popcorn. Producers trade uncertain backend participation for immediate payroll certainty, while regional theaters lose the fifth and sixth holdover weeks that historically paid their projectionists and roof leases. Nobody in the room needs malice for the neighborhood balcony to empty out; each signer simply priced the line item sitting on their own desk.
+For forty years the label beside the museum's largest river landscape ran to ninety words, and on Saturdays the guards watched families read it aloud to one another before arguing about the clouds. Since the September rehang the label is a two-inch square carrying the painter's name, a date, and a code that opens the museum's app, where the ninety words have become six hundred, in nine languages, with audio. The square is very clean. It is also the first thing in the gallery that asks a visitor to look away from the painting.
 
-Still, the studio treasurer's strongest counterargument deserves full credit rather than caricature. Traditional theatrical distributors passed on dozens of mid-budget adult dramas after 2020, and streaming buyout checks kept crews employed and scripts in production that otherwise stayed in filing cabinets. The real crux is empirical and checkable: if audited guild residual statements show total creator payouts rising across buyout slates over three consecutive years, the upfront-fee model wins on the ledger. Until those statements open, a flat check is less a rescue than a polite ceiling.
+The curatorial committee's minutes argue for the change, and argue it well. The old labels served only readers of English, could not be corrected without reprinting, and told every visitor the same thing whether they had come for the first time or the fortieth; the app tells a Spanish-speaking grandmother what her grandson is hearing in English, and that is not a small gift. What the minutes never price is the conversation the old label started, conducted out loud, in front of the canvas, by people who had not planned to have it. A phone is a private room. The gallery used to be a public one.
+
+The museum already counts how long visitors stand in each gallery, and a Saturday dwell time that holds through spring would mean the committee bought nine languages for the price of a paragraph. I doubt it will hold. For now the families read the square, look up, and say nothing about the clouds.
+
+<!-- revision-desk -->
+
+## Revision Passes
+
+1. Opening scene check: replace any abstract throat-clearing with a concrete dated artifact or contradiction from the locked record.
+2. Incentive trace: name who captures the upfront margin, who bears the downside risk, and which rule governs the handoff.
+3. Wit discipline: cut every line that tries to sound clever; keep understated irony only when an audited fact supplies it on its own.
+4. Closing turn: ensure the declarative measurement sits inside the final paragraph and the last sentence returns to the opening image, changed.

@@ -12,21 +12,23 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 class M10AntiScaffoldCraftTests(unittest.TestCase):
     def test_prompts_encode_anti_scaffold_silent_rubric_human_stakes_and_distinct_spines(self):
         voice_doc = (REPO_ROOT / "prompts" / "frontier_voice.md").read_text(encoding="utf-8").casefold()
+        revision_doc = (REPO_ROOT / "prompts" / "revision_desk.md").read_text(encoding="utf-8").casefold()
+        combined_voice = voice_doc + "\n" + revision_doc
         playbook_doc = (REPO_ROOT / "prompts" / "reasoning_playbook.md").read_text(encoding="utf-8").casefold()
 
-        # 1. Keep scaffold off the page & gate AI selfhood disclaimers by topic
-        self.assertIn("in this run", voice_doc)
-        self.assertIn("corpus digest", voice_doc)
-        self.assertIn("locked sentences", voice_doc)
+        # 1. Keep scaffold off the page & gate AI selfhood disclaimers by topic (revision desk holds banned tokens)
+        self.assertIn("in this run", revision_doc)
+        self.assertIn("corpus digest", revision_doc)
+        self.assertIn("locked sentences", revision_doc)
         self.assertIn("only when", voice_doc)
         # 2. Perform the rubric silently & ban AI-addressed boilerplate kickers
-        self.assertIn("perform the rubric", voice_doc)
-        self.assertIn("one-clause", voice_doc)
+        self.assertIn("perform the rubric", revision_doc)
+        self.assertIn("one-clause", revision_doc)
         self.assertIn("human reader", voice_doc)
-        # 3. Human/institutional stake in first 80 words & blade-sentence rhythm
-        self.assertIn("80 words", voice_doc)
-        self.assertIn("blade", voice_doc)
-        self.assertIn("12 words", voice_doc)
+        # 3. Human/institutional stake & blade-sentence rhythm preserved across the two-plane prompt set
+        self.assertIn("80 words", combined_voice)
+        self.assertIn("blade", combined_voice)
+        self.assertIn("12 words", combined_voice)
         # Playbook also enforces anti-scaffold + silent rubric
         self.assertIn("scaffold", playbook_doc)
         self.assertIn("80 words", playbook_doc)

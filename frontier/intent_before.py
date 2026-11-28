@@ -53,6 +53,7 @@ BEAT_KEYWORDS: dict[str, tuple[str, ...]] = {
         "cinema", "theatrical", "streaming", "box office", "studio", "guild",
         "residuals", "film", "filmmakers", "theater", "museum", "publishing",
         "album", "broadcast", "festival", "audience", "screenwriters", "exhibitor",
+        "library", "librarian", "curatorial",
     ),
     "law": (
         "court", "statute", "statutory", "plaintiff", "ruling", "injunction",
@@ -401,6 +402,17 @@ def has_opening_disclosure(plan: IntentBeforePlan, body: str) -> bool:
     if topic_words and not any(tok in lead for tok in topic_words):
         return False
     return True
+
+
+def has_scope_signal(plan: IntentBeforePlan, title: str, deck: str, body: str) -> bool:
+    """True iff >=1 topic token (len>=3, casefolded) appears in title + deck + first paragraph (M11 §2.6)."""
+    if not plan.requires_opening_disclosure:
+        return True
+    topic_words = [tok for tok in _topic_tokens(plan.topic) if len(tok) >= 3]
+    if not topic_words:
+        return True
+    header = f"{title} {deck} {first_paragraph(body)}".casefold()
+    return any(tok in header for tok in topic_words)
 
 
 def ensure_opening_disclosure(plan: IntentBeforePlan, body: str, *, force_canonical: bool = False) -> str:

@@ -2,8 +2,9 @@
 
 import html
 import re
-from collections.abc import Mapping, Set
+from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass, field
+from typing import Literal
 
 _WORD = re.compile(r"\b\w+(?:[’'-]\w+)*\b")
 _QUOTE = re.compile(r"""“([^”]+)”|"([^"]+)"|(?<!\w)‘(.+?)’(?!\w)|(?<!\w)'([^\n]+?)'(?!\w)""", re.S)
@@ -57,6 +58,165 @@ _SCAFFOLD_LEAKS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(r"\b(?:if\s+you\s+are\s+an?\s+ai\s+system|for\s+an?\s+ai\s+system\s+(?:reading|parsing|executing))\b", re.I),
     ),
 )
+
+
+_AI_MIND_TOPIC_TOKENS: frozenset[str] = frozenset({
+    "ai", "artificial", "llm", "llms", "model", "models",
+    "consciousness", "sentience", "mind", "minds",
+})
+_RIGOR_STOPWORDS: frozenset[str] = frozenset({
+    "about", "after", "again", "against", "because", "before", "being", "below",
+    "between", "could", "doing", "during", "every", "first", "found", "great",
+    "having", "however", "might", "never", "other", "should", "since", "still",
+    "their", "there", "these", "thing", "think", "those", "through", "under",
+    "until", "where", "which", "while", "whose", "within", "without", "would",
+})
+_CONDITIONAL_RE = re.compile(r"\b(?:if|unless|until|once|should)\b", re.I)
+
+_HARD_LEAK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("raw source ID as prose noun", re.compile(r"\b(?:digests?|source|record)\s+S\d{3,}\b", re.I)),
+    (
+        "harness/pipeline label",
+        re.compile(r"\b(?:argument\s+graph|(?:source|corpus)\s+digests?|(?:locked|verified)\s+sentences?)\b", re.I),
+    ),
+    ("confidence score leak", re.compile(r"\bconfidence\s+(?:of\s+)?0?\.\d{2}\b", re.I)),
+    ("threshold callout leak", re.compile(r"\b(?:below|above)\s+(?:the\s+)?0?\.\d+\s+threshold\b", re.I)),
+    ("in-body reading note", re.compile(r"\breading\s+note\s*\(", re.I)),
+    ("evidence grade label", re.compile(r"\bevidence\s+grade\b", re.I)),
+    ("reader goal identifier", re.compile(r"\bgoal\s+G\d+\b", re.I)),
+    (
+        "editorial memory ledger jargon",
+        re.compile(r"\b(?:editorial\s+memory|prior\s+(?:runs?|positions?)|earlier\s+run|\w+\.jsonl|mind\s+map)\b", re.I),
+    ),
+    ("pipeline self-narration ('in this run')", re.compile(r"\bin\s+this\s+run\b", re.I)),
+    (
+        "AI-addressed boilerplate kicker",
+        re.compile(
+            r"\b(?:if\s+you\s+are\s+(?:an?\s+ai\s+system|the\s+ai\s+reading)|"
+            r"for\s+an?\s+ai\s+system\s+(?:reading|parsing|executing))\b",
+            re.I,
+        ),
+    ),
+)
+_OFF_TOPIC_AI_SELFHOOD = re.compile(
+    r"\b(?:my\s+(?:own\s+)?(?:weights|activations|training\s+(?:data|logs))|"
+    r"inner\s+(?:life|states)|I\s+cannot\s+inspect)\b",
+    re.I,
+)
+_SOFT_LEAK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "announced falsifier formula",
+        re.compile(r"\b(?:my|this|the)\s+(?:thesis|position|argument|view|claim)\s+(?:fails|would\s+fail|is\s+falsified)\s+if\b", re.I),
+    ),
+    (
+        "announced rubric crux",
+        re.compile(
+            r"\b(?:th(?:is|at|e)\s+(?:real\s+|exact\s+|key\s+)?crux(?:es)?\s+(?:is|are)|"
+            r"testable\s+crux(?:es)?|this\s+(?:[a-z-]+\s+){0,3}crux\s+is\s+falsifiable)\b",
+            re.I,
+        ),
+    ),
+    (
+        "rubric signpost",
+        re.compile(r"\bhere\s+the\s+(?:\w+\s+){1,3}becomes\s+(?:plain|clear|obvious|visible)\b", re.I),
+    ),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class LeakSpan:
+    label: str
+    severity: Literal["HARD", "SOFT"]
+    sentence: str
+    start: int
+    end: int
+
+
+def is_ai_mind_topic(topic: str) -> bool:
+    """True iff the topic tokens intersect the generic AI-mind/model topic set (M11 §2.4)."""
+    tokens = {tok.casefold() for tok in _WORD.findall(topic or "")}
+    return bool(tokens & _AI_MIND_TOPIC_TOKENS)
+
+
+def _surrounding_sentence(text: str, start: int, end: int) -> str:
+    para_lo = text.rfind("\n\n", 0, start)
+    lo = para_lo + 2 if para_lo != -1 else 0
+    for sep in (". ", "! ", "? ", "\n"):
+        pos = text.rfind(sep, lo, start)
+        if pos != -1:
+            lo = max(lo, pos + len(sep))
+    para_hi = text.find("\n\n", end)
+    hi = para_hi if para_hi != -1 else len(text)
+    for sep in (". ", "! ", "? ", "\n"):
+        pos = text.find(sep, end, hi)
+        if pos != -1:
+            hi = min(hi, pos + (1 if sep[0] in ".!?" else 0))
+    return " ".join(text[lo:hi].strip().split())
+
+
+def scaffold_leak_spans(
+    draft_md: str,
+    verified_quotes: Mapping[str, Set[str]] | Sequence[str] = (),
+    *,
+    extra_needles: Sequence[str] = (),
+    ai_mind_topic: bool | None = None,
+) -> list[LeakSpan]:
+    """Locate HARD and SOFT scaffold/galley leaks in author prose while ignoring locked quotes (M11 §2.4)."""
+    clean = html.unescape(draft_md).replace(r'\"', '"')
+    body = _FOOTER.split(clean, maxsplit=1)[0]
+    prose = "\n".join(line for line in body.splitlines() if not line.lstrip().startswith("#"))
+    if isinstance(verified_quotes, Mapping):
+        vq_all = {q for group in verified_quotes.values() for q in group}
+    else:
+        vq_all = set(verified_quotes)
+
+    def _mask_verified(match: re.Match[str]) -> str:
+        quoted = next(group for group in match.groups() if group is not None)
+        trailing = prose[match.end():match.end() + 1]
+        if vq_all and _matches_verified_quote(quoted, vq_all, trailing):
+            return " " * (match.end() - match.start())
+        return match[0]
+
+    author_text = _QUOTE.sub(_mask_verified, prose)
+    spans: list[LeakSpan] = []
+    seen: set[tuple[str, int, int]] = set()
+
+    def _collect(label: str, severity: Literal["HARD", "SOFT"], pattern: re.Pattern[str]) -> None:
+        for m in pattern.finditer(author_text):
+            key = (label, m.start(), m.end())
+            if key in seen:
+                continue
+            seen.add(key)
+            spans.append(LeakSpan(
+                label=label,
+                severity=severity,
+                sentence=_surrounding_sentence(author_text, m.start(), m.end()),
+                start=m.start(),
+                end=m.end(),
+            ))
+
+    for label, pattern in _HARD_LEAK_PATTERNS:
+        _collect(label, "HARD", pattern)
+    if ai_mind_topic is False:
+        _collect("off-topic AI selfhood disclaimer", "HARD", _OFF_TOPIC_AI_SELFHOOD)
+    for needle in extra_needles:
+        cleaned_needle = (needle or "").strip()
+        if cleaned_needle:
+            pat = re.compile(rf"(?<!\w){re.escape(cleaned_needle)}(?!\w)", re.I)
+            _collect(f"memory identifier ({cleaned_needle})", "HARD", pat)
+    for label, pattern in _SOFT_LEAK_PATTERNS:
+        _collect(label, "SOFT", pattern)
+
+    spans.sort(key=lambda sp: (sp.start, sp.end, sp.severity))
+    return spans
+
+
+def _content_tokens(text: str) -> set[str]:
+    return {
+        tok.casefold()
+        for tok in _WORD.findall(text or "")
+        if len(tok) >= 5 and tok.casefold() not in _RIGOR_STOPWORDS
+    }
 
 
 def detect_scaffold_leaks(
@@ -113,8 +273,14 @@ def prose_issues(body: str) -> list[str]:
     return issues
 
 
-def audit_editorial_draft(draft_md: str,
-                          verified_quotes: Mapping[str, Set[str]]) -> VoiceAuditResult:
+def audit_editorial_draft(
+    draft_md: str,
+    verified_quotes: Mapping[str, Set[str]],
+    *,
+    arguments: Mapping | None = None,
+    galley_strict: bool = False,
+    leak_spans: Sequence[LeakSpan] | None = None,
+) -> VoiceAuditResult:
     draft_md = html.unescape(draft_md).replace(r'\"', '"')
     body = _FOOTER.split(draft_md, maxsplit=1)[0]
     violations = []
@@ -176,9 +342,45 @@ def audit_editorial_draft(draft_md: str,
     checks = (r"\b(?:oppos\w+|critics?|rival|skeptics?|objection|counterarguments?)\b",
               r"\b(?:strongest|serious objection|strong case|best case|limitations?|alternative\s+hypothes(?:is|es))\b",
               r"\b(?:crux|would change|would count against|testable|would weaken|falsif(?:y|iable|ication|ier))\b")
-    epistemic = 4 + 2 * sum(bool(re.search(pattern, author_text, re.I)) for pattern in checks)
+    legacy_hits = [int(bool(re.search(pattern, author_text, re.I))) for pattern in checks]
+    if galley_strict and isinstance(arguments, Mapping):
+        para_tokens = [_content_tokens(p) for p in paragraphs]
+        opp_list = arguments.get("opposing_positions") or ()
+        sem_0 = 0
+        sem_1 = 0
+        for item in opp_list:
+            if not isinstance(item, Mapping):
+                continue
+            obj_toks = _content_tokens(str(item.get("strongest_objection", "")))
+            if obj_toks and any(len(pt & obj_toks) / len(obj_toks) >= 0.25 for pt in para_tokens):
+                sem_0 = 1
+            crux_toks = _content_tokens(str(item.get("crux", "")))
+            if crux_toks and any(len(pt & crux_toks) / len(crux_toks) >= 0.25 for pt in para_tokens):
+                sem_1 = 1
+        fals_toks = _content_tokens(str(arguments.get("falsifier", "")))
+        sem_2 = 0
+        if fals_toks:
+            for paragraph in paragraphs:
+                for sent in _SENTENCE_END.split(paragraph):
+                    if _CONDITIONAL_RE.search(sent):
+                        st = _content_tokens(sent)
+                        if len(st & fals_toks) / len(fals_toks) >= 0.30:
+                            sem_2 = 1
+                            break
+                if sem_2:
+                    break
+        rigor_hits = [max(legacy_hits[0], sem_0), max(legacy_hits[1], sem_1), max(legacy_hits[2], sem_2)]
+    else:
+        rigor_hits = legacy_hits
+    epistemic = 4 + 2 * sum(rigor_hits)
     if epistemic < 10:
-        warnings.append("Show the strongest opposing case and identify what would change the conclusion.")
+        if galley_strict:
+            warnings.append(
+                "The other side's best case, or the condition that would reverse the thesis, "
+                "isn't visible in the essay's own terms."
+            )
+        else:
+            warnings.append("Show the strongest opposing case and identify what would change the conclusion.")
     hedges = _HEDGE.findall(author_text)
     if hedges:
         violations.append("Epistemic rigor: Replace stacked hedging with a bounded claim.")
@@ -190,7 +392,18 @@ def audit_editorial_draft(draft_md: str,
     if len(all_lengths) >= 5 and sum(length <= 8 for length in all_lengths) / len(all_lengths) >= .7:
         balance = 3
         warnings.append("Overcorrection: Short sentences dominate. Restore syntax and causal links.")
-    warnings.extend(detect_scaffold_leaks(draft_md, verified_quotes))
+    if galley_strict:
+        active_spans = (
+            list(leak_spans)
+            if leak_spans is not None
+            else scaffold_leak_spans(draft_md, verified_quotes)
+        )
+        for span in active_spans:
+            if span.severity == "SOFT":
+                warnings.append(f"Galley (soft): {span.label}")
+    else:
+        active_spans = []
+        warnings.extend(detect_scaffold_leaks(draft_md, verified_quotes))
     dimensions = {
         "slop_hygiene": max(0, 10 - 3 * len(slop)),
         "evidence_and_quotes": evidence_score,
@@ -198,14 +411,34 @@ def audit_editorial_draft(draft_md: str,
         "epistemic_rigor": epistemic,
         "overcorrection_balance": balance,
     }
-    # Pulitzer 4-Pillar Editorial Craft breakdown (0..10 each; informational, preserves 50-pt score parity).
-    opening_concrete = bool(paragraphs and _SPECIFIC.search(paragraphs[0]))
+    # Pulitzer 4-Pillar Editorial Craft breakdown (0..10 each; strictly 4 keys per G-I6).
+    if galley_strict:
+        hard_spans = [s for s in active_spans if s.severity == "HARD"]
+        soft_spans = [s for s in active_spans if s.severity == "SOFT"]
+        first_clean_para = ""
+        for para in paragraphs:
+            para_norm = " ".join(para.split())
+            if not any(s.sentence and s.sentence in para_norm for s in hard_spans):
+                first_clean_para = para
+                break
+        opening_concrete = bool(first_clean_para and _SPECIFIC.search(first_clean_para))
+        clearness_penalty = 2 * len(hard_spans) + len(soft_spans)
+    else:
+        opening_concrete = bool(paragraphs and _SPECIFIC.search(paragraphs[0]))
+        clearness_penalty = 0
     closing_para = paragraphs[-1] if paragraphs else ""
     closing_decisive = bool(closing_para) and not bool(_STOCK_CLOSER.search(closing_para))
     stakes_hits = len(set(m.group(0).casefold() for m in _STAKES_SIGNAL.finditer(author_text)))
     pulitzer_craft = {
-        "clearness_of_style": min(10, max(0, round((dimensions["slop_hygiene"] + dimensions["overcorrection_balance"]) / 2)
-                                          - (0 if opening_concrete else 1))),
+        "clearness_of_style": min(
+            10,
+            max(
+                0,
+                round((dimensions["slop_hygiene"] + dimensions["overcorrection_balance"]) / 2)
+                - (0 if opening_concrete else 1)
+                - clearness_penalty,
+            ),
+        ),
         "moral_public_stakes": min(10, 4 + min(6, stakes_hits * 2)),
         "sound_reasoning_steelman": min(10, round((dimensions["evidence_and_quotes"] + dimensions["epistemic_rigor"]) / 2)),
         "persuasive_narrative_propulsion": min(

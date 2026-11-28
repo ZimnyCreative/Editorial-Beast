@@ -52,6 +52,10 @@ python3 -m frontier run --corpus examples/corpus_world_politics --backend mock \
 
 python3 -m frontier run --corpus examples/corpus_culture_media --backend mock \
   --voice critic --beat auto --as-of 2026-11-28T00:00:00Z
+
+# Headline-to-Brief Assignment Desk (expands working headlines autonomously with loaded-premise counter-checks)
+python3 -m frontier ask 'Why streaming buyouts ruined independent cinema' \
+  --corpus examples/corpus_culture_media --backend mock
 ```
 
 ### Search Backends (`--search-backend`, default `local` $0.00)

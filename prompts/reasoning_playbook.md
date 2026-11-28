@@ -27,3 +27,8 @@ This rubric governs autonomous pre-draft cross-examination and interactive reade
 - **Relative-date anchoring check:** Flag any relative date (*tomorrow*, *by Friday*, *this quarter*) resolved from the run clock instead of the source's explicit `published_at` timestamp.
 - **Latest-update-wins check:** Flag any draft that treats an earlier superseded claim as live fact after a later `published_at` update or correction settled the record.
 - Never agree performatively and never fabricate counter-evidence absent from the locked corpus.
+
+## 6. Originality & Consensus-Trap Check
+- **Primary-First Frame Lock:** Verify the thesis was derived from primary records (filings, statutes, transcripts, ledgers, datasets) before secondary commentary rather than inheriting a recycled top-result headline frame.
+- **Consensus vs. Primary Record:** State explicitly where conventional-wisdom or top-search consensus diverges from the locked primary evidence, and verify the essay surfaces at least one non-obvious structural mechanism, incentive, or documentary detail absent from generic takes.
+- **Positive Anchoring:** Require concrete primary details, named actors, exact dates, and causal mechanisms rather than relying on negative phrasing alone to avoid generic clichés.

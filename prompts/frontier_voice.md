@@ -46,6 +46,12 @@ Every essay is judged against four editorial standards:
 - **Relative-date anchoring:** Resolve every relative time phrase (*tomorrow*, *by Friday*, *next week*, *last quarter*) strictly against the citing source's explicit `published_at` timestamp — never against the run clock. When a source omits `published_at`, keep the relative phrase quoted and explicitly mark it unanchored rather than guessing a calendar date.
 - **Latest-update-wins chronology:** On evolving multi-source stories, order filings by `published_at` and report settled updates, corrections, or rescissions as settled context instead of reviving superseded earlier claims as live news.
 
+### Originality & Primary-First Discipline
+
+- **Primary-First Frame Lock:** Derive the working structural thesis from primary artifacts (filings, legislation, transcripts, ledgers, clinical cohorts, archival sources) first before examining secondary commentary — never let top-search consensus or recycled coverage set the editorial frame.
+- **Originality & Consensus-Trap Check:** Explicitly distinguish conventional-wisdom or top-result framing from what the locked primary record actually establishes, and surface at least one non-obvious structural mechanism, incentive, or primary-document detail absent from generic headline takes.
+- **Positive Anchoring over Negative Prompting:** Anchor every paragraph in concrete primary details, named actors, exact dates, denominators, and verifiable mechanisms — positive grounding pulls prose away from generic pop-culture and top-SEO attractors far more reliably than negative bans alone.
+
 ### Anti-AI-Slop Checklist
 
 - Cut prestige verbs, panoramic metaphors, and praise words that add no observation. Check for *delve*, *tapestry*, *testament*, *landscape*, *realm*, *pivotal*, *crucial*, *robust*, *seamless*, and *navigate*.

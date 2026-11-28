@@ -1,16 +1,18 @@
 """INTENT-BEFORE planner: disambiguate vague topics without ever asking a human."""
 
 import re
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 
 from frontier.contracts import (
     IntentAngle,
     IntentBeforePlan,
     IntentReading,
     LOW_CONFIDENCE_THRESHOLD,
+    ReaderGoal,
     ReaderProfile,
 )
 from frontier.safety.audit import AuditTrail
+from frontier.safety.guardrails import inspect_untrusted_text
 
 _WORD_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9'-]*")
 _AMBIGUOUS_TERMS = frozenset({
@@ -19,6 +21,177 @@ _AMBIGUOUS_TERMS = frozenset({
     "model", "agent", "agents", "chips", "cloud", "grid", "energy", "china",
     "ai", "rates", "bonds", "tariff", "tariffs", "regulation", "safety",
 })
+_LOADED_PREMISE = re.compile(
+    r"(?:"
+    r"\bwhy\s+.{2,100}\b(?:failed|fails|failing|collapsed|collapsing|destroyed|ruined|"
+    r"is\s+(?:a\s+)?(?:disaster|scam|fraud|catastrophe|failure|hoax|broken|dead|doomed|failing))\b|"
+    r"\bhow\s+.{2,100}\b(?:ruined|destroyed|killed|broke|wrecked|sabotaged|gutted|rigged)\b|"
+    r"\b.{2,80}\bis\s+(?:a\s+)?(?:disaster|scam|fraud|catastrophe|failure|hoax|broken|doomed|dead)\b|"
+    r"\bthe\s+(?:death|collapse|end|failure|fall|ruin)\s+of\b"
+    r")",
+    re.IGNORECASE,
+)
+BEAT_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "politics": (
+        "parliament", "treaty", "senate", "tariff", "tariffs", "election", "sanctions",
+        "ministry", "diplomacy", "veto", "legislation", "legislature", "cabinet",
+        "municipal", "ballot", "geopolitical", "foreign policy", "sovereign",
+    ),
+    "markets": (
+        "earnings", "revenue", "dividend", "bond", "treasury", "fiscal", "equity",
+        "valuation", "merger", "capital", "balance sheet", "operating margin",
+        "amortization", "inflation", "interest rate", "quarterly filing",
+    ),
+    "culture": (
+        "cinema", "theatrical", "streaming", "box office", "studio", "guild",
+        "residuals", "film", "filmmakers", "theater", "museum", "publishing",
+        "album", "broadcast", "festival", "audience", "screenwriters", "exhibitor",
+    ),
+    "law": (
+        "court", "statute", "statutory", "plaintiff", "ruling", "injunction",
+        "tribunal", "antitrust", "precedent", "docket", "verdict", "counsel",
+        "jurisdiction", "litigation", "appellate", "constitutional",
+    ),
+    "science": (
+        "clinical", "trial", "cohort", "assay", "observatory", "genome",
+        "replication", "calibration", "glacier", "atmospheric", "neuroscience",
+        "peer-reviewed", "laboratory", "placebo", "biology", "consciousness",
+    ),
+    "tech": (
+        "inference", "gpu", "benchmark", "kernel", "compiler", "latency",
+        "neural", "firmware", "cluster", "protocol", "open-source", "silicon",
+        "model weights", "datacenter", "software", "algorithm",
+    ),
+}
+
+
+@dataclass(frozen=True)
+class AssignmentBrief:
+    """Autonomous Headline-to-Brief Assignment Desk expansion."""
+
+    headline: str
+    plan: IntentBeforePlan
+    suggested_beat: str
+    suggested_voice: str
+    loaded_premise_detected: bool
+    counter_premise_question: str = ""
+
+    def as_dict(self) -> dict:
+        return {
+            "headline": self.headline,
+            "chosen_reading_id": self.plan.chosen_reading_id,
+            "chosen_confidence": self.plan.chosen_reading.confidence,
+            "requires_opening_disclosure": self.plan.requires_opening_disclosure,
+            "suggested_beat": self.suggested_beat,
+            "suggested_voice": self.suggested_voice,
+            "loaded_premise_detected": self.loaded_premise_detected,
+            "counter_premise_question": self.counter_premise_question,
+            "readings": [asdict(r) for r in self.plan.readings],
+            "angles": [asdict(a) for a in self.plan.angles],
+        }
+
+
+def infer_beat_from_text(text: str, *, min_hits: int = 2) -> str:
+    """Deterministically infer a major-publication beat from free text (fallback: 'general')."""
+    combined = (text or "").casefold()
+    if not combined.strip():
+        return "general"
+    scores: dict[str, int] = {}
+    for beat, keywords in BEAT_KEYWORDS.items():
+        hits = 0
+        for kw in keywords:
+            if " " in kw:
+                if kw in combined:
+                    hits += 2
+            elif re.search(rf"\b{re.escape(kw)}\b", combined):
+                hits += 1
+        scores[beat] = hits
+    best_beat, best_score = max(scores.items(), key=lambda item: (item[1], item[0]))
+    if best_score < min_hits:
+        return "general"
+    if sum(1 for val in scores.values() if val == best_score) > 1:
+        return "general"
+    return best_beat
+
+
+def is_short_working_brief(text: str | None) -> bool:
+    """Return True when a user-supplied brief is a short/unconstrained working headline (<= 15 words)."""
+    if not isinstance(text, str) or not text.strip():
+        return False
+    return 1 <= len(_topic_tokens(text)) <= 15
+
+
+def detect_loaded_premise(headline: str) -> str | None:
+    """Detect leading/loaded headline premises and return a counter-premise falsification sub-question."""
+    cleaned = " ".join((headline or "").strip().split())
+    if not cleaned or not _LOADED_PREMISE.search(cleaned):
+        return None
+    return (
+        f"Counter-premise test: what primary evidence shows the headline premise of {cleaned} "
+        "is false, overstated, or missing a crucial counterfactual?"
+    )
+
+
+def _default_assignment_profile() -> ReaderProfile:
+    return ReaderProfile(
+        reader_id="assignment-desk",
+        role="General Editorial Reader",
+        goals=(ReaderGoal("G1", "Separate primary receipts from spin and clarify who benefits and who pays."),),
+        prior_knowledge="Informed general reader across public affairs, markets, culture, law, science, and technology.",
+        time_budget_minutes=5,
+        preferred_voice="explainer",
+    )
+
+
+def expand_headline_brief(
+    headline: str,
+    *,
+    profile: ReaderProfile | None = None,
+    audit: AuditTrail | None = None,
+) -> AssignmentBrief:
+    """Autonomously expand a short/working headline into readings, angles, beat, register, and counter-premise."""
+    cleaned = " ".join((headline or "").strip().split())
+    if not cleaned or len(cleaned) > 500:
+        raise ValueError("Assignment headline must be 1–500 non-empty characters")
+    if re.search(r"[\x00-\x1f\x7f]", cleaned):
+        raise ValueError("Assignment headline contains invalid control characters")
+    inspection = inspect_untrusted_text("assignment_brief", cleaned)
+    if inspection.status == "QUARANTINED":
+        raise ValueError(f"Assignment headline blocked by guardrail: {', '.join(inspection.findings)}")
+    safe_headline = inspection.sanitized_text.strip()
+    active_profile = profile or _default_assignment_profile()
+    base_plan = plan_intent_before(safe_headline, active_profile, audit=None)
+
+    counter_q = detect_loaded_premise(safe_headline)
+    if counter_q is not None:
+        plan = IntentBeforePlan(
+            topic=base_plan.topic,
+            readings=base_plan.readings,
+            chosen_reading_id=base_plan.chosen_reading_id,
+            angles=base_plan.angles + (IntentAngle(angle="counter-premise", sub_question=counter_q),),
+        )
+    else:
+        plan = base_plan
+
+    beat = infer_beat_from_text(safe_headline, min_hits=1)
+    if beat == "culture":
+        voice = "critic"
+    elif counter_q is not None or beat in {"politics", "markets"}:
+        voice = "polemicist"
+    else:
+        voice = "explainer"
+
+    brief = AssignmentBrief(
+        headline=safe_headline,
+        plan=plan,
+        suggested_beat=beat,
+        suggested_voice=voice,
+        loaded_premise_detected=counter_q is not None,
+        counter_premise_question=counter_q or "",
+    )
+    if audit is not None:
+        audit.append("inquiry", "assignment_brief_expanded", "desk", brief.as_dict())
+    return brief
 
 
 def _topic_tokens(topic: str) -> list[str]:
@@ -152,10 +325,10 @@ def ensure_opening_disclosure(plan: IntentBeforePlan, body: str) -> str:
     """Guarantee that low-confidence topics state the chosen reading in paragraph one."""
     if not plan.requires_opening_disclosure or has_opening_disclosure(plan, body):
         return body
+    interp = plan.chosen_reading.interpretation.replace("'", "").replace('"', "")
     disclosure = (
-        f"Reading note (confidence {plan.chosen_reading.confidence:.2f} < {LOW_CONFIDENCE_THRESHOLD:.2f}): "
-        f"Because '{plan.topic}' admits multiple readings, this editorial focuses on "
-        f"{plan.chosen_reading.interpretation}"
+        f"Reading note (confidence {plan.chosen_reading.confidence:.2f}, below {LOW_CONFIDENCE_THRESHOLD:.2f} threshold): "
+        f"Because this topic admits multiple readings, this editorial focuses on {interp}"
     )
     cleaned = body.strip()
     return f"{disclosure}\n\n{cleaned}" if cleaned else disclosure

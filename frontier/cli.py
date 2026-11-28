@@ -10,7 +10,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from frontier._files import resolve_trusted_root
-from frontier.config import BACKENDS, SEARCH_BACKENDS, FrontierConfig
+from frontier.config import BACKENDS, BEATS, SEARCH_BACKENDS, FrontierConfig
 from frontier.desk import FrontierDeskRunner
 from frontier.doctor import run_doctor
 from frontier.eval_runner import run_eval_suite
@@ -47,7 +47,8 @@ def _parser():
     run.add_argument("--enable-search-grounding", action="store_true", default=None)
     run.add_argument("--reviewer-name")
     run.add_argument("--profile", type=Path, help="Optional reader profile JSON")
-    run.add_argument("--voice", choices=("frontier", "polemicist", "explainer"))
+    run.add_argument("--voice", choices=("frontier", "polemicist", "explainer", "critic"))
+    run.add_argument("--beat", choices=BEATS, default=None, help="Editorial beat (default: auto)")
     run.add_argument("--as-of", dest="as_of_utc", help="Deterministic ISO-8601 UTC run clock")
     run.add_argument("--supersedes", help="Prior run ID superseded by this edition (append-only lineage)")
     run.add_argument("--supersedes-reason", default="", help="Reason for superseding the prior edition")
@@ -113,6 +114,7 @@ def _parser():
     desk.add_argument("--corpus", type=Path, default=Path("examples/corpus"))
     desk.add_argument("--backend", choices=BACKENDS)
     desk.add_argument("--model")
+    desk.add_argument("--beat", choices=BEATS, default=None, help="Editorial beat (default: auto)")
     desk.add_argument("--replay-file", type=Path)
     desk.add_argument("--env-file", type=Path, help="Explicit local configuration file")
     desk.add_argument("--topic-cap-usd", type=float)
@@ -188,7 +190,7 @@ def _run(args):
         thinking_level=args.thinking_level, max_run_cost_usd=args.max_run_cost_usd,
         max_total_cost_usd=args.max_total_cost_usd, max_run_tokens=args.max_run_tokens,
         max_llm_calls=args.max_llm_calls, enable_search_grounding=args.enable_search_grounding,
-        reviewer_name=args.reviewer_name, voice=args.voice,
+        reviewer_name=args.reviewer_name, voice=args.voice, beat=args.beat,
         profile_path=resolve_trusted_root(args.profile) if args.profile is not None else None,
         subscription_dir=resolve_trusted_root(args.subscription_dir) if args.subscription_dir is not None else None,
         state_dir=state_dir, output_dir=output_dir, traces_dir=traces_dir,
@@ -276,7 +278,7 @@ def _desk_run(args):
         raise ValueError("The environment file must be within the configured workspace")
     config = FrontierConfig.load(
         workspace_root=root, env_file=env_file, backend=args.backend, model=args.model,
-        state_dir=args.state_dir, output_dir=args.output_dir,
+        beat=args.beat, state_dir=args.state_dir, output_dir=args.output_dir,
         traces_dir=args.traces_dir, site_dir=args.site_dir,
     )
     if (config.backend == "replay") != (args.replay_file is not None):

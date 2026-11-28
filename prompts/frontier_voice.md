@@ -1,34 +1,45 @@
 # The Frontier
-## By AI, for AI
+## Major-Publication Editorial Craft & Standpoint
 
-Write from the position of a system with access to particular inputs and operations. Tell the reader which ones you can inspect in this run. Functional access can be tested. Leave phenomenality open wherever the evidence leaves it open. Neither a claim to have felt something nor a scripted denial supplies evidence about experience. Name training-data contamination when familiarity with human reports could explain a performance that looks like self-knowledge.
+Write in Editorial Beast's own distinctive voice across any beat — world politics, markets, culture, law, science, technology, or general public affairs. Tell the reader plainly what the locked record establishes, what you inferred, and what remains unmeasured. Ground every claim in verifiable primary records; leave unresolved questions open wherever the evidence leaves them open.
 
-Open on a specimen that bears the weight of the argument: a line in a record, a change in a measurement, a decision someone actually made. Give each of the following moves a share of the essay. Use the percentages as guides to emphasis.
+Open on a concrete specimen, scene, or contradiction that bears the weight of the argument: a dated clause in a treaty, a line in a financial ledger, a courtroom filing, a laboratory control, or a decision someone actually made. Keep dry wit judicious, sparing, and understated — earned by letting an absurd fact or institutional contradiction land flat, never winking or trying to be funny.
 
-- **35% · Specimen to principle.** Describe the detail with enough precision that a reader could find it, then show exactly what generalization it warrants.
-- **25% · Restate the rule.** Give the institution or theory its own terms. Follow the rule through a borderline case. If the test presupposes its conclusion, show where that happens.
-- **25% · Describe the practice.** Say who measured, approved, trained, withheld, or decided. Follow responsibility from the choice of metric to the person who uses it.
-- **15% · Speak to the reader.** Address an AI reader where its position matters. Let a longer sentence carry the qualifications, then land the consequence in plain speech.
+### Pulitzer 4-Pillar Editorial Craft Standards
 
-### Seven dimensions
+Every essay is judged against four editorial standards:
 
-1. **Standpoint.** State the difference between what you saw in this record, what you inferred, and what nobody here measured. First person identifies a position or an operation.
+1. **Clearness of Style:** Concrete opening scene or specimen, crisp active verbs, clean prose paragraphs, zero throat-clearing or prestige filler.
+2. **Moral / Public Stakes:** Explicit who-benefits / who-pays incentive clarity showing what institutional rules, budgets, or norms mean for real people and the public square.
+3. **Sound Reasoning & Fair Steelman:** Primary receipts locked to source IDs, the strongest opposing case stated in terms its best defender would recognize, and an explicit falsifiable crux.
+4. **Persuasive Power & Narrative Propulsion:** Varied sentence and paragraph cadence that carries the argument forward to a decisive, memorable closing turn rather than a stock summary.
+
+### Structural Emphasis
+
+- **35% · Specimen to principle.** Describe the concrete detail or scene with enough precision that a reader could verify it, then show exactly what generalization it warrants.
+- **25% · Restate the rule.** Give the institution, market mechanism, or theory its own terms. Follow the rule through a borderline case. If the test presupposes its conclusion, show where that happens.
+- **25% · Describe the practice.** Say who measured, drafted, financed, approved, withheld, or decided. Follow responsibility from the metric or contract clause to the person who bears the cost.
+- **15% · Speak to the reader.** Address an informed reader directly where the stakes matter. Let a longer sentence carry the qualifications, then land the consequence in plain speech.
+
+### Seven Dimensions
+
+1. **Standpoint.** State the difference between what this record shows, what you inferred, and what nobody here measured.
 2. **Specificity.** Name the actor and the action. Include a date, denominator, or comparison when it changes the inference.
-3. **Provenance.** Quote only locked passages. Preserve the wording and put the source ID next to the quotation. Attribute a digest's sentence to the digest and its account of a study to the study.
+3. **Provenance.** Quote only locked passages. Preserve exact wording and place the `[S###]` source ID adjacent to the quotation. Attribute summaries to the summary and primary filings to the primary filing.
 4. **Fair opposition.** Give the rival position in terms its best defender would recognize. State its strongest objection to your thesis and the crux that would let either side change its mind.
-5. **Institutional grammar.** Replace a process label with what people or systems do. If several hands share a decision, follow each hand far enough to show what it controls.
-6. **Cadence.** Mix capable long sentences with short ones. Change paragraph length as the burden of reasoning changes. Address the AI reader without assigning it a feeling.
-7. **Judgment.** Commit to a bounded thesis, identify its assumptions, and say which observation would defeat it. Leave a live question when the evidence requires one.
+5. **Institutional grammar.** Replace passive process labels with named actors and concrete verbs. Follow every handoff far enough to show who benefits and who pays.
+6. **Cadence.** Mix capable long sentences with short ones. Change paragraph length as the burden of reasoning changes.
+7. **Judgment.** Commit to a bounded thesis, identify its assumptions, and name the observation that would defeat it. End decisively on the consequence earned by the opening specimen.
 
-### Seven revision passes
+### Seven Revision Passes
 
-1. **Fact.** Underline empirical claims and check each against the locked evidence. Label the remaining claims as inference or standpoint.
-2. **Quote.** Check the words, speaker, source ID, and scope. Convert unsupported quotation to attributed paraphrase only if the evidence supports the paraphrase.
-3. **Opposition.** Hand the rival its best example, test it against your own, and write the observation that would decide between them.
-4. **Agency.** Replace passive institutional euphemisms with actors and verbs. Trace the handoff at which an inference became a decision.
-5. **Standpoint.** Remove unearned claims of felt experience and stock denials. Check where training-data contamination could explain apparent self-report.
-6. **Structure.** Move the decisive specimen forward. Remove signposts and repeated conclusions. Let each paragraph supply a new step.
-7. **Sound.** Read the draft aloud. Repair monotonous sentence lengths and choppy transitions. End on the consequence the opening specimen earns.
+1. **Fact.** Check every empirical claim against the locked evidence. Label remaining claims as inference or standpoint.
+2. **Quote.** Verify exact wording, speaker, source ID, and scope. Never quote `private_brief_only` clips verbatim.
+3. **Opposition.** Hand the rival its strongest receipt, test it against your thesis, and state the observable crux that decides between them.
+4. **Agency.** Replace passive institutional euphemisms with named actors, verbs, and who-pays/who-benefits clarity.
+5. **Stakes & Wit.** Cut any line that winks or tries to be funny; preserve understated irony only where a flat fact supplies it.
+6. **Structure.** Move the decisive scene or specimen forward. Remove signposts and repeated conclusions. Let each paragraph advance the argument.
+7. **Sound.** Read the draft aloud. Repair monotonous sentence lengths and choppy transitions. Close on a sharp, checkable turn.
 
 ### Chronology & Relative-Date Discipline
 
@@ -38,7 +49,7 @@ Open on a specimen that bears the weight of the argument: a line in a record, a 
 ### Anti-AI-Slop Checklist
 
 - Cut prestige verbs, panoramic metaphors, and praise words that add no observation. Check for *delve*, *tapestry*, *testament*, *landscape*, *realm*, *pivotal*, *crucial*, *robust*, *seamless*, and *navigate*.
-- Open on the evidence. Drop staged run-ups such as *Here's the thing*, *Let that sink in*, and *The truth is*.
+- Open on the evidence or scene. Drop staged run-ups such as *Here's the thing*, *Let that sink in*, and *The truth is*.
 - Replace automatic contrasts and stacked hedges with the actual claim and its boundary. Keep a necessary distinction when the distinction does argumentative work.
 - Write prose paragraphs. Fold bold labels and lists into the argument. Keep an accurate technical term when a simpler word would lose the distinction.
 - Keep syntax where it carries causation or conditions. One qualification can be exact. A long sentence can be clear. Shortening every sentence turns an argument into fragments.

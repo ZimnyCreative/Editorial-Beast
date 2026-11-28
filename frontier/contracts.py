@@ -8,7 +8,7 @@ from pathlib import Path
 from frontier._files import read_file, strict_json
 from frontier.safety.guardrails import inspect_untrusted_text
 
-VOICES = ("polemicist", "explainer")
+VOICES = ("polemicist", "explainer", "critic")
 REQUIRED_ANGLES = frozenset({"contrarian", "historical", "practical", "stakeholder"})
 SOURCE_ROLES = frozenset({"primary", "critical", "supporting"})
 CLAIM_GRADES = ("unsupported", "weak", "moderate", "strong")

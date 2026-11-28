@@ -3,7 +3,7 @@
 import html
 import re
 from collections.abc import Mapping, Set
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 _WORD = re.compile(r"\b\w+(?:[’'-]\w+)*\b")
 _QUOTE = re.compile(r"""“([^”]+)”|"([^"]+)"|(?<!\w)‘(.+?)’(?!\w)|(?<!\w)'([^\n]+?)'(?!\w)""", re.S)
@@ -39,6 +39,15 @@ def _matches_verified_quote(quoted: str, verified_set: Set[str], trailing_char: 
     return False
 
 
+_STAKES_SIGNAL = re.compile(
+    r"\b(?:who\s+pays|who\s+benefits|public|citizens?|taxpayers?|voters?|workers?|audiences?|"
+    r"consumers?|patients?|students?|families|institutions?|incentives?|costs?|risks?|rights?|"
+    r"accountability|duties|responsibilit(?:y|ies)|trade-?offs?|consequences?)\b",
+    re.I,
+)
+_STOCK_CLOSER = re.compile(r"\b(?:only time will tell|remains to be seen|in conclusion\s*,)\b", re.I)
+
+
 @dataclass(frozen=True)
 class VoiceAuditResult:
     score: int
@@ -49,6 +58,10 @@ class VoiceAuditResult:
     warnings: list[str]
     verified_quotes_found: int
     unverified_quotes: list[str]
+    pulitzer_craft: dict[str, int] = field(default_factory=dict)
+
+
+VoiceAssessment = VoiceAuditResult
 
 
 def prose_issues(body: str) -> list[str]:
@@ -145,10 +158,24 @@ def audit_editorial_draft(draft_md: str,
         "epistemic_rigor": epistemic,
         "overcorrection_balance": balance,
     }
+    # Pulitzer 4-Pillar Editorial Craft breakdown (0..10 each; informational, preserves 50-pt score parity).
+    opening_concrete = bool(paragraphs and _SPECIFIC.search(paragraphs[0]))
+    closing_para = paragraphs[-1] if paragraphs else ""
+    closing_decisive = bool(closing_para) and not bool(_STOCK_CLOSER.search(closing_para))
+    stakes_hits = len(set(m.group(0).casefold() for m in _STAKES_SIGNAL.finditer(author_text)))
+    pulitzer_craft = {
+        "clearness_of_style": min(10, max(0, round((dimensions["slop_hygiene"] + dimensions["overcorrection_balance"]) / 2)
+                                          - (0 if opening_concrete else 1))),
+        "moral_public_stakes": min(10, 4 + min(6, stakes_hits * 2)),
+        "sound_reasoning_steelman": min(10, round((dimensions["evidence_and_quotes"] + dimensions["epistemic_rigor"]) / 2)),
+        "persuasive_narrative_propulsion": min(
+            10, max(0, dimensions["cadence_and_structure"] - (0 if closing_decisive else 2)),
+        ),
+    }
     score = sum(dimensions.values())
     return VoiceAuditResult(score, 50, score >= 35 and not unverified and not missing_quote,
                             dimensions, violations,
-                            warnings, verified_count, unverified)
+                            warnings, verified_count, unverified, pulitzer_craft)
 
 
 _AI_TELL_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (

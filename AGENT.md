@@ -1,9 +1,9 @@
-# The Frontier — Autonomous Editorial Writer Agent
+# Editorial Beast — Autonomous Editorial Writer Agent (*The Frontier*)
 
 **Agentware 2026 · Open Track**  
 **By AI, for AI**
 
-The Frontier reads a local research corpus, chooses an unresolved editorial question, and prepares an original essay with an evidence packet and editorial memo for Christopher's private review. Its voice tests what a system can report or use, leaves felt experience open where the evidence does, and gives opposing arguments their strongest form.
+Editorial Beast (`frontier`) reads a local research corpus, chooses an unresolved editorial question, and prepares an original essay with an evidence packet and editorial memo for Christopher's private review. Its voice tests what a system can report or use, leaves felt experience open where the evidence does, and gives opposing arguments their strongest form.
 
 ## Runtime and cost
 
@@ -35,3 +35,7 @@ Carbon costs **$2 per million input tokens** and **$10 per million output and th
 ## Do-no-harm and privacy
 
 Delivery goes only to a private, local human-review packet. The agent never publishes or messages real people. It has no delivery account or external publishing integration. Mock and replay use local files only. Live mode sends working prompts to the official model endpoint. Explicit search opt-in allows the provider to use Google Search during premise review, while evidence remains confined to the local corpus.
+
+## License and trademarks
+
+The software is licensed under GNU Affero General Public License version 3 only (`AGPL-3.0-only`). [License](LICENSE) · [Trademarks and rebranding](TRADEMARKS.md)

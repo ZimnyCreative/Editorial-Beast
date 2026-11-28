@@ -26,11 +26,12 @@ from frontier.config import FrontierConfig
 from frontier.safety.audit import AuditTrail, redact_secrets, utc_now
 from frontier.safety.budget import BudgetController, UsageRecord
 from frontier.safety.guardrails import (
-    contains_sensitive_or_canary_tokens, inspect_untrusted_text,
+    FirewallBlocked, OutboundFirewall, contains_sensitive_or_canary_tokens, inspect_untrusted_text,
 )
 from frontier.safety.killswitch import KillSwitch
 
-GEMINI_ORIGIN = "https://generativelanguage.googleapis.com"
+GEMINI_HOST = "generativelanguage.googleapis.com"
+GEMINI_ORIGIN = f"https://{GEMINI_HOST}"
 EDITORIAL_PROTOCOL = "Frontier editorial protocol v2."
 _MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 _MAX_TRACE_BYTES = 64 * 1024 * 1024
@@ -300,14 +301,10 @@ class GeminiApiBackend(LLMBackend):
     def _redact(self, value: str) -> str:
         return redact_secrets(value, extra_secrets=(self._api_key,))
 
-    def _call(self, request, payload, checkpoint, start):
+    def _call(self, request, payload, checkpoint, start, url, headers):
         cancellation = _Cancellation()
         result: Queue = Queue(maxsize=1)
         timeout = self.config.step_timeout_sec
-        url = f"{self._base_url}/v1beta/models/{self.model}:generateContent"
-        headers = {"Content-Type": "application/json", "Accept": "application/json",
-                   "x-goog-api-key": self._api_key}
-
         def request_worker():
             try:
                 self.killswitch.assert_alive(request.stage, "Gemini request", since=checkpoint)
@@ -345,11 +342,25 @@ class GeminiApiBackend(LLMBackend):
         encoded = canonical_json(payload)
         started = time.monotonic()
         started_utc = utc_now()
+        url = f"{self._base_url}/v1beta/models/{self.model}:generateContent"
+        headers = {"Content-Type": "application/json", "Accept": "application/json",
+                   "x-goog-api-key": self._api_key}
+        if self._base_url == GEMINI_ORIGIN:
+            prompt = f"{request.system_prompt}\n{request.user_prompt}"
+            if self._api_key in prompt:
+                raise FirewallBlocked("Sensitive material in outbound request")
+            decision = OutboundFirewall(frozenset({GEMINI_HOST})).check_outbound(
+                url, payload=prompt, headers=headers,
+            )
+            if not decision.allowed:
+                raise FirewallBlocked(decision.reason)
         ticket = self.budget.preflight_check(
             request.stage, len(encoded), request.max_tokens, True, model=self.model,
             estimated_search_queries=int("tools" in payload), shared_output_limit=True,
         )
-        body = self._call(request, encoded, checkpoint, started)
+        if self.audit is not None and self._base_url == GEMINI_ORIGIN:
+            self.audit.append(request.stage, "outbound_allowed", "firewall", {"host": GEMINI_HOST})
+        body = self._call(request, encoded, checkpoint, started, url, headers)
         try:
             reply = strict_json(body)
             candidates = reply.get("candidates", [])

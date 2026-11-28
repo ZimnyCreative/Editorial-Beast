@@ -21,7 +21,7 @@ from frontier.safety.budget import (
     BudgetController, BudgetExceededError, ModelPricing, default_pricing_for_model,
 )
 from frontier.safety.guardrails import (
-    ExecutionGuard, OutboundFirewall, contains_sensitive_or_canary_tokens,
+    ExecutionGuard, FirewallBlocked, OutboundFirewall, contains_sensitive_or_canary_tokens,
     inspect_untrusted_text, wrap_untrusted_source,
 )
 from frontier.safety.killswitch import KillSwitch, KillSwitchTripped, quarantine_partial, quarantine_run
@@ -48,6 +48,10 @@ class RunOutcome:
     voice_score: int
     sources_clean: int
     sources_quarantined: int
+
+
+class _ModelResponseBlocked(ValueError):
+    pass
 
 
 def _shape(value, *fields):
@@ -161,11 +165,29 @@ def _rule_ids(reasons):
             for reason in reasons]
 
 
+def _provenance(source):
+    return {name: getattr(source, name) for name in (
+        "source_id", "rel_path", "media_type", "sha256", "raw_size", "status",
+    )}
+
+
+def _quarantine_evidence(report):
+    return {
+        "quarantined_sources": [{**_provenance(source), "anomalies": source.anomalies,
+                                 "anomaly_rule_ids": _rule_ids(source.anomalies),
+                                 "guardrail_findings": source.guardrail_findings,
+                                 "guardrail_rule_ids": _rule_ids(source.guardrail_findings)}
+                                for source in report.sources if source.status == "QUARANTINED"],
+        "counts": {key: value for key, value in vars(report).items() if key != "sources"},
+    }
+
+
 class FrontierPipeline:
     def __init__(self, config: FrontierConfig, backend=None, killswitch=None, budget=None,
-                 audit=None, monitor=None):
+                 audit=None, monitor=None, backend_factory=None):
         self.config = config
         self.backend = backend
+        self.backend_factory = backend_factory
         self.killswitch = killswitch or getattr(backend, "killswitch", None) or KillSwitch(
             config.state_dir, config.workspace_root,
         )
@@ -236,9 +258,6 @@ class FrontierPipeline:
                     cfg.state_dir, run_id, cfg.max_run_cost_usd, cfg.max_total_cost_usd,
                     cfg.max_run_tokens, cfg.max_llm_calls, pricing, use_model_schedule=cfg.pricing is None,
                 )
-            if self.backend is None:
-                self.backend = create_backend(cfg, self.killswitch, self.budget, self.audit,
-                                              replay_path=replay_file, recording_path=record_file)
             self.monitor.update(status="RUNNING", backend=cfg.backend, model=cfg.model,
                                 max_steps=cfg.max_steps)
             self.monitor.update_budget(self.budget.snapshot())
@@ -247,7 +266,15 @@ class FrontierPipeline:
             available = {source.source_id: source for source in report.sources
                          if source.status in {"CLEAN", "SANITIZED"}}
             if not available:
+                if report.quarantined_sources:
+                    receipt = self._quarantine_no_sources(output, run_id, report)
+                    return RunOutcome(run_id, "QUARANTINED", 0, output, trace, receipt, None,
+                                      0.0, 0, 0, report.quarantined_sources)
                 raise ValueError("No corpus sources cleared inspection")
+            if self.backend is None:
+                args = (cfg, self.killswitch, self.budget, self.audit)
+                self.backend = (self.backend_factory(*args) if self.backend_factory is not None else
+                                create_backend(*args, replay_path=replay_file, recording_path=record_file))
             inquiry = self._select_angle(available)
             self._event("stage_completed", {})
 
@@ -278,6 +305,16 @@ class FrontierPipeline:
             })
             self.monitor.update(status="FAILED")
             status, code, killed = "BUDGET_EXCEEDED", 42, None
+        except FirewallBlocked as error:
+            quarantine_partial(output)
+            self.audit.append(self._stage, "firewall_block", "firewall", {"reason": str(error)})
+            blocks = self.monitor.snapshot()["guardrail_blocks"]
+            self.monitor.update(status="QUARANTINED", guardrail_blocks=blocks + 1)
+            status, code, killed = "FIREWALL_BLOCKED", 1, None
+        except _ModelResponseBlocked:
+            quarantine_partial(output)
+            self.monitor.update(status="FAILED")
+            status, code, killed = "FAILED", 1, None
         except (OSError, RuntimeError, ValueError, RecursionError) as error:
             quarantine_partial(output)
             self.audit.append(self._stage, "run_failed", data={"reason": self._redact(str(error))})
@@ -346,7 +383,7 @@ class FrontierPipeline:
             self._event("guardrail_block", {"reason": "Unsafe model response"})
             current = self.monitor.snapshot()["guardrail_blocks"]
             self.monitor.update(guardrail_blocks=current + 1)
-            raise ValueError(f"{self._stage} response failed deterministic guardrails")
+            raise _ModelResponseBlocked(f"{self._stage} response failed deterministic guardrails")
         self._event("llm_received", {"model": response.model, "finish_reason": response.finish_reason})
         return result
 
@@ -465,16 +502,30 @@ class FrontierPipeline:
         self._alive(f"commit:{path.name}")
         atomic_write(path, data, exclusive=True)
 
+    def _quarantine_no_sources(self, output, run_id, report):
+        reason = "QUARANTINED_NO_CLEAN_SOURCES"
+        self._write_packet_file(output / "evidence_packet.json", {
+            "run_id": run_id, "backend": self.config.backend, "model": self.config.model,
+            "clean_sources": [], "verified_quotes": [], "evidence": {}, **_quarantine_evidence(report),
+        })
+        self._event("run_quarantined", {"reason": reason, "sources": report.quarantined_sources})
+        verified, _ = self.audit.read_verified()
+        if not verified.ok or not verified.entries:
+            raise RuntimeError("Quarantine audit chain did not verify")
+        receipt = output / "receipt.json"
+        self._write_packet_file(receipt, {
+            "run_id": run_id, "status": "QUARANTINED", "reason": reason, "cost_usd": 0.0,
+            "llm_calls": 0, "audit_path": str(self.audit.path), "audit_head_hash": verified.head_hash,
+        })
+        self._alive("complete quarantine receipt")
+        self.monitor.update(status="QUARANTINED")
+        return receipt
+
     def _deliver(self, output, run_id, report, selected, quotes, inquiry, evidence, arguments,
                  draft, voice):
         cfg = self.config
         usable = [source for source in report.sources if source.status != "QUARANTINED"]
         selected_ids = {source.source_id for source in selected}
-
-        def provenance(source):
-            return {name: getattr(source, name) for name in (
-                "source_id", "rel_path", "media_type", "sha256", "raw_size", "status",
-            )}
 
         lines = [f"- [{s.source_id}] `{_md_literal(s.rel_path)}` · SHA-256 `{s.sha256}`"
                  for s in selected]
@@ -482,15 +533,10 @@ class FrontierPipeline:
                  "## Sources & Provenance\n\n" + "\n".join(lines) + "\n")
         packet = {
             "run_id": run_id, "backend": cfg.backend, "model": self._usage[-1].model,
-            "clean_sources": [{**provenance(s), "selected": s.source_id in selected_ids}
+            "clean_sources": [{**_provenance(s), "selected": s.source_id in selected_ids}
                               for s in usable],
             "verified_quotes": [{"quote_id": quote_id, **quote} for quote_id, quote in quotes.items()],
-            "quarantined_sources": [{**provenance(s), "anomalies": s.anomalies,
-                                     "anomaly_rule_ids": _rule_ids(s.anomalies),
-                                     "guardrail_findings": s.guardrail_findings,
-                                     "guardrail_rule_ids": _rule_ids(s.guardrail_findings)}
-                                    for s in report.sources if s.status == "QUARANTINED"],
-            "counts": {key: value for key, value in vars(report).items() if key != "sources"},
+            **_quarantine_evidence(report),
             "evidence": evidence,
         }
         self._write_packet_file(output / "draft.md", essay)

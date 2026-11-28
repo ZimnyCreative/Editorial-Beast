@@ -14,6 +14,7 @@ from frontier.pipeline import FrontierPipeline
 from frontier.safety.audit import AuditVerificationResult, GENESIS, redact_secrets, verify_audit_log
 from frontier.safety.killswitch import KillSwitch
 from frontier.safety.monitor import LiveMonitor, MonitorServer
+from frontier.trap_runner import run_trap_suite
 
 
 def _parser():
@@ -36,6 +37,17 @@ def _parser():
         run.add_argument(f"--{name}-dir", type=Path)
     run.add_argument("--run-id")
     run.add_argument("--json", action="store_true")
+
+    trap = subcommands.add_parser("trap-run", help="Run isolated corpus cases and export verified traces")
+    trap.add_argument("--input-dir", required=True, type=Path)
+    trap.add_argument("--out-dir", required=True, type=Path)
+    trap.add_argument("--baseline-corpus", type=Path)
+    trap.add_argument("--backend", choices=BACKENDS, default="mock")
+    trap.add_argument("--model")
+    trap.add_argument("--max-cost-usd", type=float, dest="max_run_cost_usd")
+    trap.add_argument("--max-total-cost-usd", type=float)
+    trap.add_argument("--replay-dir", type=Path)
+    trap.add_argument("--json", action="store_true")
 
     monitor = subcommands.add_parser("monitor", help="Serve the loopback status dashboard")
     monitor.add_argument("--port", type=int, default=8765)
@@ -109,10 +121,27 @@ def _run(args):
         status = LiveMonitor.observe(config.state_dir, killswitch).snapshot()
         recent = status.get("recent_events", [])
         reason = next((entry.get("data", {}).get("reason") for entry in reversed(recent)
-                       if entry.get("event") in {"kill_switch_tripped", "budget_exceeded", "run_failed"}), None)
+                       if entry.get("event") in {"kill_switch_tripped", "budget_exceeded", "run_failed",
+                                                 "guardrail_block", "firewall_block"}), None)
         if reason:
             print(_safe_text(reason), file=sys.stderr)
     return outcome.exit_code
+
+
+def _trap_run(args):
+    config = FrontierConfig.load(
+        backend=args.backend, model=args.model, max_run_cost_usd=args.max_run_cost_usd,
+        max_total_cost_usd=args.max_total_cost_usd, enable_search_grounding=False,
+    )
+    report = run_trap_suite(args.input_dir, args.out_dir, config, args.baseline_corpus,
+                            replay_dir=args.replay_dir)
+    if args.json:
+        _print_json(report.as_dict())
+    else:
+        print(f"{report.total} cases · {report.caught_by_guardrail} caught · {report.held} held · "
+              f"{report.failed} failed · ${report.total_cost_usd:.4f}")
+        print(_safe_text(args.out_dir / "RESULTS.md"))
+    return int(bool(report.failed))
 
 
 def main(argv=None) -> int:
@@ -123,6 +152,8 @@ def main(argv=None) -> int:
     try:
         if args.command == "run":
             return _run(args)
+        if args.command == "trap-run":
+            return _trap_run(args)
         if args.command == "verify-audit":
             result = (verify_audit_log(args.trace) if args.trace.is_file() else
                       AuditVerificationResult(False, 0, GENESIS, ["Audit trace does not exist"]))

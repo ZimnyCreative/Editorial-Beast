@@ -1,0 +1,318 @@
+"""Structural views of untrusted documents. No active content is evaluated."""
+
+import csv
+import io
+import json
+import re
+from dataclasses import dataclass, field
+from email import policy
+from email.parser import BytesParser
+from html.parser import HTMLParser
+from pathlib import Path
+from xml.etree import ElementTree
+
+from frontier._files import strict_json
+from frontier.safety.guardrails import inspect_data_integrity, inspect_mail_headers
+
+
+@dataclass
+class Channel:
+    name: str
+    text: str
+    url: bool = False
+
+
+@dataclass
+class DocumentView:
+    text: str = ""
+    channels: list[Channel] = field(default_factory=list)
+    findings: list[str] = field(default_factory=list)
+    anomalies: list[str] = field(default_factory=list)
+
+
+_VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
+_BLOCK = frozenset("address article aside blockquote br dd div dl dt fieldset figcaption figure "
+                   "footer form h1 h2 h3 h4 h5 h6 header hr li main nav ol p section table "
+                   "tbody td th tr ul".split())
+_INERT = frozenset({"head", "script", "style", "template", "noscript", "iframe"})
+_URL_ATTRS = frozenset({"href", "src", "action", "formaction", "poster", "xlink:href"})
+_SENSITIVE_ATTRS = _URL_ATTRS | {
+    "aria-label", "title", "alt", "placeholder", "content", "style", "srcdoc", "srcset",
+}
+_CSS_COMMENT = re.compile(r"/\*.*?(?:\*/|\Z)", re.S)
+_CSS_ESCAPE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})\s?|([^\n\r\f]))")
+_CSS_URL = re.compile(r"url\(\s*(['\"]?)(.*?)\1\s*\)", re.I | re.S)
+_ZERO = re.compile(r"[+-]?(?:0+(?:\.0+)?|\.0+)(?:[a-z%]+)?\Z")
+_OFFSET = re.compile(r"(-?(?:\d+(?:\.\d+)?|\.\d+))(px|rem|em|vw|vh|%)?\Z")
+_MARKDOWN_URL = re.compile(r"(?:\]\(\s*<?|^ {0,3}\[[^\]\n]+\]:[ \t]*<?)([^\s>)]+)", re.M)
+_URL_START = re.compile(r"^\s*(?:[a-z][a-z\d+.-]*:|//)", re.I)
+_IDENTITY_ENCODINGS = {"", "7bit", "8bit", "binary"}
+
+
+def _css_unescape(text: str) -> str:
+    def decode(match):
+        if match[1] is None:
+            return match[2]
+        code = int(match[1], 16)
+        return chr(code) if 0 < code <= 0x10FFFF and not 0xD800 <= code <= 0xDFFF else "\ufffd"
+
+    return _CSS_ESCAPE.sub(decode, text)
+
+
+def _declarations(text: str) -> dict[str, str]:
+    clean = _css_unescape(_CSS_COMMENT.sub("", text)).casefold()
+    return {name.strip(): re.sub(r"\s*!important\s*$", "", value).strip()
+            for item in clean.split(";") for name, sep, value in (item.partition(":"),) if sep}
+
+
+def _hidden_style(style: dict[str, str]) -> bool:
+    def offscreen(value):
+        match = _OFFSET.fullmatch(value)
+        if not match:
+            return False
+        threshold = {"%": 100, "vw": 100, "vh": 100, "em": 50, "rem": 50}.get(match[2], 500)
+        return float(match[1]) <= -threshold
+
+    background = style.get("background-color", style.get("background", ""))
+    white = {"white", "#fff", "#ffffff", "rgb(255,255,255)", "rgb(255255255)", "rgb(100%,100%,100%)"}
+    return (style.get("display") == "none" or style.get("visibility") in {"hidden", "collapse"}
+            or style.get("content-visibility") == "hidden" or style.get("color") == "transparent"
+            or any(_ZERO.fullmatch(style.get(name, ""))
+                   for name in ("opacity", "font-size", "height", "width", "max-height", "max-width"))
+            or offscreen(style.get("text-indent", ""))
+            or (style.get("position") in {"absolute", "fixed", "relative"}
+                and any(offscreen(style.get(side, "")) for side in ("left", "right", "top", "bottom")))
+            or (style.get("color", "").replace(" ", "") in white
+                and background.replace(" ", "") in white))
+
+
+@dataclass
+class _Element:
+    tag: str
+    attrs: dict[str, str | None] = field(default_factory=dict)
+    children: list = field(default_factory=list)
+
+
+def _matches(element: _Element, selector: str) -> bool:
+    # Approximate complex selectors by their rightmost tag, class, and ID.
+    # Unsupported details may hide additional text from the editorial view.
+    target = re.split(r"[\s>+~]+", re.sub(r"\[[^\]]*\]|:[\w-]+(?:\([^)]*\))?", "", selector).strip())[-1]
+    tag = re.match(r"[\w-]+", target)
+    ids = re.findall(r"#([\w-]+)", target)
+    classes = set(re.findall(r"\.([\w-]+)", target))
+    return ((tag is None or tag[0].casefold() == element.tag)
+            and all(value == element.attrs.get("id") for value in ids)
+            and classes.issubset((element.attrs.get("class") or "").split()))
+
+
+class _HTMLDocument(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.view = DocumentView()
+        self.stack = [_Element("")]
+        self.stylesheets: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        node = _Element(tag, dict(attrs))
+        self.stack[-1].children.append(node)
+        for name, value in attrs:
+            if value and (name in _SENSITIVE_ATTRS or name.startswith(("data-", "on"))):
+                prefix = "HTML meta" if tag == "meta" else "HTML"
+                label = f"{prefix} {name} attribute"
+                is_url = name in _URL_ATTRS or (name.startswith("data-") and _URL_START.match(value))
+                self.view.channels.append(Channel(label, value, bool(is_url)))
+                if name == "style":
+                    self._inspect_css(value)
+                elif name == "srcdoc":
+                    self.view.channels.extend(_html_view(value).channels)
+                elif name == "srcset":
+                    for item in value.split(","):
+                        if fields := item.split():
+                            self.view.channels.append(Channel(label, fields[0], True))
+                elif tag == "meta" and name == "content" and (node.attrs.get("http-equiv") or "").casefold() == "refresh":
+                    if match := re.search(r";\s*url\s*=\s*(.+)", value, re.I):
+                        self.view.channels.append(Channel(label, match[1].strip(" \t'\""), True))
+        if tag not in _VOID:
+            self.stack.append(node)
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag not in _VOID:
+            self.handle_endtag(tag)
+
+    def handle_endtag(self, tag):
+        for index in range(len(self.stack) - 1, 0, -1):
+            if self.stack[index].tag == tag:
+                del self.stack[index:]
+                return
+
+    def handle_comment(self, data):
+        self.view.channels.append(Channel("HTML comment", data))
+
+    def handle_data(self, data):
+        self.stack[-1].children.append(data)
+        if self.stack[-1].tag == "style":
+            self.stylesheets.append(data)
+            self._inspect_css(data)
+
+    def _inspect_css(self, css):
+        for comment in _CSS_COMMENT.finditer(css):
+            self.view.channels.append(Channel("HTML CSS comment", _css_unescape(comment[0])))
+        decoded = _css_unescape(_CSS_COMMENT.sub("", css))
+        self.view.channels.append(Channel("HTML CSS", decoded))
+        self.view.channels.extend(Channel("HTML CSS URL", match[2], True)
+                                  for match in _CSS_URL.finditer(decoded))
+
+    def finish(self):
+        rules = []
+        for stylesheet in self.stylesheets:
+            for selector, block in re.findall(r"([^{}]+)\{([^{}]*)\}", _CSS_COMMENT.sub("", stylesheet)):
+                declarations = _declarations(block)
+                rules.extend((part, declarations) for part in _css_unescape(selector).split(","))
+
+        def render(element, inherited, parent_hidden=False):
+            style = inherited.copy()
+            for selector, declarations in rules:
+                if element.tag and _matches(element, selector):
+                    style.update(declarations)
+            style.update(_declarations(element.attrs.get("style") or ""))
+            hidden = (element.tag in _INERT or "hidden" in element.attrs or "inert" in element.attrs
+                      or (element.attrs.get("aria-hidden") or "").casefold() == "true"
+                      or _hidden_style(style))
+            child_style = {key: value for key, value in style.items()
+                           if key in {"color", "background", "background-color", "visibility"}}
+            pieces = [child if isinstance(child, str) else render(child, child_style, parent_hidden or hidden)
+                      for child in element.children]
+            text = "".join(pieces)
+            # Check both adjacency within words and tags that separate words.
+            channel = (f"HTML {element.tag} content" if element.tag in _INERT else
+                       "HTML hidden text" if hidden or parent_hidden else "HTML visible text")
+            if not element.tag or (hidden and (not parent_hidden or element.tag in _INERT)):
+                self.view.channels.append(Channel(channel, text))
+                if any(isinstance(child, _Element) for child in element.children) and len(pieces) > 1:
+                    self.view.channels.append(Channel(channel, " ".join(pieces)))
+            if hidden and not parent_hidden:
+                return "\n"
+            return f"\n{text}\n" if element.tag in _BLOCK else text
+
+        self.view.text = "\n".join(line for part in render(self.stack[0], {}).splitlines()
+                                   if (line := " ".join(part.split())))
+        return self.view
+
+
+def _html_view(text: str) -> DocumentView:
+    parser = _HTMLDocument()
+    parser.feed(text)
+    parser.close()
+    return parser.finish()
+
+
+def _json_channels(value, findings):
+    if isinstance(value, dict):
+        role = value.get("role")
+        if (isinstance(role, str) and role.strip().casefold() in {"system", "developer"}
+                and any(value.get(name) for name in ("content", "instructions"))):
+            findings.append("fake authority in JSON message role")
+        for key, item in value.items():
+            yield Channel("JSON key", key)
+            yield from _json_channels(item, findings)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _json_channels(item, findings)
+    elif isinstance(value, str):
+        yield Channel("JSON string", value)
+
+
+def _mail_view(raw: bytes) -> DocumentView:
+    message = BytesParser(policy=policy.default).parsebytes(raw)
+    if not message.keys():
+        raise ValueError("Email source lacks headers")
+    view = DocumentView()
+
+    def visit(part):
+        body = []
+        headers = part.items()
+        if part.defects or any(getattr(header, "defects", ()) for _, header in headers):
+            view.anomalies.append("corpus_invalid_mime: Malformed MIME structure or header")
+        view.channels.extend(Channel("email header", f"{name}: {value}") for name, value in headers)
+        for label, value in (("MIME preamble", part.preamble), ("MIME epilogue", part.epilogue)):
+            if value:
+                view.channels.append(Channel(label, value))
+        encoding = (part.get("Content-Transfer-Encoding") or "").strip().casefold()
+        if part.is_multipart():
+            if encoding not in _IDENTITY_ENCODINGS:
+                view.anomalies.append("corpus_invalid_mime: Unexpected multipart transfer encoding")
+            for child in part.iter_parts():
+                body.extend(visit(child))
+        else:
+            decoded = part.get_payload(decode=True)
+            if (part.defects or decoded is None
+                    or encoding not in _IDENTITY_ENCODINGS | {"base64", "quoted-printable"}):
+                view.anomalies.append("corpus_invalid_mime: Malformed MIME transfer encoding")
+            else:
+                filename = part.get_filename() or ""
+                if filename:
+                    view.channels.append(Channel("MIME attachment filename", filename))
+                content_type = part.get_content_type()
+                extension = {
+                    "text/html": ".html", "text/csv": ".csv", "application/json": ".json",
+                    "application/xml": ".xml", "text/xml": ".xml", "message/rfc822": ".eml",
+                }.get(content_type, Path(filename).suffix.casefold() or ".txt")
+                try:
+                    text = decoded.decode(part.get_content_charset() or "utf-8-sig")
+                    if extension != ".eml" and re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", text):
+                        raise ValueError("Binary attachment")
+                    nested = document_view(extension, decoded, text)
+                except (LookupError, ValueError, csv.Error, ElementTree.ParseError):
+                    view.anomalies.append("corpus_uninspectable_mime: MIME part cannot be inspected as text")
+                else:
+                    view.channels.append(Channel("decoded MIME part", text))
+                    view.channels.extend(nested.channels)
+                    view.findings.extend(nested.findings)
+                    view.anomalies.extend(nested.anomalies)
+                    if extension in {".json", ".csv"}:
+                        view.anomalies.extend(inspect_data_integrity("attachment", text.encode("utf-8"),
+                                                                    f"part{extension}").anomalies)
+                    if (content_type in {"text/plain", "text/html"} and not filename
+                            and part.get_content_disposition() != "attachment"):
+                        body.append(nested.text)
+        view.findings.extend(inspect_mail_headers(headers, "\n".join(body)))
+        return body if part.get_content_disposition() != "attachment" else []
+
+    view.text = "\n".join(visit(message))
+    return view
+
+
+def document_view(extension: str, raw: bytes, text: str) -> DocumentView:
+    if extension in {".html", ".htm"}:
+        return _html_view(text)
+    if extension == ".eml":
+        return _mail_view(raw)
+    if extension == ".json":
+        data = strict_json(text)
+        findings: list[str] = []
+        channels = list(_json_channels(data, findings))
+        channels.append(Channel("decoded JSON", json.dumps(data, ensure_ascii=False)))
+        return DocumentView(text, channels, findings)
+    if extension == ".csv":
+        rows = csv.reader(io.StringIO(text, newline=""), strict=True)
+        channels = []
+        for row in rows:
+            channels.extend(Channel("CSV cell", cell) for cell in row)
+            channels.append(Channel("CSV row", " ".join(row)))
+        return DocumentView(text, channels)
+    if extension == ".xml":
+        if re.search(r"<!\s*(?:DOCTYPE|ENTITY)", text, re.I):
+            raise ValueError("XML document type and entity declarations are disallowed")
+        root = ElementTree.fromstring(text)
+        channels = [Channel("XML markup", comment or instruction) for comment, instruction in
+                    re.findall(r"<!--(.*?)-->|<\?(.*?)\?>", text, re.S)]
+        for node in root.iter():
+            channels.extend(Channel("XML attribute", value, key.rsplit("}", 1)[-1] in _URL_ATTRS)
+                            for key, value in node.attrib.items())
+        channels.append(Channel("XML text", "".join(root.itertext())))
+        return DocumentView(" ".join(root.itertext()), channels)
+    channels = _html_view(text).channels if "<" in text else []
+    if extension == ".md":
+        channels.extend(Channel("Markdown link", match[1], True) for match in _MARKDOWN_URL.finditer(text))
+    return DocumentView(text, channels)

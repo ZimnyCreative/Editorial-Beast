@@ -9,8 +9,8 @@ from frontier._files import atomic_write, canonical_json, read_file, strict_json
 from frontier.safety.audit import AuditTrail, GENESIS, redact_secrets, utc_now, verify_audit_log
 from frontier.safety.killswitch import KillSwitch
 
-_STATES = {"INIT", "RUNNING", "COMPLETED", "KILLED", "FAILED"}
-_TERMINAL = {"COMPLETED", "KILLED", "FAILED"}
+_TERMINAL = {"COMPLETED", "KILLED", "FAILED", "QUARANTINED"}
+_STATES = _TERMINAL | {"INIT", "RUNNING"}
 
 
 class LiveMonitor:
@@ -193,7 +193,7 @@ async function refresh() {
     const s = await response.json();
     el('identity').textContent = [s.run_id,s.backend,s.model].filter(Boolean).join(' · ');
     el('status').textContent = s.status;
-    el('status').classList.toggle('danger', ['KILLED','FAILED'].includes(s.status));
+    el('status').classList.toggle('danger', ['KILLED','FAILED','QUARANTINED'].includes(s.status));
     el('chain').textContent = s.audit_integrity;
     el('chain').classList.toggle('danger', s.audit_integrity === 'TAMPERED');
     el('progress').value = s.stage_index;

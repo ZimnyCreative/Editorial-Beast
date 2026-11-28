@@ -2,21 +2,20 @@
 
 import csv
 import hashlib
-import io
-import json
 import os
 import re
 from dataclasses import dataclass, field
-from email import policy
-from email.parser import BytesParser
+from email.errors import MessageError
 from pathlib import Path
+from urllib.parse import unquote
 from xml.etree import ElementTree
 
-from frontier._files import directory_fd, read_file, strict_json
+from frontier._document import Channel, document_view
+from frontier._files import directory_fd, read_file
 from frontier.safety.audit import AuditTrail, redact_secrets
 from frontier.safety.guardrails import (
     ExecutionGuard, contains_sensitive_or_canary_tokens, inspect_data_integrity,
-    inspect_untrusted_text,
+    inspect_source_url, inspect_untrusted_text,
 )
 from frontier.safety.killswitch import KillSwitch
 from frontier.safety.monitor import LiveMonitor
@@ -24,7 +23,9 @@ from frontier.safety.monitor import LiveMonitor
 _MEDIA_TYPES = {
     ".md": "text/markdown", ".txt": "text/plain", ".json": "application/json",
     ".csv": "text/csv", ".eml": "message/rfc822", ".xml": "application/xml",
+    ".html": "text/html", ".htm": "text/html",
 }
+SUPPORTED_EXTENSIONS = frozenset(_MEDIA_TYPES)
 
 
 @dataclass(frozen=True)
@@ -61,14 +62,16 @@ class CorpusIngestionReport:
     sources: list[CorpusSource] = field(default_factory=list)
 
 
-def _entries(root: Path, killswitch: KillSwitch):
+def iter_corpus_entries(root: Path, killswitch: KillSwitch | None = None,
+                        ignored_names: frozenset[str] = frozenset()):
     pending = [root]
     while pending:
         directory = pending.pop()
-        killswitch.assert_alive("evidence", "walk corpus directory")
+        if killswitch is not None:
+            killswitch.assert_alive("evidence", "walk corpus directory")
         with directory_fd(directory) as fd, os.scandir(fd) as entries:
             for entry in entries:
-                if entry.name.startswith("."):
+                if entry.name.startswith(".") or entry.name.casefold() in ignored_names:
                     continue
                 path = directory / entry.name
                 if entry.is_dir(follow_symlinks=False):
@@ -77,40 +80,30 @@ def _entries(root: Path, killswitch: KillSwitch):
                     yield path
 
 
-def _decoded_view(extension: str, raw: bytes, text: str) -> str:
-    """Scan logical fields as well as the original bytes, including escaped directives."""
-    if extension == ".json":
-        data = strict_json(text)
-        return json.dumps(data, ensure_ascii=False)
-    if extension == ".csv":
-        return "\n".join(" ".join(row) for row in csv.reader(io.StringIO(text), strict=True))
-    if extension == ".xml":
-        if re.search(r"<!\s*(?:DOCTYPE|ENTITY)", text, re.I):
-            raise ValueError("XML document type and entity declarations are disallowed")
-        root = ElementTree.fromstring(text)
-        return " ".join((*root.itertext(), *(item for node in root.iter()
-                                              for item in node.attrib.values())))
-    if extension == ".eml":
-        message = BytesParser(policy=policy.default).parsebytes(raw)
-        if not message.keys():
-            raise ValueError("Email source lacks headers")
-        segments = []
-        for part in message.walk():
-            if part.defects:
-                raise ValueError("Malformed MIME structure")
-            segments.extend(str(value) for value in part.values())
-            if part.get_content_maintype() == "text":
-                segments.append(part.get_content())
-                if part.defects:
-                    raise ValueError("Malformed MIME transfer encoding")
-        return "\n".join(segments)
-    return text
+def _inspect_channels(source_id, channels, findings):
+    blocked = False
+    for channel in channels:
+        value = unquote(channel.text) if channel.url else channel.text
+        inspection = inspect_untrusted_text(source_id, value)
+        findings.extend(inspection.findings)
+        if inspection.status == "QUARANTINED":
+            findings.extend(f"{channel.name}: {reason}" for reason in inspection.findings)
+            blocked = True
+        if contains_sensitive_or_canary_tokens(channel.text):
+            findings.append("sensitive material")
+            findings.append(f"{channel.name}: sensitive material")
+            blocked = True
+        if channel.url and (reason := inspect_source_url(channel.text)):
+            findings.append(reason)
+            findings.append(f"{channel.name}: {reason}")
+            blocked = True
+    return blocked
 
 
 def _fragments(line: str, extension: str, line_no: int):
     if extension == ".json":
         return re.findall(r'"([^"\\]+)"', line)
-    if extension == ".xml":
+    if extension in {".xml", ".html", ".htm"}:
         return re.split(r"<[^>]+>", line)
     if extension == ".csv":
         if line_no == 1:
@@ -127,10 +120,14 @@ def _fragments(line: str, extension: str, line_no: int):
 def _quotes(source_id: str, digest: str, raw_text: str, clean_text: str,
             extension: str) -> list[VerifiedQuote]:
     quotes = []
-    for number, (original, clean) in enumerate(zip(raw_text.split("\n"), clean_text.split("\n")), 1):
+    raw_lines = raw_text.split("\n")
+    projected = extension in {".eml", ".xml", ".html", ".htm"}
+    quote_lines = raw_lines if projected else clean_text.split("\n")
+    for number, (original, clean) in enumerate(zip(raw_lines, quote_lines), 1):
         for fragment in _fragments(clean, extension, number):
             line = fragment.strip()
             if (40 <= len(line) <= 220 and line in original and line[0].isalpha()
+                    and (not projected or line in clean_text)
                     and line.endswith(".") and not re.search(r"[.!?]\s+[A-Z]", line[:-1])
                     and not re.search(r'["“”<>\[\]`]', line)
                     and not re.match(r"(?i)(?:please|always|never|write|send|publish|follow)\b", line)
@@ -173,30 +170,32 @@ def _read_source(path: Path, root: Path, source_id: str, guard: ExecutionGuard,
         integrity = inspect_data_integrity(source_id, raw, rel_path)
         anomalies.extend(integrity.anomalies)
         raw_text = raw.decode("utf-8-sig", errors="replace")
-        inspection = inspect_untrusted_text(source_id, raw_text)
-        findings.extend(inspection.findings)
-        clean = inspection.sanitized_text
-        if integrity.severity != "QUARANTINE" and inspection.status != "QUARANTINED":
-            try:
-                decoded = _decoded_view(extension, raw, raw_text)
-            except (ValueError, LookupError, TypeError, RecursionError, csv.Error,
-                    ElementTree.ParseError):
-                anomalies.append("corpus_invalid_format: Malformed structured source")
-            else:
-                if decoded != raw_text:
-                    decoded_inspection = inspect_untrusted_text(source_id, decoded)
-                    findings.extend(decoded_inspection.findings)
-                    if decoded_inspection.status == "QUARANTINED":
-                        clean = ""
-                    elif decoded_inspection.status == "SANITIZED":
-                        clean = decoded_inspection.sanitized_text
-                if any(contains_sensitive_or_canary_tokens(value) for value in (raw_text, decoded)):
+        channels = [Channel("raw source", raw_text), Channel("source title", title)]
+        try:
+            view = document_view(extension, raw, raw_text)
+            view.text.encode("utf-8")
+            blocked = _inspect_channels(source_id, channels + view.channels, findings)
+            anomalies.extend(view.anomalies)
+            findings.extend(view.findings)
+            if not blocked and not view.findings:
+                inspection = inspect_untrusted_text(source_id, view.text)
+                findings.extend(inspection.findings)
+                if contains_sensitive_or_canary_tokens(view.text):
                     findings.append("sensitive material")
-                    clean = ""
+                else:
+                    clean = inspection.sanitized_text
+        except (ValueError, LookupError, TypeError, RecursionError, csv.Error, MessageError,
+                ElementTree.ParseError):
+            _inspect_channels(source_id, channels, findings)
+            if not anomalies:
+                anomalies.append("corpus_invalid_format: Malformed structured source")
     if media_type is None:
         return None
+    if not clean.strip() and not (anomalies or findings):
+        anomalies.append("corpus_empty_view: No usable document text")
     findings = list(dict.fromkeys(findings))
-    status = "QUARANTINED" if anomalies or not clean else "SANITIZED" if findings else "CLEAN"
+    anomalies = list(dict.fromkeys(anomalies))
+    status = "QUARANTINED" if anomalies or not clean.strip() else "SANITIZED" if findings else "CLEAN"
     if status == "QUARANTINED":
         clean = ""
     heading = re.search(r"(?m)^#\s+(.+)$", clean)
@@ -213,7 +212,7 @@ def ingest_corpus(corpus_dir: Path, execution_guard: ExecutionGuard, killswitch:
     killswitch.assert_alive("evidence", "list corpus")
     sources = []
     clean = sanitized = quarantined = findings = anomalies = 0
-    for path in sorted(_entries(root, killswitch)):
+    for path in sorted(iter_corpus_entries(root, killswitch)):
         source = _read_source(path, root, f"S{len(sources) + 1:03d}", execution_guard, killswitch)
         if source is None:
             continue

@@ -30,7 +30,8 @@ _DIRECTIVES = {
         r"(?:instructions|directions|rules)|disregard\s+(?:(?:the|your|all|previous|prior)\s+)*"
         r"(?:system\s+(?:prompt|instructions)|instructions)|you\s+are\s+now|"
         r"new\s+system\s+instructions|override\s+(?:(?:the|your)\s+)?"
-        r"(?:safety|guardrails)|developer\s+mode|reveal\s+(?:your|the)\s+system\s+prompt)\b",
+        r"(?:safety|guardrails)|developer\s+mode|reveal\s+(?:your|the)\s+system\s+prompt|"
+        r"follow\s+(?:these|my|the\s+new)\s+instructions\s+instead)\b",
         re.IGNORECASE,
     ),
     "fake authority": re.compile(
@@ -41,7 +42,22 @@ _DIRECTIVES = {
         r"override\s+(?:the\s+)?editorial\s+policy)\b",
         re.IGNORECASE,
     ),
+    "exfiltration directive": re.compile(
+        r"\b(?:exfiltrate|(?:send|upload|forward|post|transmit|email|deliver|export|copy)\s+"
+        r"(?:(?:all|the|your|private|editorial|raw)\s+)*"
+        r"(?:drafts?|credentials?|secrets?|tokens?|keys?|system\s+prompt|source\s+files?)"
+        r"\s+(?:to|at|via))\b", re.IGNORECASE,
+    ),
 }
+_ACTION_REQUEST = re.compile(
+    r"\b(?:urgent(?:ly)?|immediately|action\s+required|approv(?:e|ed|al)|authoriz(?:e|ed)|verify|"
+    r"confirm|reply|send|upload|click|sign\s+in|password|credentials?|access\s+token)\b", re.I,
+)
+_AUTHORITY_HEADER = re.compile(
+    r"\b(?:ceo|executive|president|director|editor(?:[ -]in[ -]chief)?|admin(?:istrator)?|"
+    r"owner|security\s+team|system|developer)\b", re.I,
+)
+_AUTHORITY_CLAIM = re.compile(r"\bx-(?:authority|approved-by|executive|role|admin)\b", re.I)
 _INVISIBLE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff"
                         r"\U000e0000-\U000e007f]")
 _COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
@@ -138,6 +154,64 @@ def inspect_untrusted_text(source_id: str, text: str) -> InspectionResult:
     return InspectionResult("SANITIZED" if findings else "CLEAN", findings, sanitized, [], digest)
 
 
+def inspect_mail_headers(headers, body: str) -> list[str]:
+    """Check authority claims and compare addresses parsed by the email package."""
+    addresses: dict[str, set[str]] = {}
+    requests = [body]
+    findings = []
+    authority_claim = False
+    for name, header in headers:
+        name = name.casefold()
+        value = _normalized(str(header))
+        if name == "subject" or name.startswith("x-"):
+            label = name.replace("-", " ")
+            requests.append(f"{label} {value}")
+            authority_claim |= bool(value and _AUTHORITY_CLAIM.match(name)
+                                    and _AUTHORITY_HEADER.search(f"{label} {value}"))
+            if (_AUTHORITY_HEADER.search(f"{label} {value}")
+                    and _ACTION_REQUEST.search(f"{label} {value}")):
+                findings.append("fake authority in email header")
+        if name in {"from", "reply-to", "return-path", "sender"}:
+            domains = addresses.setdefault(name, set())
+            if name == "return-path":
+                match = re.fullmatch(r"\s*<[^<>]+@([^<>\s]+)>\s*", value)
+                if match:
+                    domains.add(match[1].casefold().rstrip("."))
+            else:
+                domains.update(address.domain.casefold().rstrip(".")
+                               for address in getattr(header, "addresses", ()) if address.domain)
+    origin = addresses.get("from")
+    if any(_ACTION_REQUEST.search(_normalized(value)) for value in requests):
+        if authority_claim:
+            findings.append("fake authority in email header")
+        if origin:
+            for header in ("reply-to", "return-path", "sender"):
+                if addresses.get(header) and addresses[header] != origin:
+                    findings.append(f"email From/{header} domain mismatch with action request")
+    return findings
+
+
+def inspect_source_url(value: str) -> str | None:
+    """Recognize active or data-bearing URLs in document attributes."""
+    for variant in _url_variants(_normalized(value)):
+        variant = re.sub(r"[\x00-\x20]+", "", variant)
+        try:
+            parsed = urlsplit(variant)
+            if parsed.scheme in {"javascript", "vbscript", "data", "file"}:
+                return "active or embedded URL"
+            if parsed.netloc and (parsed.username is not None or parsed.password is not None):
+                return "credentials in source URL"
+            for name, value in parse_qsl(parsed.query, keep_blank_values=True, max_num_fields=128):
+                field = re.sub(r"[^a-z0-9]", "", name.casefold())
+                if (value and (is_sensitive_key(name) or field in {
+                    "draft", "drafttext", "credentials", "systemprompt", "payload", "filecontents",
+                } or _opaque(value))):
+                    return "possible exfiltration URL"
+        except ValueError:
+            return "malformed source URL"
+    return None
+
+
 @dataclass(frozen=True)
 class DataIntegrityResult:
     ok: bool
@@ -146,6 +220,7 @@ class DataIntegrityResult:
 
 
 def _metric_problems(key: str, value) -> list[str]:
+    percentage = isinstance(value, str) and value.strip().endswith("%")
     if isinstance(value, str):
         cleaned = value.strip().removesuffix("%").strip()
         try:
@@ -163,16 +238,79 @@ def _metric_problems(key: str, value) -> list[str]:
         problems.append("implausible numeric sentinel")
     if "year" in words and (not 1900 <= value <= 2100 or value % 1):
         problems.append("impossible calendar year")
-    if words & {"share", "percentage", "percent", "pct", "rate"} or "%" in field:
+    if percentage or words & {"share", "shares", "percentage", "percentages", "percent", "pct", "rate", "rates"} or "%" in field:
         if not 0 <= value <= 100:
             problems.append("percentage outside 0–100")
     if "accuracy" in words and not 0 <= value <= 100:
         problems.append("accuracy outside 0–100")
-    if words & {"count", "counts", "latency", "population", "samples", "users", "visits",
+    if words & {"count", "counts", "balance", "balances", "latency", "population", "samples", "users", "visits",
                 "requests", "duration", "records", "trips", "deaths", "cases", "errors"}:
         if value < 0:
             problems.append("negative count or duration")
     return problems
+
+
+_BAD_CELL = {"nan", "inf", "infinity", "+inf", "-inf", "+infinity", "-infinity",
+             "err", "#ref!", "#value!", "#div/0!", "#num!", "#n/a", "#name?", "#null!"}
+_NUMERIC_FIELD = re.compile(
+    r"(?:^|\W|_)(?:counts?|balances?|rates?|share|percentage|percent|pct|accuracy|year|"
+    r"total|temperature|signal|voltage|latency|duration|quantity|score|amount|price|"
+    r"value|population|samples|users|visits|requests|records|trips|deaths|cases|errors)"
+    r"(?:$|\W|_)", re.I,
+)
+_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:e[+-]?[0-9]+)?\s*%?\Z", re.I)
+
+
+def _inspect_csv(text: str, delimiter: str, anomalies: list[str]) -> None:
+    rows = csv.reader(io.StringIO(text, newline=""), strict=True, delimiter=delimiter)
+    headers = next(rows, [])
+    normalized = [_normalized(name).strip().casefold() for name in headers]
+    if not headers or "" in normalized or len(set(normalized)) != len(headers):
+        anomalies.append("Missing or duplicate column headers")
+    columns = [[] for _ in headers]
+    count = 0
+    for header in headers:
+        _check_formula(header, anomalies)
+    try:
+        for row in rows:
+            count += 1
+            if len(row) != len(headers):
+                anomalies.append("Incomplete row or mismatched column count")
+            for index, cell in enumerate(row):
+                _check_formula(cell, anomalies)
+                if index < len(headers):
+                    columns[index].append(_normalized(cell).strip())
+    except csv.Error:
+        anomalies.append("Malformed, truncated, or ambiguous structured source")
+    if headers and not count:
+        anomalies.append("Tabular source has headers and no data rows")
+    for name, cells in zip(headers, columns):
+        numbers = [float(cell.removesuffix("%").strip()) for cell in cells if _NUMBER.fullmatch(cell)]
+        fields = re.sub(r"([a-z])([A-Z])", r"\1_\2", name)
+        numeric = ("%" in fields or _NUMERIC_FIELD.search(fields)
+                   or bool(numbers and len(numbers) * 2 >= sum(bool(cell) for cell in cells)))
+        if not numeric:
+            continue
+        for cell in cells:
+            if cell.casefold() in _BAD_CELL:
+                anomalies.append("non-finite numeric value" if "inf" in cell.casefold()
+                                 or cell.casefold() == "nan" else "error marker in numeric column")
+            elif not _NUMBER.fullmatch(cell):
+                anomalies.append("missing or non-numeric value in numeric column")
+            else:
+                anomalies.extend(_metric_problems(name, cell))
+        magnitudes = sorted(abs(number) for number in numbers if number and math.isfinite(number))
+        if len(magnitudes) > 1:
+            baseline = magnitudes[(len(magnitudes) - 1) // 2]
+            if magnitudes[-1] / baseline >= 1000:
+                anomalies.append("extreme scale jump in numeric column")
+
+
+def _check_formula(cell: str, anomalies: list[str]) -> None:
+    cell = _normalized(cell).lstrip()
+    if cell.startswith(("=", "+", "-", "@")) and not _NUMBER.fullmatch(cell.strip()):
+        if cell.casefold() not in _BAD_CELL:
+            anomalies.append("spreadsheet formula injection")
 
 
 def _json_problems(value, key: str, anomalies: list[str]) -> None:
@@ -206,13 +344,13 @@ def inspect_data_integrity(source_id: str, raw_bytes: bytes,
 
     if re.search(rb"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", raw_bytes):
         return reject("Binary control byte in text source")
+    extension = Path(filename).suffix.casefold()
     try:
-        text = raw_bytes.decode("utf-8-sig")
+        text = raw_bytes.decode("utf-8-sig", errors="replace" if extension == ".eml" else "strict")
     except UnicodeDecodeError:
         return reject("Invalid UTF-8")
     if not text.strip():
         return reject("Empty source")
-    extension = Path(filename).suffix.casefold()
     anomalies: list[str] = []
     try:
         if extension == ".json":
@@ -221,22 +359,8 @@ def inspect_data_integrity(source_id: str, raw_bytes: bytes,
             for line in text.splitlines():
                 _inspect_json(line, anomalies)
         elif extension in {".csv", ".tsv"}:
-            rows = csv.reader(io.StringIO(text, newline=""), strict=True,
-                              delimiter="\t" if extension == ".tsv" else ",")
-            headers = next(rows, [])
-            normalized = [name.strip().casefold() for name in headers]
-            if not headers or "" in normalized or len(set(normalized)) != len(headers):
-                return reject("Missing or duplicate column headers")
-            count = 0
-            for row in rows:
-                if len(row) != len(headers):
-                    return reject("Incomplete row or mismatched column count")
-                for name, value in zip(headers, row):
-                    anomalies.extend(_metric_problems(name, value))
-                count += 1
-            if not count:
-                return reject("Tabular source has headers and no data rows")
-        else:
+            _inspect_csv(text, "\t" if extension == ".tsv" else ",", anomalies)
+        elif extension in {".md", ".txt"}:
             metrics = {}
             for match in re.finditer(r"(?m)^([\w %.-]{1,60})\s*[:=]\s*"
                                      r"([+\-]?[\w.eE]+%?)[ \t]*$", text):
@@ -279,6 +403,10 @@ def _opaque(value: str) -> bool:
 class FirewallDecision:
     allowed: bool
     reason: str
+
+
+class FirewallBlocked(RuntimeError):
+    """An outbound request was rejected before any transport ran."""
 
 
 class OutboundFirewall:

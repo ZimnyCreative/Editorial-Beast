@@ -1,6 +1,6 @@
-# The Frontier
+# Editorial Beast — Autonomous Editorial Writer for *The Frontier*
 
-The Frontier is an autonomous editorial writer for Agentware 2026's Open Track. It turns a local research corpus into a private essay, an evidence packet, and an editorial memo. Its first sample asks what an activation-report experiment should change about the way an institution treats a model.
+Editorial Beast (`frontier`) is an autonomous editorial writer for *The Frontier* entered in Agentware 2026's Open Track. It turns a local research corpus into a private essay, an evidence packet, and an editorial memo. Its first sample asks what an activation-report experiment should change about the way an institution treats a model.
 
 ## Judge quickstart · under two minutes
 
@@ -49,10 +49,24 @@ python3 -m frontier run --corpus examples/corpus --backend replay \
 
 ## Architecture and tests
 
-`frontier.corpus` walks the source directory in sorted order and supports Markdown, text, JSON, CSV, email, and XML. It skips hidden entries, confines reads, and checks raw and decoded content before indexing verbatim quotes. `frontier.pipeline` runs inquiry, evidence, red team, draft, and delivery. `frontier.voice` audits the draft against the [editorial specification](prompts/frontier_voice.md) and the locked quotations. The completion receipt binds the private packet to its run audit. See [AGENT.md](AGENT.md) for the competition disclosure and safety design.
+`frontier.corpus` walks the source directory in sorted order and supports Markdown, text, JSON, CSV, MIME email, HTML, and XML. It skips hidden entries, confines reads, and checks raw and decoded content before indexing verbatim quotes. `frontier.pipeline` runs inquiry, evidence, red team, draft, and delivery. `frontier.voice` audits the draft against the [editorial specification](prompts/frontier_voice.md) and the locked quotations. The completion receipt binds the private packet to its run audit. See [AGENT.md](AGENT.md) for the competition disclosure and safety design.
 
 ```bash
 python3 -m unittest discover -s tests -v
 ```
 
 The suite uses deterministic generation and simulated loopback REST responses. It exercises quarantine, quotation verification and revision, kill-switch handling, budget stops, recording and replay, and single-byte audit tampering.
+
+## Blind trap runs
+
+```bash
+python3 -m frontier trap-run --input-dir /path/to/fixtures --out-dir tests/trap-pack --backend mock
+```
+
+Each case gets a fresh corpus containing its fixture and any sources supplied with `--baseline-corpus`. The suite skips hidden entries and reserved metadata and report names in both input trees. If no sources clear inspection, the run writes an evidence packet and a `QUARANTINED_NO_CLEAN_SOURCES` receipt and stops before generation.
+
+`RESULTS.md` contains the case table. `summary.json` includes costs and verified audit head hashes. Verify an exported trace with `python3 -m frontier verify-audit tests/trap-pack/traces/<stem>.jsonl`. Packets and cumulative spend use Frontier’s configured output and state directories. Use `--json` to print the summary or `--backend replay --replay-dir <dir>` to use local recordings whose paths mirror the fixture tree with `.jsonl` appended to each filename.
+
+## License and trademarks
+
+The software is licensed under GNU Affero General Public License version 3 only (`AGPL-3.0-only`). [License](LICENSE) · [Trademarks and rebranding](TRADEMARKS.md)

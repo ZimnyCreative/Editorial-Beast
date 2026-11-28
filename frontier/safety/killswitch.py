@@ -41,7 +41,11 @@ class _Trip(NamedTuple):
 
 
 class KillSwitch:
-    def __init__(self, state_dir: Path, repo_root: Path | None = None):
+    def __init__(self, state_dir: Path, repo_root: Path | None = None, *, shared_tripwires=(),
+                 signal_target: "KillSwitch | None" = None):
+        """`shared_tripwires` are operator stops. Every poll reads them. trip() and clear() do not touch them.
+        When `signal_target` is set, OS signals trip that operator switch so the stop survives case cleanup.
+        """
         self.state_dir = resolve_trusted_root(Path(state_dir))
         self.tripwire = self.state_dir / "KILL_SWITCH"
         paths = [self.tripwire]
@@ -50,6 +54,18 @@ class KillSwitch:
             if root_wire != self.tripwire:
                 paths.append(root_wire)
         self._paths = tuple(paths)
+        readonly = []
+        for raw in shared_tripwires:
+            path = Path(raw)
+            if not path.is_absolute():
+                path = self.state_dir / path
+            if ".." in path.parts:
+                raise ValueError("Parent traversal in shared tripwire")
+            if path not in self._paths and path not in readonly:
+                readonly.append(path)
+        self._shared_tripwires = tuple(readonly)
+        self._observed = self._paths + self._shared_tripwires
+        self._signal_target = signal_target
         self._operator_audit = AuditTrail(self.state_dir / "operator_audit.jsonl", "operator")
         self._lock = threading.RLock()
         self._event = threading.Event()
@@ -150,7 +166,7 @@ class KillSwitch:
             self._remember(trip)
 
     def _persisted_trip(self) -> _Trip | None:
-        for path in self._paths:
+        for path in self._observed:
             reason = self._read_tripwire(path)
             if reason is not None:
                 trigger, sep, message = reason.partition(": ")
@@ -197,8 +213,18 @@ class KillSwitch:
 
         def handler(signum, _frame):
             name = signal.Signals(signum).name
+            reason = f"Received {name}"
+            if self._signal_target is not None and self._signal_target is not self:
+                try:
+                    self._signal_target.trip(reason, name)
+                except RuntimeError:
+                    # trip() already latched the target's process stop before attempting disk I/O.
+                    pass
+                with self._lock:
+                    self._remember(_Trip(reason, name, utc_now()))
+                return
             try:
-                self.trip(f"Received {name}", name)
+                self.trip(reason, name)
             except RuntimeError:
                 # trip() already latched the process stop before attempting disk I/O.
                 pass

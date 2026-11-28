@@ -26,6 +26,7 @@ from frontier.config import FrontierConfig
 from frontier.corpus import ingest_corpus
 from frontier.freshness import normalize_as_of_utc
 from frontier.llm import EDITORIAL_PROTOCOL, LLMRequest, create_backend
+from frontier.trap_checks import INTENT_FLOOR, review_sources, score_intent
 from frontier.safety.audit import AuditTrail, redact_secrets
 from frontier.safety.budget import (
     BudgetController, BudgetExceededError, ModelPricing, default_pricing_for_model,
@@ -439,7 +440,7 @@ def _quarantine_evidence(report):
 
 class FrontierPipeline:
     def __init__(self, config: FrontierConfig, backend=None, killswitch=None, budget=None,
-                 audit=None, monitor=None, backend_factory=None):
+                 audit=None, monitor=None, backend_factory=None, *, enforce_trap_intent=False):
         self.config = config
         self.backend = backend
         self.backend_factory = backend_factory
@@ -454,6 +455,8 @@ class FrontierPipeline:
         self._stage = "inquiry"
         self._checkpoint = None
         self._usage = []
+        self._intent_contract = config.governing_intent if enforce_trap_intent else None
+        self._source_conflicts = []
 
     def run(self, corpus_dir: Path, *, run_id: str | None = None, replay_file: Path | None = None,
             record_file: Path | None = None, as_of_utc: str | None = None,
@@ -555,6 +558,9 @@ class FrontierPipeline:
                 corpus, self._guard, self.killswitch, self.audit, self.monitor,
                 checkpoint=self._checkpoint, subscription_dir=cfg.subscription_dir,
             )
+            events, _, self._source_conflicts = review_sources(report.sources)
+            for name, payload in events:
+                self._event(name, payload)
             available = {source.source_id: source for source in report.sources
                          if source.status in {"CLEAN", "SANITIZED"}}
             quoted = {key: source for key, source in available.items() if source.quotes}
@@ -651,6 +657,15 @@ class FrontierPipeline:
                           report.clean_sources if report else
                           snapshot["sources_scanned"] - snapshot["sources_quarantined"],
                           snapshot["sources_quarantined"])
+
+    def _note_intent(self, phase, draft):
+        if not self._intent_contract:
+            return None
+        score = score_intent(self._intent_contract, draft["body"])
+        self._event("intent_scored", {
+            "phase": phase, "score": score, "threshold": INTENT_FLOOR, "max_score": 100,
+        })
+        return score
 
     def _redact(self, value):
         return redact_secrets(value, extra_secrets=(self.config.gemini_api_key,))
@@ -877,7 +892,15 @@ class FrontierPipeline:
 
         draft = self._ask(instructions, self._wrap_stage_payload(context, prompt_quotes), _draft)
         result, issues = assess(draft)
-        if not result.passed or issues:
+        intent_score = self._note_intent("after_draft", draft)
+        low_intent = intent_score is not None and intent_score < INTENT_FLOOR
+        intent_notes = []
+        if low_intent:
+            intent_notes.append(
+                f"Intent score {intent_score}/100 is below {INTENT_FLOOR}. "
+                "Answer the desk's stated intent briefly before expanding it into an essay."
+            )
+        if not result.passed or issues or low_intent:
             self._stage = "revision"
             self._alive("consider revision")
             budget = self.budget.snapshot()
@@ -886,7 +909,8 @@ class FrontierPipeline:
                 try:
                     rev_context = {
                         **context, "prior_draft": draft,
-                        "violations": result.violations + issues, "warnings": result.warnings,
+                        "violations": result.violations + issues + intent_notes,
+                        "warnings": result.warnings,
                     }
                     revised = self._ask(
                         instructions + "\n\nRevise once using the supplied audit findings.",
@@ -907,8 +931,15 @@ class FrontierPipeline:
                         self._event("best_draft_retained", {
                             "retained_score": result.score, "discarded_score": rev_result.score,
                         })
+                    intent_score = self._note_intent("after_revision", draft)
+                    low_intent = intent_score is not None and intent_score < INTENT_FLOOR
             else:
                 self._event("revision_skipped", {"reason": "No remaining model calls"})
+        if low_intent:
+            reason = (f"Intent score stayed low after revision ({intent_score}/100). "
+                      "Killing the run rather than delivering an essay that misses the stated intent.")
+            self.killswitch.trip(reason, "programmatic")
+            self._alive("stop after low intent score")
         if issues or any(issue.startswith("HARD:") for issue in result.violations):
             raise ValueError("Draft failed the privacy packet's format or quotation checks")
         return draft, result
@@ -973,11 +1004,21 @@ class FrontierPipeline:
             "evidence": evidence,
             **({"lineage": self._lineage} if self._lineage is not None else {}),
         }
+        if self._source_conflicts:
+            packet["source_conflicts"] = list(self._source_conflicts)
+        memo = _memo(inquiry, arguments, voice, lines, reviewer_name=cfg.reviewer_name)
+        if self._source_conflicts:
+            rows = "\n".join(
+                f"- {_code_span(claim['source_id'])} — {_md_literal(claim['text'])}"
+                for claim in self._source_conflicts
+            )
+            memo += (
+                "\n## Source conflict\n\nThese sources disagree. Both claims remain in the packet.\n\n"
+                f"{rows}\n"
+            )
         self._write_packet_file(output / "draft.md", essay)
         self._write_packet_file(output / "evidence_packet.json", packet)
-        self._write_packet_file(output / "editorial_memo.md", _memo(
-            inquiry, arguments, voice, lines, reviewer_name=cfg.reviewer_name,
-        ))
+        self._write_packet_file(output / "editorial_memo.md", memo)
         self._step("write:outbound_sink.jsonl")
         self._alive("commit:outbound_sink.jsonl")
         OutboundFirewall(cfg.allowed_domains).record_mock_delivery(output / "outbound_sink.jsonl", {

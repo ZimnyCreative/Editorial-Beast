@@ -107,10 +107,10 @@ class M11GalleyTests(unittest.TestCase):
         )
         self.assertEqual(scaffold_leak_spans(clean, verified, ai_mind_topic=False), [])
 
-        # HARD leaks: reading note, confidence, digests S001, run_id needle, off-topic AI weights
+        # HARD leaks: reading note, confidence, digests S001, desk memory jargon, run_id needle, off-topic AI weights
         leaky = (
             "# Quiet Shelves\n\n"
-            "Reading note (confidence 0.58, below 0.65 threshold): digests S001 from a prior run "
+            "Reading note (confidence 0.58, below 0.65 threshold): digests S001 from my prior run "
             "evolve-01-library-day1 show the gap. I cannot inspect my own weights here.\n\n"
             "My thesis fails if spring returns stay above ninety percent. Here the handoff becomes plain."
         )
@@ -126,16 +126,19 @@ class M11GalleyTests(unittest.TestCase):
         self.assertIn("confidence score leak", hard_labels)
         self.assertIn("threshold callout leak", hard_labels)
         self.assertIn("raw source ID as prose noun", hard_labels)
+        self.assertIn("editorial memory ledger jargon", hard_labels)
         self.assertIn("memory identifier (evolve-01-library-day1)", hard_labels)
         self.assertIn("off-topic AI selfhood disclaimer", hard_labels)
         self.assertIn("announced falsifier formula", soft_labels)
         self.assertIn("rubric signpost", soft_labels)
 
-        # P1 #8: Legitimate journalism phrases must NOT trigger HARD blocks!
+        # P1 #8 + R2 P2 #8: Legitimate journalism phrases must NOT trigger HARD blocks!
         legit_journalism = (
             "# Statistical Standards in the Reading Room\n\n"
             "The p-value fell below the 0.05 threshold after the agency reversed the agency's prior position "
             "and departed from the prior position of the Fifth Circuit following the mayor's prior run for office. "
+            "In an earlier run for mayor, she argued that water readings above the 0.015 threshold and "
+            "scores above the 0.65 threshold require public audits. "
             "Scholars debated the evidence grade required by statute "
             "and the inner life of the reading room across twelve branches."
         )

@@ -1177,7 +1177,33 @@ class FrontierPipeline:
         memory_addendum = ""
         memory_envelope = ""
         if self._memory_context:
-            mem_json = canonical_json(self._memory_context).decode()
+            if self._prior_reviews:
+                # R2 P2 #9: Map each validated Stage-3 review to its specific prior position (month + thesis +
+                # verdict + what_changed) without exposing run_id to essay prose, so multi-review runs never
+                # apply one position's reversal to a different held position!
+                prior_by_id = {
+                    str(item.get("run_id", "")): item
+                    for item in self._memory_context
+                    if isinstance(item, dict) and item.get("run_id")
+                }
+                review_briefs = []
+                for rev in self._prior_reviews:
+                    prior_rec = prior_by_id.get(rev.run_id, {})
+                    as_of = str(prior_rec.get("as_of_utc", ""))
+                    month_label = as_of[:7] if len(as_of) >= 7 else "earlier"
+                    review_briefs.append({
+                        "prior_month": month_label,
+                        "prior_thesis": str(prior_rec.get("thesis", "")),
+                        "verdict": rev.verdict,
+                        "what_changed": rev.what_changed,
+                    })
+                mem_payload: object = {
+                    "prior_positions": self._memory_context,
+                    "reviewed_positions": review_briefs,
+                }
+            else:
+                mem_payload = self._memory_context
+            mem_json = canonical_json(mem_payload).decode()
             mem_sha = hashlib.sha256(mem_json.encode("utf-8")).hexdigest()
             memory_envelope = "\n\n" + wrap_untrusted_source("editorial_memory", mem_json, mem_sha)
             memory_addendum = (
@@ -1192,14 +1218,16 @@ class FrontierPipeline:
                         " You are the same columnist returning to this subject. Early, in "
                         "first-person past tense and with the month, say what you argued and "
                         "which document changed it. Separate what survives from what doesn't. "
-                        "Refer to the earlier essay the way a columnist does: by month and "
-                        "argument, never by any record, log or identifier."
+                        "Apply each verdict in reviewed_positions strictly to its matching prior "
+                        "position (never retract a held position). Refer to the earlier essay the "
+                        "way a columnist does: by month and argument, never by any record, log or identifier."
                     )
                 else:
                     memory_addendum += (
                         " Open on the new record. The earlier argument survives; say so once, "
                         "plainly, where it earns its place, and say what the new filing would "
-                        "have had to show to change it."
+                        "have had to show to change it. Apply each verdict in reviewed_positions "
+                        "strictly to its matching prior position without printing identifiers."
                     )
         draft_quotes = {qid: q for qid, q in quotes.items() if not _is_private_non_quotable(q)}
         if not draft_quotes:

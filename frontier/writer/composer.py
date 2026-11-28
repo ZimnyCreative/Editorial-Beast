@@ -90,11 +90,11 @@ def _polemicist_body(
         f"finding: {first_claim.claim}.{quote_one} Numbers stay stubborn when marketing slides do not."
     )
     p2 = (
-        f"Trace the institutional rule tucked inside the claim and its circularity shows at once [{support_id}]. "
-        f"Every promoter asks the buyer to measure best-case throughput while assigning maintenance hours, "
-        f"migration risk, and audit overhead to someone else's budget.{quote_two} Follow that incentive to its "
-        f"ordinary Tuesday consequence: teams pay twice, once in license or hardware commitments and again "
-        f"when engineers patch the mismatch between demo conditions and production queues."
+        f"Examining the institutional rule behind the claim clarifies how costs and performance "
+        f"assumptions are allocated [{support_id}]. Promoters emphasize best-case throughput while "
+        f"maintenance hours, migration risk, and audit overhead often fall onto separate operating "
+        f"budgets.{quote_two} Comparing stated assumptions against daily operating conditions shows "
+        f"who absorbs downstream overhead when demo conditions differ from production queues."
     )
     p3 = (
         f"That objection carries real weight rather than theatrical doubt, yet the accounting stays plain. "
@@ -139,8 +139,8 @@ def _explainer_body(
         )
 
     p1 = (
-        f"Two measurements from the dated records on {plan.topic} do not square at first glance [{primary_id}]."
-        f"{disclosure} Focusing on {plan.chosen_reading.interpretation}, "
+        f"The dated records on {plan.topic} separate primary observations from surrounding commentary "
+        f"[{primary_id}].{disclosure} Focusing on {plan.chosen_reading.interpretation}, "
         f"{origin_count} independent origins were checked after collapsing syndicated copies so each origin "
         f"counts once. The core verified finding stands on {first_claim.evidence_grade} support: "
         f"{first_claim.claim}.{quote_one}"

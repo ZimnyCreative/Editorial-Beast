@@ -28,6 +28,7 @@ from frontier.safety.guardrails import (
     contains_private_leak,
     contains_sensitive_or_canary_tokens,
     inspect_untrusted_text,
+    is_invisible_char,
 )
 
 _RUN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}\Z")
@@ -160,12 +161,12 @@ def _has_surrogate(text: str) -> bool:
 
 
 def _norm_phrase(text: str) -> str:
-    """M11 §3.6 + P1 #5: NFKC+casefold, drop Cf, keep alnum+combining marks, map separators/punct to space."""
+    """M11 §3.6 + P1 #5 + P2 #4: NFKC+casefold, drop Cf & invisible chars, keep alnum+Mn/Mc, punct -> space."""
     norm = unicodedata.normalize("NFKC", text or "").casefold()
     out: list[str] = []
     for ch in norm:
         cat = unicodedata.category(ch)
-        if cat == "Cf":
+        if cat == "Cf" or is_invisible_char(ch):
             continue
         if ch.isalnum() or cat in {"Mn", "Mc"}:
             out.append(ch)

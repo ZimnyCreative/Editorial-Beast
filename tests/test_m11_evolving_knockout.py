@@ -178,13 +178,13 @@ class M11EvolvingKnockoutTests(unittest.TestCase):
             force_assignment=True,
         )
 
-        seen_erratum: dict[str, str] = {}
-        seen_control: dict[str, str] = {}
+        seen_erratum: dict[str, tuple[str, str]] = {}
+        seen_control: dict[str, tuple[str, str]] = {}
 
         def _capture_factory(bucket):
             class _Cap(MockCarbonBackend):
                 def generate(self, request):
-                    bucket[request.stage] = request.system_prompt
+                    bucket[request.stage] = (request.system_prompt, request.user_prompt)
                     return super().generate(request)
             return _Cap
 
@@ -203,8 +203,14 @@ class M11EvolvingKnockoutTests(unittest.TestCase):
             brief="library fine amnesty",
             force_assignment=True,
         )
-        self.assertIn("same columnist returning to this subject", seen_erratum["draft"])
-        self.assertIn("prior_position_review", seen_erratum["redteam"])
+        err_draft_sys, err_draft_usr = seen_erratum["draft"]
+        self.assertIn("same columnist returning to this subject", err_draft_sys)
+        self.assertIn("never retract a held position", err_draft_sys)
+        self.assertIn("prior_position_review", seen_erratum["redteam"][0])
+        # R2 P2 #9: Stage 4 editorial_memory envelope carries reviewed_positions with per-review verdicts
+        self.assertIn('"reviewed_positions"', err_draft_usr)
+        self.assertIn('"prior_month":"2026-10"', err_draft_usr)
+        self.assertIn('"verdict":"reversed"', err_draft_usr)
 
         (self.root / "w-ctrl").mkdir()
         cfg_ctrl = FrontierConfig(workspace_root=self.root / "w-ctrl", backend="mock", mode="evolving", memory_dir=mem_ctrl)
@@ -215,7 +221,10 @@ class M11EvolvingKnockoutTests(unittest.TestCase):
             brief="library fine amnesty",
             force_assignment=True,
         )
-        self.assertIn("The earlier argument survives", seen_control["draft"])
+        ctrl_draft_sys, ctrl_draft_usr = seen_control["draft"]
+        self.assertIn("The earlier argument survives", ctrl_draft_sys)
+        self.assertIn('"reviewed_positions"', ctrl_draft_usr)
+        self.assertIn('"verdict":"held"', ctrl_draft_usr)
 
     def test_p2_19_private_what_changed_and_p2_20_multi_review_persistence(self):
         from frontier.memory import PriorReview, build_private_phrase_needles

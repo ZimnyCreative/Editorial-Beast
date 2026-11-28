@@ -348,6 +348,24 @@ def _quotes(source_id: str, digest: str, raw: str, clean: str, extension: str, l
     return quotes
 
 
+def _real_sentence_ends(text: str) -> list[int]:
+    """Return end offsets of real sentence terminators in text, skipping abbreviations like Dr. or Inc."""
+    ends: list[int] = []
+    start = 0
+    for stop in _SENTENCE_END.finditer(text):
+        end = stop.end()
+        if stop[0] == "." and end < len(text):
+            tail = text[max(start, end - 32):end]
+            if (
+                _NONTERMINAL_ABBREVIATION.search(tail)
+                or (_CONTEXTUAL_ABBREVIATION.search(tail) and not _NEW_SENTENCE.match(text, end + 1))
+            ):
+                continue
+        ends.append(end)
+        start = end
+    return ends
+
+
 def _quotes_from_discourse(
     source_id: str,
     digest: str,
@@ -369,7 +387,9 @@ def _quotes_from_discourse(
 
     # Build canonical line pieces outside removed intervals, inserting None sentinels at removed gaps
     # so sentences NEVER join across a gap and Markdown block state stays accurate line-by-line.
-    # Each entry is either None (hard paragraph break) or (raw_line_text, c_start, c_end, full_line).
+    # R2 P2 #7: Preserve original physical line's Markdown block classification BEFORE splitting,
+    # and discard any interrupted sentence fragment adjacent to a mid-line removal (prevents dropping
+    # negation like 'We do not believe "..." means X.' -> 'means X.').
     line_items: list[tuple[str, int, int, bool] | None] = []
     rem_idx = 0
     rem_len = len(removed)
@@ -377,28 +397,79 @@ def _quotes_from_discourse(
     num_lines = len(starts)
     for idx, ls in enumerate(starts):
         le = (starts[idx + 1] - 1) if idx + 1 < num_lines else total
+        full_raw_line = canon[ls:le]
         while rem_idx < rem_len and removed[rem_idx][1] <= ls:
             rem_idx += 1
-        # Collect non-removed sub-slices of [ls, le)
+        # Check whether this physical line overlaps any removed interval.
+        overlapped = rem_idx < rem_len and removed[rem_idx][0] < le
+        if not overlapped:
+            if ls == le:
+                line_items.append(None)
+            else:
+                line_items.append((full_raw_line, ls, le, True))
+            continue
+
+        # Preserve original line block classification: if the physical line was a heading, rule,
+        # skip block (table/link-def), blockquote, or indented code block, drop the entire line
+        # cleanly rather than turning a post-removal tail into prose!
+        full_stripped = full_raw_line.strip()
+        if (
+            _MD_BLOCKQUOTE.match(full_raw_line)
+            or (is_md and (
+                _MD_HEADING.match(full_raw_line)
+                or _MD_RULE.fullmatch(full_stripped)
+                or _MD_SKIP_BLOCK.match(full_raw_line)
+                or _MD_CODE_INDENT.match(full_raw_line)
+            ))
+        ):
+            line_items.append(None)
+            continue
+
+        # Split around removed intervals on this line, keeping ONLY complete un-interrupted sentences!
         cur = ls
         j = rem_idx
-        overlapped = False
+        saw_midline_gap = False
         while j < rem_len and removed[j][0] < le:
-            overlapped = True
             rs, re_end = removed[j]
             if rs > cur:
-                line_items.append((canon[cur:rs], cur, rs, False))
+                piece = canon[cur:rs]
+                piece_start = cur
+                if saw_midline_gap:
+                    # Discard tail of previous interrupted sentence through its first real sentence terminator.
+                    ends = _real_sentence_ends(piece)
+                    if not ends:
+                        piece = ""
+                    else:
+                        piece_start = cur + ends[0]
+                        piece = canon[piece_start:rs]
+                # Before the next mid-line gap, keep ONLY up to the last complete sentence terminator!
+                if piece:
+                    ends = _real_sentence_ends(piece)
+                    if ends:
+                        keep_end = piece_start + ends[-1]
+                        kept = canon[piece_start:keep_end]
+                        if kept.strip():
+                            line_items.append((kept, piece_start, keep_end, False))
             line_items.append(None)  # hard break across removed interval
+            saw_midline_gap = True
             cur = max(cur, min(le, re_end))
             if re_end <= le:
                 j += 1
             else:
                 break
         if cur < le:
-            line_items.append((canon[cur:le], cur, le, not overlapped))
-        elif not overlapped and ls == le:
-            # Blank physical line -> paragraph break
-            line_items.append(None)
+            tail = canon[cur:le]
+            tail_start = cur
+            if saw_midline_gap:
+                # Discard tail of the interrupted sentence through its first real sentence terminator.
+                ends = _real_sentence_ends(tail)
+                if not ends:
+                    tail = ""
+                else:
+                    tail_start = cur + ends[0]
+                    tail = canon[tail_start:le]
+            if tail.strip():
+                line_items.append((tail, tail_start, le, False))
 
     # Walk line_items with _paragraphs's exact Markdown block state machine, excluding blockquotes.
     paragraphs: list[list[tuple[str, int, int]]] = []

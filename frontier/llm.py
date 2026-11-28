@@ -437,6 +437,11 @@ class GeminiApiBackend(LLMBackend):
             except Exception as error:
                 result.put((False, error))
 
+        # R2 P2 #6: Verify killswitch and deadline BEFORE starting worker thread so dispatched stays False.
+        self.killswitch.assert_alive(request.stage, "Gemini request", since=checkpoint)
+        if end_deadline - time.monotonic() <= 0:
+            raise StageDeadlineExceeded(request.stage, False, 1)
+
         worker = threading.Thread(target=request_worker, name="frontier-gemini", daemon=True)
         worker.start()
         try:

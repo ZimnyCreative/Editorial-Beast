@@ -84,11 +84,15 @@ class M11VoiceBlueprintsTests(unittest.TestCase):
         self.assertEqual(brief.suggested_voice, "critic")
         self.assertTrue(brief.plan.requires_opening_disclosure)
 
-        # P2 #22: Software library headlines must NEVER misroute to culture!
+        # P2 #22 + R2 P2 #11: Software/hyphenated library headlines must NEVER misroute to culture!
         tech_probe = "Open-source compiler and GPU inference library cuts kernel latency"
         self.assertEqual(infer_beat_from_text(tech_probe, min_hits=1), "tech")
         self.assertNotEqual(infer_beat_from_text("Rust compression library", min_hits=1), "culture")
         self.assertNotEqual(infer_beat_from_text("Compiler library", min_hits=1), "culture")
+        self.assertNotEqual(infer_beat_from_text("Rust library fine-grained locking", min_hits=1), "culture")
+        self.assertNotEqual(infer_beat_from_text("training library fine-tuning", min_hits=1), "culture")
+        self.assertNotEqual(infer_beat_from_text("library system calls", min_hits=1), "culture")
+        self.assertEqual(infer_beat_from_text("county library system", min_hits=1), "culture")
 
 
 if __name__ == "__main__":

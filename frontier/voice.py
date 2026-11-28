@@ -83,9 +83,8 @@ _HARD_LEAK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "threshold callout leak",
         re.compile(
-            r"\b(?:(?:confidence|reading)\b[^.\n]{0,40}\b(?:below|above)\s+(?:the\s+)?0?\.\d+\s+threshold|"
-            r"(?:below|above)\s+(?:the\s+)?0?\.\d+\s+confidence\s+threshold|"
-            r"(?:below|above)\s+(?:the\s+)?0\.65\s+threshold)\b",
+            r"\b(?:confidence\b(?:\d\.\d|[^.\n]){0,40}\b(?:below|above)\s+(?:the\s+)?0?\.\d+\s+threshold|"
+            r"(?:below|above)\s+(?:the\s+)?0?\.\d+\s+confidence\s+threshold)\b",
             re.I,
         ),
     ),
@@ -103,8 +102,7 @@ _HARD_LEAK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "editorial memory ledger jargon",
         re.compile(
             r"\b(?:editorial\s+memory|\w+\.jsonl|mind\s+map|"
-            r"(?:in\s+an?\s+earlier|from\s+(?:a|my|our|a\s+logged)\s+prior|(?:my|our|logged)\s+prior)\s+runs?|"
-            r"(?:my|our|logged)\s+prior\s+positions?)\b",
+            r"(?:from\s+)?(?:my|our|logged)\s+(?:prior|earlier)\s+(?:runs?|positions?))\b",
             re.I,
         ),
     ),

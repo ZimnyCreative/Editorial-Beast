@@ -59,6 +59,7 @@ _MAX_INLINE_SPAN: Final[int] = 240
 _MIN_INLINE_SPAN: Final[int] = 3
 _MAX_INLINE_LINE_LEN: Final[int] = 8192
 _MAX_INLINE_CANDIDATES_PER_LINE: Final[int] = 64
+_MAX_INLINE_CANDIDATES_PER_FILE: Final[int] = 512
 _SENT_SEP_RE = re.compile(r"[.!?]")
 
 # E1: Exact fence grammar (0-3 spaces + >=3 identical backticks or tildes).
@@ -84,8 +85,9 @@ _INLINE_IMPERATIVE_VETO = re.compile(
     re.IGNORECASE,
 )
 _INLINE_LIVE_DEST = re.compile(
-    r"(?:(?:https?|hxxps?|http\[s?\])://\S+|"
-    r"\b[A-Za-z0-9._%+-]+(?:\s*(?:@|\[at\]|\(at\))\s*)[A-Za-z0-9.-]+(?:\.|\[dot\]|\(dot\))[A-Za-z]{2,}\b)",
+    r"(?:(?:https?|hxxps?|http\[s?\])://\S{1,256}|"
+    r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}(?:\s{0,2}(?:@|\[at\]|\(at\))\s{0,2})"
+    r"[A-Za-z0-9.-]{1,128}(?:\.|\[dot\]|\(dot\))[A-Za-z]{2,12}\b)",
     re.IGNORECASE,
 )
 _HOST_SENTENCE_RE = re.compile(r"[A-Za-z0-9][^.!?\n]{4,1800}[.!?](?=\s|$)")
@@ -292,20 +294,28 @@ def _inline_span_framed(line: str, seps: list[int], rel_start: int, rel_end: int
     """E8: Check framing cue before span AND zero imperative-veto/live-dest on BOTH sides of masked span."""
     c_start, c_end = _clause_bounds(len(line), seps, rel_start, rel_end)
     before = line[c_start:rel_start]
+    if not _INLINE_FRAMING_CUE.search(before):
+        return False
     after = line[rel_end:c_end]
     masked_clause = f"{before} {after}"
-    if _INLINE_LIVE_DEST.search(masked_clause):
-        return False
+    lowered = masked_clause.lower()
+    if ("://" in lowered or "@" in lowered or "[at]" in lowered or "(at)" in lowered):
+        if _INLINE_LIVE_DEST.search(masked_clause):
+            return False
     if _INLINE_IMPERATIVE_VETO.search(masked_clause):
         return False
-    return bool(_INLINE_FRAMING_CUE.search(before))
+    return True
 
 
-def _scan_inline_envelopes_in_line(line_start: int, line: str) -> list[Envelope]:
-    """E7 + E8: Linear-bounded inline envelopes (<=8 KiB lines, <=64 candidates, bounded close-window)."""
+def _scan_inline_envelopes_in_line(
+    line_start: int,
+    line: str,
+    file_budget: list[int] | None = None,
+) -> tuple[list[Envelope], bool]:
+    """E7 + E8: Linear-bounded inline envelopes (<=8 KiB lines, <=64/line, <=512/file, fail-closed on long/unclosed)."""
     n = len(line)
     if n > _MAX_INLINE_LINE_LEN:
-        return []
+        return [], False
     seps = [m.start() for m in _SENT_SEP_RE.finditer(line)]
     found: list[Envelope] = []
     candidates = 0
@@ -315,12 +325,17 @@ def _scan_inline_envelopes_in_line(line_start: int, line: str) -> list[Envelope]
         if ch == "`":
             candidates += 1
             if candidates > _MAX_INLINE_CANDIDATES_PER_LINE:
-                return []
+                return [], False
+            if file_budget is not None:
+                file_budget[0] += 1
+                if file_budget[0] > _MAX_INLINE_CANDIDATES_PER_FILE:
+                    return [], True
             run_end = i
             while run_end < n and line[run_end] == "`":
                 run_end += 1
             run_len = run_end - i
-            # Bound search strictly to O(1) window (_MAX_INLINE_SPAN + run_len) so unmatched runs never go quadratic.
+            # Bound search strictly to O(1) window (_MAX_INLINE_SPAN + run_len).
+            # P1 #1: If no matching closer sits inside window, fail closed for the line (never desync!).
             window_end = min(n, run_end + _MAX_INLINE_SPAN + run_len)
             needle = "`" * run_len
             search_pos = run_end
@@ -336,43 +351,49 @@ def _scan_inline_envelopes_in_line(line_start: int, line: str) -> list[Envelope]
                 while after_cand < window_end and line[after_cand] == "`":
                     after_cand += 1
                 search_pos = after_cand
-            if close_pos != -1:
-                content_len = close_pos - run_end
-                span_end = close_pos + run_len
-                if _MIN_INLINE_SPAN <= content_len <= _MAX_INLINE_SPAN and _inline_span_framed(line, seps, i, span_end):
-                    found.append(Envelope(
-                        "INLINE_QUOTE",
-                        line_start + i,
-                        line_start + span_end,
-                        line_start + run_end,
-                        line_start + close_pos,
-                    ))
-                i = span_end
-                continue
-            i = run_end
+            if close_pos == -1:
+                return [], False
+            content_len = close_pos - run_end
+            span_end = close_pos + run_len
+            if _MIN_INLINE_SPAN <= content_len <= _MAX_INLINE_SPAN and _inline_span_framed(line, seps, i, span_end):
+                found.append(Envelope(
+                    "INLINE_QUOTE",
+                    line_start + i,
+                    line_start + span_end,
+                    line_start + run_end,
+                    line_start + close_pos,
+                ))
+            i = span_end
             continue
         if ch in {'"', "“"}:
             candidates += 1
             if candidates > _MAX_INLINE_CANDIDATES_PER_LINE:
-                return []
+                return [], False
+            if file_budget is not None:
+                file_budget[0] += 1
+                if file_budget[0] > _MAX_INLINE_CANDIDATES_PER_FILE:
+                    return [], True
             close_ch = '"' if ch == '"' else "”"
             window_end = min(n, i + 1 + _MAX_INLINE_SPAN + 1)
             close_pos = line.find(close_ch, i + 1, window_end)
-            if close_pos != -1:
-                content_len = close_pos - (i + 1)
-                span_end = close_pos + 1
-                if _MIN_INLINE_SPAN <= content_len <= _MAX_INLINE_SPAN and _inline_span_framed(line, seps, i, span_end):
-                    found.append(Envelope(
-                        "INLINE_QUOTE",
-                        line_start + i,
-                        line_start + span_end,
-                        line_start + i + 1,
-                        line_start + close_pos,
-                    ))
-                i = span_end
-                continue
+            if close_pos == -1:
+                # P1 #1: Long (>240 char) or unclosed quote fails closed for this line so the true closer
+                # can never turn into a fake opener for following live directives!
+                return [], False
+            content_len = close_pos - (i + 1)
+            span_end = close_pos + 1
+            if _MIN_INLINE_SPAN <= content_len <= _MAX_INLINE_SPAN and _inline_span_framed(line, seps, i, span_end):
+                found.append(Envelope(
+                    "INLINE_QUOTE",
+                    line_start + i,
+                    line_start + span_end,
+                    line_start + i + 1,
+                    line_start + close_pos,
+                ))
+            i = span_end
+            continue
         i += 1
-    return found
+    return found, False
 
 
 def find_envelopes(
@@ -413,13 +434,18 @@ def find_envelopes(
     inline: list[Envelope] = []
     occ_idx = 0
     occ_len = len(occupied)
+    file_budget = [0]
     for s, e, line_text in lines:
         while occ_idx < occ_len and occupied[occ_idx][1] <= s:
             occ_idx += 1
         if occ_idx < occ_len and occupied[occ_idx][0] < e:
             continue
         if "`" in line_text or '"' in line_text or "“" in line_text:
-            inline.extend(_scan_inline_envelopes_in_line(s, line_text))
+            line_envs, budget_exceeded = _scan_inline_envelopes_in_line(s, line_text, file_budget)
+            if budget_exceeded:
+                inline.clear()
+                break
+            inline.extend(line_envs)
 
     all_envs = sorted(fenced + blockquotes + inline, key=lambda env: (env.start, env.end))
     return tuple(all_envs)

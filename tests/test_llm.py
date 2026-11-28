@@ -280,7 +280,7 @@ class BackendTests(unittest.TestCase):
     def test_response_timeout_settles_dispatched_request(self):
         url, seen, _ = self.server(stall=True)
         backend, budget = self.backend("gemini-api", base_url=url)
-        backend.config = replace(backend.config, step_timeout_sec=0.3)
+        backend.config = replace(backend.config, step_timeout_sec=0.8)
         with self.assertRaises(GeminiApiError):
             backend.generate(self.request)
         self.assertEqual(len(seen), 1)

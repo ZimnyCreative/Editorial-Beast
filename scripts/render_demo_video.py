@@ -140,8 +140,14 @@ def _collect_offline_measurements(*, fast: bool = False) -> dict:
     )
     gauntlet_sec = round(time.monotonic() - t_g, 2)
     gauntlet_data = json.loads(gauntlet_proc.stdout)
-    checks = gauntlet_data.get("checks", [])
-    gauntlet_passed = sum(1 for c in checks if c.get("passed"))
+    steps = gauntlet_data.get("steps", {})
+    if isinstance(steps, dict) and steps:
+        gauntlet_passed = sum(1 for item in steps.values() if isinstance(item, dict) and item.get("ok"))
+        gauntlet_total = len(steps)
+    else:
+        checks = gauntlet_data.get("checks", [])
+        gauntlet_passed = sum(1 for c in checks if isinstance(c, dict) and c.get("passed"))
+        gauntlet_total = len(checks)
 
     # 3) Measure live fail-closed kill switch exit 130 ($0.00)
     with tempfile.TemporaryDirectory(prefix="eb-video-kill-") as tmp:
@@ -193,7 +199,7 @@ def _collect_offline_measurements(*, fast: bool = False) -> dict:
         "evolving_control_shift": evo["control"]["shift"],
         "gauntlet_elapsed_sec": gauntlet_sec,
         "gauntlet_passed": gauntlet_passed,
-        "gauntlet_total": len(checks),
+        "gauntlet_total": gauntlet_total,
         "kill_exit_code": kill_proc.returncode,
         "kill_ms": kill_ms,
         "mode": "measured-offline",

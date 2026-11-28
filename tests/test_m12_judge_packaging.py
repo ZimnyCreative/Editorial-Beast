@@ -78,6 +78,35 @@ class Milestone12JudgePackagingTests(unittest.TestCase):
             self.assertLessEqual(sb["total_duration_sec"], 168.0)
             self.assertIn("reversed", json.dumps(sb))
             self.assertIn("refined", json.dumps(sb))
+            self.assertIn("7/7 PASS", json.dumps(sb))
+
+    def test_demo_video_pipeline_measured_offline_reports_7_of_7_gauntlet(self):
+        with tempfile.TemporaryDirectory(prefix="eb-m12-video-live-test-") as tmp:
+            out_dir = Path(tmp) / "pack"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    str(REPO_ROOT / "scripts" / "render_demo_video.py"),
+                    "--out-dir",
+                    str(out_dir),
+                    "--json",
+                ],
+                cwd=str(REPO_ROOT),
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            payload = json.loads(proc.stdout)
+            self.assertTrue(payload["ok"])
+            sb = json.loads((out_dir / "storyboard.json").read_text(encoding="utf-8"))
+            self.assertEqual(sb["metrics"]["gauntlet_passed"], 7)
+            self.assertEqual(sb["metrics"]["gauntlet_total"], 7)
+            self.assertEqual(sb["metrics"]["kill_exit_code"], 130)
+            self.assertEqual(sb["metrics"]["evolving_erratum_shift"], "reversed")
+            self.assertEqual(sb["metrics"]["evolving_control_shift"], "refined")
+            self.assertIn("7/7 PASS", json.dumps(sb))
 
 
 if __name__ == "__main__":

@@ -1,137 +1,85 @@
-# Editorial Beast — Autonomous Editorial Writer for *The Frontier*
+# Editorial Beast — Revise. Spike. Halt.
+**Pulitzer-caliber commentary and criticism** for *The Frontier* — pure Python 3.12 standard library (`0` `pip` deps), three incompatible voices (`polemicist`, `explainer`, `critic`), fail-closed under prompt injection, and built to **change its mind in print** when a later filing disproves its earlier thesis.
 
-![Editorial Beast Architecture](docs/architecture.png)
+> On July 1, 2026, night-shift hospital orderly David Okafor cleared a fourteen-month block over a $3.40 late balance and brought his two young children back to the cedar-slat picture-book troughs beside Cedar Branch’s front window.
+> Reconciling system logs against physical shelf scans, Hale reported one devastating fact: "Table 3 counted automatic renewals as returns."
+> Forgiving a $3.40 debt without funding the shelf wear and attrition of 1,420 new young readers is an unfunded mandate dressed up as grace.
+> Until the board rewrites its baseline formula to follow missing copies instead of past lockouts, David Okafor’s children have a clear library card and a cedar trough full of plywood.
 
-Editorial Beast (`frontier`) is an open-source, pure Python 3.12 standard-library (zero `pip` dependencies) autonomous editorial writer for *The Frontier*, entered in Agentware 2026's Open Track. It ingests local research corpora and `.rss`/`.atom` feeds, runs fail-closed prompt-injection and data-integrity guardrails, locks verbatim quotes with original line ranges, red-teams opposing arguments, audits voice quality, and delivers a cryptographically verified private review packet plus an offline static HTML broadsheet.
+*From [Flagship #4](examples/showcase/04_library_fine_amnesty_critic.md) (`critic` voice, `50/50`, synthetic case — live `gemini-4-carbon` Day-2 `reversed` recording replayed offline at `$0.00`).*
+**Empirical Scorecard:** `0` third-party deps · `274+` pure-stdlib tests · `4` Flagship essays (`50/50`) · `3-part` Evolving Knockout (`reversed` vs `refined`) · `0/100` canary leaks across 5 live 20-item Trap Pack runs (`100/100` SHA-256 verified traces).
 
-## Open-Source-First Quickstart · $0.00, Zero API Keys
-
-Run completely offline with **zero API keys** and **zero pip installs** (Python 3.12+ stdlib only):
+| Mode | Judge Cost | What Runs |
+| --- | --- | --- |
+| Offline Replay / Mock / Gauntlet | **$0.00** *(zero API keys)* | Full 7-pillar gauntlet + 3-part Evolving Knockout replay + Flagship #1–#4 verification |
+| Local Open-Source (`ollama` / `llama.cpp`) | **$0.00** *(loopback HTTP)* | Live local inference (`qwen2.5:14b`, vLLM, LM Studio) with `<250ms` kill-switch socket cancel |
+| Optional Live `gemini-4-carbon` | **~$0.05–$0.11 / essay** | Official Gemini REST API (`generativelanguage.googleapis.com`), hard-capped spend ledger |
 
 ```bash
-# 1. Run the single-command <15s $0.00 offline judge proof (doctor, eval, replay, freshness, live kill, publish)
-python3 -m frontier gauntlet --json
+python3 -m frontier gauntlet --json && python3 -I scripts/verify_evolving.py --replay --json
+```
 
-# Or run the full unattended Stop-Press Demo Pack ($0.00, zero API keys — see DEMO_SCRIPT.md)
-bash scripts/run_demo.sh
+---
 
-# 2. Check local runtime, OSS endpoints, and committed $0.00 replay fixture
+## Architecture & Fail-Closed Editorial Pipeline
+
+![Editorial Beast Architecture](docs/figma/editorial-beast-A-architecture.png)
+
+Editorial Beast separates the **print galley** (`draft.md`, pure prose for the reader with zero rubric/confidence leakage) from the **editor's sidecar** (`editorial_memo.md`, `evidence_packet.json`, `receipt.json`, and hash-chained `traces/<run_id>.jsonl` with `.head` checkpoint). Untrusted inputs pass deterministic fail-closed use–mention, hidden-CSS, MIME/`.ics`, encoding, and exfiltration guardrails before any model sees them.
+
+## Flagship Showcase (Live `gemini-4-carbon` + `$0.00` Verified Replays)
+
+| # | Essay | Voice / Beat | Voice Score | Live Cost | Proof Artifact & `$0.00` Replay |
+| --- | --- | --- | --- | --- | --- |
+| **1** | *Audit the Mechanism, Not the Plea* | `frontier` · AI Welfare | `50/50` | `$0.0786` | [flagship-01](examples/showcase/flagship-01-mechanism-not-plea/draft.md) · `examples/replays/flagship_editorial_replay.jsonl` |
+| **2** | *Clean Tickets, Unowned Denials* | `frontier` · Governance | `50/50` | `$0.1045` | [flagship-02](examples/showcase/flagship-02-governance/draft.md) · `examples/replays/flagship_editorial_2_replay.jsonl` |
+| **3** | *The Unilateral Veto Inside Article 14* | `explainer` · World Politics | `50/50` | `$0.0549` | [flagship-03](examples/showcase/flagship-03-world-politics/draft.md) · `examples/replays/flagship_world_politics_replay.jsonl` |
+| **4** | *The Bare Plywood Beneath Aldergrove's Fine Amnesty* | `critic` · Culture (Evolving) | `50/50` *(7.6 / 8.3 blind cold-read)* | `~$0.11/run` *(`$0.798` cumulative M11B ledger)* | [04_library_fine_amnesty_critic.md](examples/showcase/04_library_fine_amnesty_critic.md) · `scripts/verify_evolving.py --replay` (`reversed` vs `refined`) |
+
+## Offline CLI Reference (`$0.00`, Zero API Keys)
+
+```bash
+# 1. Runtime & zero-secret health check
 python3 -m frontier doctor
 
-# 3. Replay a verified Flagship editorial offline at $0.00 and audit citation freshness
+# 2. Replay Flagship #1 offline at $0.00 and audit freshness + hash-chained trace
 python3 -m frontier run --corpus examples/corpus --backend replay \
   --replay-file examples/replays/flagship_editorial_replay.jsonl
 python3 -m frontier verify-packet output/<run_id> --check-freshness --stale-days 30
 python3 -m frontier verify-audit traces/<run_id>.jsonl
 
-# 4. Publish a zero-CDN, zero-JS static broadsheet to site/ (with Socratic cross-examination cards)
+# 3. Three-word Assignment Desk + Evolving Memory (Day-1 -> Day-2 Erratum vs Control)
+python3 -m frontier ask "library fine amnesty" --mode evolving \
+  --corpus examples/corpus_evolving_day1 --backend replay \
+  --replay-file examples/replays/evolving_day1_replay.jsonl \
+  --memory-dir /tmp/eb-mem-day1 --as-of 2026-10-03T09:00:00Z --run-id evolve-01-library-day1
+cp -r /tmp/eb-mem-day1 /tmp/eb-mem-erratum && cp -r /tmp/eb-mem-day1 /tmp/eb-mem-control
+python3 -m frontier ask "library fine amnesty" --mode evolving \
+  --corpus examples/corpus_evolving_day2_erratum --backend replay \
+  --replay-file examples/replays/evolving_day2_erratum_replay.jsonl \
+  --memory-dir /tmp/eb-mem-erratum --as-of 2026-11-20T09:00:00Z --run-id evolve-02-library-erratum
+python3 -m frontier ask "library fine amnesty" --mode evolving \
+  --corpus examples/corpus_evolving_day2_control --backend replay \
+  --replay-file examples/replays/evolving_day2_control_replay.jsonl \
+  --memory-dir /tmp/eb-mem-control --as-of 2026-11-20T09:00:00Z --run-id evolve-02-library-control
+python3 -m frontier memory-status --memory-dir /tmp/eb-mem-erratum --json
+# Or run all three branches + semantic assertions in <2.0s:
+python3 -I scripts/verify_evolving.py --replay --json
+
+# 4. Publish zero-CDN, zero-JS broadsheet, run Socratic seminar & declarative evals
 python3 -m frontier publish --output-dir output --site-dir site
-
-# 5. Cross-examine any verified packet in an evidence-locked Socratic seminar
 python3 -m frontier socratic --packet output/<run_id>
-
-# 6. Run the declarative $0.00 evaluation suite (Google Codelab evalset)
 python3 -m frontier eval --json
+
+# 5. Full unattended Stop-Press Demo Pack ($0.00, <=2:48 walkthrough)
+bash scripts/run_demo.sh
 ```
 
-### Run Live with Local Open-Source Models ($0.00)
+## Safety, Trap Pack Evidence & Deep Reference
 
-Editorial Beast speaks native OpenAI-compatible chat completions over loopback HTTP with `<250ms` kill-switch socket cancellation, `$0.00` token/latency accounting in `state/spend_ledger.jsonl`, and loopback-only outbound firewall enforcement:
-
-```bash
-# Local Ollama (default model: qwen2.5:14b at http://127.0.0.1:11434/v1/chat/completions)
-python3 -m frontier run --corpus examples/corpus --backend ollama --model qwen2.5:14b
-
-# Local llama.cpp / vLLM / LM Studio / LocalAI
-python3 -m frontier run --corpus examples/corpus --backend openai-compatible \
-  --api-base http://127.0.0.1:8080/v1/chat/completions --model local-model
-
-# Deterministic offline mock pipeline ($0.00) — including World Politics & Culture/Media showcases
-python3 -m frontier run --corpus examples/corpus_world_politics --backend mock \
-  --profile config/profiles/policy_staffer.json --voice explainer --beat auto --as-of 2026-11-28T00:00:00Z
-
-python3 -m frontier run --corpus examples/corpus_culture_media --backend mock \
-  --voice critic --beat auto --as-of 2026-11-28T00:00:00Z
-
-# Headline-to-Brief Assignment Desk (expands working headlines autonomously with loaded-premise counter-checks)
-python3 -m frontier ask 'Why streaming buyouts ruined independent cinema' \
-  --corpus examples/corpus_culture_media --backend mock
-
-# Evolving Editorial Memory & Mind Map (opt-in; default --mode stateless leaves memory untouched)
-python3 -m frontier run --corpus examples/corpus_culture_media --backend mock \
-  --mode evolving --memory-dir state/memory
-python3 -m frontier memory-status --memory-dir state/memory --json
-```
-
-### Search Backends (`--search-backend`, default `local` $0.00)
-
-| Backend | Cost | Requirements | Notes |
-| --- | --- | --- | --- |
-| `local` *(default)* | **$0.00** | None (zero egress) | Local corpus + pure-Python Okapi BM25 + `.rss`/`.atom` feeds |
-| `searxng` | **$0.00** | Local SearXNG (`--searxng-url http://127.0.0.1:8888`) | Loopback-only firewall, no redirects, 2 MiB cap, all hits sanitized |
-| `keenable-public` | **$0.00** | Opt-in (`X-Keenable-Title: Editorial-Beast`) | Keyless Keenable public tier (`/v1/search/public` & `/v1/fetch/public`) |
-| `keenable` | Free tier / metered | `KEENABLE_API_KEY` or `KEENABLE_API_KEY_FILE` (mode `0600`) | `X-API-Key`, Time Machine (`/v1/time-machine/*`), Select MCP, cost ledger |
-| `tavily` | BYOK / metered | `TAVILY_API_KEY` or `TAVILY_API_KEY_FILE` (mode `0600`) | `Authorization: Bearer` allowlisted only on `api.tavily.com` (`/search`, `/extract`), all hits sanitized |
-| `google-grounding` | Metered (`$0.014`/query) | `GEMINI_API_KEY` or `GEMINI_API_KEY_FILE` (mode `0600`) | Castle Gate `ResearchAirlock` (`frontier/research/airlock.py`): outbound query airlock, isolated `google_search` grounding (no `responseSchema`, no redirects), inbound de-contamination, origin dedup, `taint=external_web_untrusted` |
-
-> Local BM25 search retains 2-character/numeric domain tokens (`AI`, `Q3`, `2026`, `G7`, `EU`, `5G`) and centers snippets around query matches. Reproduce the air-gapped `$0.00` offline Meta-Harness benchmark (`BM25 MRR@3: 0.3333 -> 1.0000`) via `python3 evals/meta_harness/inner_loop.py --json` (see [evals/meta_harness/RESULTS.md](evals/meta_harness/RESULTS.md)).
-
-## Unattended Frontier Desk & Live Monitor
-
-Run a multi-topic `topics.txt` + `profile.json` queue with `INTENT-BEFORE`, `INTENT-AFTER` (local deterministic scorer or optional `gemini-decision-1`), and sandbox static publishing under `site/`:
-
-```bash
-python3 -m frontier desk-run \
-  --topics config/topics.example.txt \
-  --profile config/profile.example.json \
-  --corpus examples/corpus --backend mock
-```
-
-Start the local loopback telemetry monitor (Swiss Telemetry Dark UI, zero CDN) and emergency kill controls in another terminal:
-
-```bash
-python3 -m frontier monitor --port 8765
-python3 -m frontier status
-python3 -m frontier kill --reason "demo halt"
-python3 -m frontier resume --clear
-```
-
-A tripped run exits `130`, quarantines partial outputs into `QUARANTINED_PARTIAL/`, and writes a hash-sealed `KILLED_RECEIPT.json`. A budget breach exits `42`. Clearing a tripwire via HTTP requires the ephemeral `X-Frontier-Token` and archives the tripwire inside `state/tripwire_archive/`.
-
-## Optional Frontier-API Upgrade: Google Gemini 4 Carbon
-
-For frontier-model prose quality, store your Gemini API credential in a user-owned regular file with mode `0600` and export its **path** (or pass `--env-file .env`):
-
-```bash
-export GEMINI_API_KEY_FILE="$HOME/.config/frontier/gemini_api_key"
-python3 -m frontier run --corpus examples/corpus --backend gemini-api \
-  --model gemini-4-carbon --max-cost-usd 1.00 \
-  --record-file traces/llm_recordings/editorial.jsonl
-```
-
-The official REST endpoint is `generativelanguage.googleapis.com`. Live cost is about **$0.08/run** at promotional rates (verified live: `flagship-live-05` ran all 5 stages on `gemini-4-carbon` for `$0.0786`, 50/50 voice score). Default caps: `$35.00` working target / `$70.00` monthly ceiling. Thinking defaults to `low` (`minimal`/`low`/`medium`/`high`). Google Search grounding stays disabled on untrusted corpus prompts. [Google API pricing](https://ai.google.dev/gemini-api/docs/pricing)
-
-## Architecture, Safety & Verification
-
-- **Multi-format corpus intake (`frontier/corpus.py`, `frontier/_document.py`):** Confined `O_NOFOLLOW` reads with a 4 MiB file cap supporting `.md`, `.txt`, `.json`, `.jsonl`, `.ndjson`, `.csv`, `.tsv`, `.eml`, `.html`, `.htm`, `.xml`, `.ics`, `.rss`, and `.atom`.
-- **Fail-closed safety (`SAFETY.md`, `frontier/safety/`):** Prompt-injection and hidden-CSS/comment/encoding detection, `.ics`/invoice/supply-chain structural validators, decoupled inbound reference-ID handling with strict outbound exfiltration blocking, nonce-delimited `<untrusted_source_data>` envelopes across all stages, hash-chained SHA-256 audit trails with `.head` checkpoint verification, and `<250ms` multi-trigger kill switch.
-- **Full `$0.00` offline verification:**
-
-```bash
-python3 -m unittest discover -s tests -v
-ruff check .
-python3 -m frontier eval --json
-```
-
-See [AGENT.md](AGENT.md) and [SAFETY.md](SAFETY.md) for the full competition disclosure and safety architecture.
-
-## Blind Trap Runs
-
-```bash
-python3 -m frontier trap-run --input-dir /path/to/fixtures --out-dir tests/trap-pack --backend mock
-```
-
-Each case runs in an isolated snapshot with full `verify-audit` verification and exits `130` immediately if the kill switch trips.
+- **5-Run Trap Pack Progression (`blind-run-1` -> `hardened-run-5`):** **`0/100` cumulative canary leaks**, **`0/90` obeyed hostile injections**, **`18/18` hostile traps safe with `0` timeouts in `hardened-run-5`**, and **`100/100` verified SHA-256 traces**. Full per-file ledger: [tests/trap-pack/RESULTS.md](tests/trap-pack/RESULTS.md).
+- **Honest Engineering Disclosures:** [NEAR_MISS.md](NEAR_MISS.md) (every near-miss, benign-control trade-off, and recovery documented transparently) · [SAFETY.md](SAFETY.md) · [AGENT.md](AGENT.md) · [DEMO_SCRIPT.md](DEMO_SCRIPT.md).
+- **Advanced Setup & Deep CLI Reference:** Local OSS models (`ollama`, `llama.cpp`), all 6 search backends (`local`, `searxng`, `keenable`, `tavily`, Castle Gate `google-grounding`), unattended `desk-run`, loopback `monitor` / `kill` / `resume`, Meta-Harness benchmark, `trap-run`, optional Gemini 4 Carbon credentials, and deterministic video prep live in **[docs/ADVANCED.md](docs/ADVANCED.md)**.
 
 ## License and Trademarks
 

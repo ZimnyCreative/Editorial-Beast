@@ -1,0 +1,4 @@
+port_name,transits,avg_clearance_hours,compliance_pct
+Port North,184,4.2,96
+Port East,129,5.8,91
+Port South,99,7.1,84

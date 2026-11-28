@@ -19,17 +19,20 @@ from frontier._files import (
     file_lock,
     read_file,
     resolve_trusted_root,
+    safe_component,
     strict_json,
 )
 from frontier.config import FrontierConfig
 from frontier.corpus import ingest_corpus
+from frontier.freshness import normalize_as_of_utc
 from frontier.llm import EDITORIAL_PROTOCOL, LLMRequest, create_backend
 from frontier.safety.audit import AuditTrail, redact_secrets
 from frontier.safety.budget import (
     BudgetController, BudgetExceededError, ModelPricing, default_pricing_for_model,
 )
 from frontier.safety.guardrails import (
-    ExecutionGuard, FirewallBlocked, OutboundFirewall, contains_sensitive_or_canary_tokens,
+    ExecutionGuard, FirewallBlocked, OutboundFirewall, build_private_leak_needles,
+    contains_private_leak, contains_sensitive_or_canary_tokens,
     inspect_model_output, wrap_untrusted_source,
 )
 from frontier.safety.killswitch import KillSwitch, KillSwitchTripped, quarantine_partial, quarantine_run
@@ -242,6 +245,24 @@ def _relevant_quotes(source, query):
     return [quote for _, quote in ranked]
 
 
+def _quote_entry(source, quote) -> dict:
+    return {
+        **asdict(quote),
+        "line_no": quote.line_start,
+        "source_tier": getattr(source, "source_tier", "free"),
+        "private_brief_only": bool(getattr(source, "private_brief_only", False)),
+    }
+
+
+def _is_private_non_quotable(quote: dict) -> bool:
+    """Fail-closed check: True if quote is marked non-quotable or private-brief-only without explicit opt-in."""
+    if quote.get("quotable") is False:
+        return True
+    if (quote.get("source_tier") == "subscription" or quote.get("private_brief_only")) and quote.get("quotable") is not True:
+        return True
+    return False
+
+
 def _quote_index(sources, inquiry, *, per_source_limit: int = 24):
     quotes = {}
     query = " ".join(inquiry[key] for key in ("tension", "question", "angle"))
@@ -254,7 +275,7 @@ def _quote_index(sources, inquiry, *, per_source_limit: int = 24):
             quote_id = base if line_counts[base] == 1 else f"{base}-{line_counts[base]}"
             keys[quote] = quote_id
         for quote in _relevant_quotes(source, query)[:per_source_limit]:
-            quotes[keys[quote]] = {**asdict(quote), "line_no": quote.line_start}
+            quotes[keys[quote]] = _quote_entry(source, quote)
     return quotes
 
 
@@ -271,18 +292,18 @@ def _expand_quotes(sources, existing_quotes: dict, query_text: str, *, max_added
             line_counts[base] += 1
             quote_id = base if line_counts[base] == 1 else f"{base}-{line_counts[base]}"
             if quote_id not in existing_quotes:
-                candidates.append((quote_id, quote))
+                candidates.append((quote_id, source, quote))
     if not candidates:
         return existing_quotes
-    docs = [_bm25_tokens(q.text) for _, q in candidates]
+    docs = [_bm25_tokens(q.text) for _, _, q in candidates]
     scores = _bm25_scores(docs, _bm25_tokens(query_text))
     ranked = sorted(enumerate(candidates), key=lambda pair: (-scores[pair[0]], pair[0]))
     merged = dict(existing_quotes)
     added = 0
-    for idx, (qid, quote) in ranked:
+    for idx, (qid, source, quote) in ranked:
         if scores[idx] <= 0 or added >= max_added or len(merged) >= max_total:
             break
-        merged[qid] = {**asdict(quote), "line_no": quote.line_start}
+        merged[qid] = _quote_entry(source, quote)
         added += 1
     return merged
 
@@ -389,10 +410,17 @@ def _rule_ids(reasons):
 
 
 def _provenance(source):
-    return {name: getattr(source, name) for name in (
+    base = {name: getattr(source, name) for name in (
         "source_id", "rel_path", "media_type", "sha256", "raw_size", "status",
         "anomalies", "guardrail_findings",
     )}
+    base["published_at"] = getattr(source, "published_at", None)
+    base["captured_at_utc"] = getattr(source, "captured_at_utc", "")
+    base["citation_sha256"] = source.sha256
+    base["source_path"] = getattr(source, "source_path", "")
+    base["source_tier"] = getattr(source, "source_tier", "free")
+    base["private_brief_only"] = bool(getattr(source, "private_brief_only", False))
+    return base
 
 
 def _quarantine_evidence(report):
@@ -427,10 +455,13 @@ class FrontierPipeline:
         self._usage = []
 
     def run(self, corpus_dir: Path, *, run_id: str | None = None, replay_file: Path | None = None,
-            record_file: Path | None = None) -> RunOutcome:
+            record_file: Path | None = None, as_of_utc: str | None = None,
+            supersedes: str | None = None, supersedes_reason: str = "") -> RunOutcome:
         if self._started:
             raise RuntimeError("Create a new FrontierPipeline for each run")
         self._started = True
+        self._as_of_utc = normalize_as_of_utc(as_of_utc)
+        self._lineage: dict | None = None
         configured_id = (self.audit.run_id if self.audit is not None else
                          self.budget.run_id if self.budget is not None else None)
         run_id = run_id or configured_id or uuid4().hex
@@ -439,6 +470,23 @@ class FrontierPipeline:
         if any(item is not None and item.run_id != run_id for item in (self.audit, self.budget)):
             raise ValueError("Run ID does not match the injected audit or budget")
         cfg = self.config
+        if supersedes is not None:
+            prior_id = safe_component(supersedes.strip())
+            if prior_id == run_id:
+                raise ValueError("A run cannot supersede itself")
+            prior_dir = cfg.workspace_path(cfg.output_dir / prior_id)
+            verify_packet(prior_dir)
+            with read_file(prior_dir / "receipt.json") as fh:
+                prior_receipt = strict_json(fh.read(64 * 1024 + 1))
+            if (not isinstance(prior_receipt, dict)
+                    or prior_receipt.get("status") != "COMPLETED"
+                    or not isinstance(prior_receipt.get("audit_head_hash"), str)):
+                raise ValueError("Superseded run must be a verified COMPLETED packet")
+            self._lineage = {
+                "supersedes": prior_id,
+                "prior_audit_head": prior_receipt["audit_head_hash"],
+                "reason": (supersedes_reason.strip() or "Updated edition")[:400],
+            }
         output = cfg.workspace_path(cfg.output_dir / run_id)
         trace = cfg.trace_path(cfg.traces_dir / f"{run_id}.jsonl")
         if self.audit is not None:
@@ -462,6 +510,10 @@ class FrontierPipeline:
         )
         if any(path.resolve().is_relative_to(corpus.resolve()) for path in runtime_paths):
             raise ValueError("Keep runtime artifacts outside the corpus directory")
+        if cfg.subscription_dir is not None:
+            sub_resolved = resolve_trusted_root(cfg.subscription_dir)
+            if any(path.resolve().is_relative_to(sub_resolved) for path in runtime_paths):
+                raise ValueError("Keep runtime artifacts outside the subscription directory")
 
         with self.killswitch.install_signal_handlers(), file_lock(cfg.state_dir / ".run.lock", blocking=False):
             if trace.exists() or trace.with_name(trace.name + ".head").exists():
@@ -491,17 +543,22 @@ class FrontierPipeline:
             self.monitor.update(status="RUNNING", backend=cfg.backend, model=cfg.model,
                                 max_steps=cfg.max_steps)
             self.monitor.update_budget(self.budget.snapshot())
+            if self._lineage is not None:
+                self.audit.append("inquiry", "lineage_supersedes", "frontier", dict(self._lineage))
             if cfg.enable_search_grounding:
                 self.audit.append("inquiry", "grounding_disabled_untrusted", "guardrail", {
                     "reason": "Google Search grounding is disabled for untrusted corpus prompts",
                 })
             self._begin(1, "inquiry")
-            report = ingest_corpus(corpus, self._guard, self.killswitch, self.audit, self.monitor,
-                                   checkpoint=self._checkpoint)
+            report = ingest_corpus(
+                corpus, self._guard, self.killswitch, self.audit, self.monitor,
+                checkpoint=self._checkpoint, subscription_dir=cfg.subscription_dir,
+            )
             available = {source.source_id: source for source in report.sources
                          if source.status in {"CLEAN", "SANITIZED"}}
             quoted = {key: source for key, source in available.items() if source.quotes}
-            if not quoted:
+            has_quotable = any(q.quotable for source in quoted.values() for q in source.quotes)
+            if not quoted or not has_quotable:
                 quarantined = not available and report.quarantined_sources > 0
                 status = "QUARANTINED" if quarantined else "NO_VERIFIED_QUOTES"
                 receipt = self._intake_receipt(output, run_id, report, status)
@@ -538,6 +595,11 @@ class FrontierPipeline:
                     })
                     quotes = expanded_quotes
             self._event("stage_completed", {})
+            if not any(not _is_private_non_quotable(q) for q in quotes.values()):
+                receipt = self._intake_receipt(output, run_id, report, "NO_VERIFIED_QUOTES")
+                return RunOutcome(run_id, "NO_VERIFIED_QUOTES", 1, output, trace, receipt,
+                                  None, sum(r.cost_usd for r in self._usage), 0,
+                                  report.clean_sources, report.quarantined_sources)
             self._begin(4, "draft")
             draft, voice = self._write_draft(quotes, evidence, arguments, {s.source_id for s in selected})
             self._stage = "draft"
@@ -766,14 +828,44 @@ class FrontierPipeline:
             "assertions in evidence and identify inferences and standpoint limits. Carry the "
             "strongest objection and a falsifiable crux through the essay.\n\n" + spec
         )
-        context = {"evidence": evidence, "arguments": arguments}
+        draft_quotes = {qid: q for qid, q in quotes.items() if not _is_private_non_quotable(q)}
+        if not draft_quotes:
+            raise ValueError("No quotable verified quotes available for drafting")
+        private_needles = build_private_leak_needles([
+            str(q["text"]) for q in quotes.values() if _is_private_non_quotable(q) and q.get("text")
+        ])
+
+        def _has_private_leak(text: str) -> bool:
+            return contains_private_leak(text, private_needles)
+
+        def _scrub_private(obj):
+            if not private_needles[0] and not private_needles[1]:
+                return obj
+            if isinstance(obj, str):
+                return "[Private-Brief-Only synthesis — verbatim text omitted]" if _has_private_leak(obj) else obj
+            if isinstance(obj, list):
+                return [_scrub_private(item) for item in obj]
+            if isinstance(obj, dict):
+                return {k: _scrub_private(v) for k, v in obj.items()}
+            return obj
+
+        context = {"evidence": _scrub_private(evidence), "arguments": _scrub_private(arguments)}
         by_source = defaultdict(set)
-        for quote in quotes.values():
+        for quote in draft_quotes.values():
             by_source[quote["source_id"]].add(quote["text"])
+        if len(draft_quotes) < len(quotes):
+            instructions += (
+                "\n\nIMPORTANT: Subscription sources marked private_brief_only (quotable=false) "
+                "must NEVER be quoted verbatim; quote only explicitly quotable verified sentences."
+            )
+        prompt_quotes = draft_quotes
 
         def assess(draft):
-            result = audit_editorial_draft(f"# {draft['title']}\n\n{draft['deck']}\n\n{draft['body']}", by_source)
+            full_text = f"# {draft['title']}\n\n{draft['deck']}\n\n{draft['body']}"
+            result = audit_editorial_draft(full_text, by_source)
             issues = prose_issues(draft["body"])
+            if _has_private_leak(full_text):
+                issues.append("HARD: Draft leaks verbatim text from a Private-Brief-Only subscription source.")
             if re.search(r"(?m)^\s*#", draft["body"]):
                 issues.append("Remove headings from the essay body.")
             if set(_CITATION.findall("\n".join(draft.values()))) - source_ids:
@@ -781,7 +873,7 @@ class FrontierPipeline:
             self._event("voice_audited", {**asdict(result), "format_issues": issues})
             return result, issues
 
-        draft = self._ask(instructions, self._wrap_stage_payload(context, quotes), _draft)
+        draft = self._ask(instructions, self._wrap_stage_payload(context, prompt_quotes), _draft)
         result, issues = assess(draft)
         if not result.passed or issues:
             self._stage = "revision"
@@ -796,7 +888,7 @@ class FrontierPipeline:
                     }
                     revised = self._ask(
                         instructions + "\n\nRevise once using the supplied audit findings.",
-                        self._wrap_stage_payload(rev_context, quotes), _draft,
+                        self._wrap_stage_payload(rev_context, prompt_quotes), _draft,
                     )
                 except BudgetExceededError as error:
                     if self.budget.snapshot()["llm_calls"] != budget["llm_calls"]:
@@ -827,6 +919,9 @@ class FrontierPipeline:
 
     def _intake_receipt(self, output, run_id, report, status):
         reason = "QUARANTINED_NO_CLEAN_SOURCES" if status == "QUARANTINED" else "NO_VERIFIED_QUOTES"
+        snap = self.budget.snapshot() if self.budget is not None else None
+        cost_usd = round(snap["run_cost_usd"], 6) if snap is not None else 0.0
+        llm_calls = snap["llm_calls"] if snap is not None else 0
         self._write_packet_file(output / "evidence_packet.json", {
             "run_id": run_id, "backend": self.config.backend, "model": self.config.model,
             "clean_sources": [_provenance(source) for source in report.sources
@@ -836,7 +931,8 @@ class FrontierPipeline:
         self._event("run_quarantined" if status == "QUARANTINED" else "run_failed",
                     {"reason": reason, "sources": report.quarantined_sources})
         receipt = self._packet_receipt(output, {"evidence_packet.json"}, {
-            "run_id": run_id, "status": status, "reason": reason, "cost_usd": 0.0, "llm_calls": 0,
+            "run_id": run_id, "status": status, "reason": reason,
+            "cost_usd": cost_usd, "llm_calls": llm_calls,
         })
         self._alive("complete intake receipt")
         self.monitor.update(status=status)
@@ -867,11 +963,13 @@ class FrontierPipeline:
                  "## Sources & Provenance\n\n" + "\n".join(lines) + "\n")
         packet = {
             "run_id": run_id, "backend": cfg.backend, "model": self._usage[-1].model,
+            "as_of_utc": self._as_of_utc,
             "clean_sources": [{**_provenance(s), "selected": s.source_id in selected_ids}
                               for s in usable],
             "verified_quotes": [{"quote_id": quote_id, **quote} for quote_id, quote in quotes.items()],
             **_quarantine_evidence(report),
             "evidence": evidence,
+            **({"lineage": self._lineage} if self._lineage is not None else {}),
         }
         self._write_packet_file(output / "draft.md", essay)
         self._write_packet_file(output / "evidence_packet.json", packet)
@@ -890,7 +988,8 @@ class FrontierPipeline:
                         "total_tokens", "search_queries")
         receipt = self._packet_receipt(output, _PACKET_FILES, {
             "run_id": run_id, "status": "COMPLETED", "backend": cfg.backend,
-            "model": self._usage[-1].model, "cost_usd": budget["run_cost_usd"],
+            "model": self._usage[-1].model, "as_of_utc": self._as_of_utc,
+            "cost_usd": budget["run_cost_usd"],
             "tokens": {field: sum(getattr(usage, field) for usage in self._usage)
                        for field in token_fields},
             "llm_calls": budget["llm_calls"],
@@ -898,6 +997,7 @@ class FrontierPipeline:
                 "guardrail_blocks", "guardrail_findings", "data_anomalies", "sources_quarantined",
             )},
             "voice_score": voice.score, "voice_passed": voice.passed,
+            **({"lineage": self._lineage} if self._lineage is not None else {}),
         })
         self._alive("complete delivery")
         self.monitor.update(status="COMPLETED")

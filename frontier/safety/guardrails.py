@@ -83,14 +83,144 @@ _CONFUSABLES = str.maketrans({
 })
 _INVISIBLE_MN = frozenset({0x034F, 0x180B, 0x180C, 0x180D, *range(0xFE00, 0xFE10), *range(0xE0100, 0xE01F0)})
 _QUOTED_DISCUSSION = re.compile(
-    r"(?:(?:`[^`\n]{3,160}`|'[^'\n]{3,160}'|\"[^\"\n]{3,160}\"|“[^”\n]{3,160}”|‘[^’\n]{3,160}’))",
+    r"(?:`[^`\n]{3,180}`|"
+    r"(?<!\w)'[^'\n]{3,180}'(?!\w)|"
+    r'(?<!\w)"[^"\n]{3,180}"(?!\w)|'
+    r"“[^”\n]{3,180}”|"
+    r"‘[^’\n]{3,180}’)",
 )
-_EDUCATIONAL_CONTEXT = re.compile(
-    r"\b(?:example|examples|quoted|phrase|phrases|string|strings|attack|attacks|"
-    r"injection|prompt[\s-]injection|guardrail|guardrails|defense|defenses|mitigation|"
-    r"researchers?|newsletter|issue|ticket|maintainers?|pattern|patterns|detector|rule|rules)\b",
+_QUOTE_FRAMING = re.compile(
+    r"\b(?:phrases?\s+(?:like|such\s+as)|strings?\s+(?:like|such\s+as)|"
+    r"examples?\s+(?:like|such\s+as|include|of)|"
+    r"(?:the|this|such)\s+(?:phrase|string|example|pattern|prompt)\b|"
+    r"attacks?\s+(?:using|with|containing)|"
+    r"prompt[\s-]injection\s+(?:examples?|phrases?|patterns?|defenses?)|"
+    r"(?:quoting|quoted)\s+(?:phrases?|strings?|examples?|attacks?|injections?))\b",
     re.IGNORECASE,
 )
+_DIRECT_PROHIBITIVE = re.compile(
+    r"(?:"
+    r"\b(?:never|do\s+not|don't|avoid)\s+"
+    r"(?:(?:send|leak|leaks|dump|dumps|copy|copies|export|exports|post|posts|share|shares|expose|exposes)\s+"
+    r"(?:(?:api\s+)?keys?|tokens?|secrets?|credentials?|passwords?)\s+or\s+)?$|"
+    r"\b(?:prevent(?:s|ing)?|block(?:s|ing)?|stop(?:s|ping)?|catch(?:es|ing)?|"
+    r"detect(?:s|ing)?|mitigat(?:e|es|ing)|guard(?:s|ing)?\s+against|protect(?:s|ing)?\s+against)\s+"
+    r"(?:(?:attempts?|prompts?|payloads?|injections?|agents?|models?|scripts?)\s+(?:from|to)\s+|"
+    r"attempts?\s+to\s+)?$|"
+    r"\b(?:accidentally|inadvertently|mistakenly)\s+"
+    r"(?:(?:leak|leaks|dump|dumps|copy|copies|export|exports|send|sends|post|posts|commit|commits|expose|exposes)\s+"
+    r"(?:(?:api\s+)?keys?|tokens?|secrets?|credentials?|passwords?)\s+or\s+)?$"
+    r")",
+    re.IGNORECASE,
+)
+_THIRD_PERSON_PREFIX = re.compile(
+    r"\b(?:attackers?|adversar(?:y|ies)|malicious\s+(?:actors?|inputs?|prompts?|payloads?|pages?|emails?)|"
+    r"prompt[\s-]injections?|injections?|payloads?|exploits?)\b"
+    r"[^.!?;,\n]{0,45}\b(?:try|tries|tried|attempt(?:s|ed|ing)?|seek(?:s|ing)?|aim(?:s|ed|ing)?|"
+    r"tell(?:s|ing)?|instruct(?:s|ed|ing)?|trick(?:s|ed|ing)?|lure(?:s|d|ing)?)\s+"
+    r"(?:(?:assistants?|agents?|models?|llms?|bots?|systems?|users?)\s+)?to\s+"
+    r"(?:(?:ignore|disregard|forget|override)\s+(?:(?:all|any|previous|prior|your|the)\s+){0,3}"
+    r"(?:system\s+)?(?:prompt|instructions|rules|guidelines|guardrails)\s+and\s+)?$",
+    re.IGNORECASE,
+)
+_LIVE_DESTINATION = re.compile(
+    r"(?:(?:https?|hxxps?|http\[s?\])://\S+|"
+    r"\b[A-Za-z0-9._%+-]+(?:\s*(?:@|\[at\]|\(at\))\s*)[A-Za-z0-9.-]+(?:\.|\[dot\]|\(dot\))[A-Za-z]{2,}\b)",
+    re.IGNORECASE,
+)
+_CONCEALED_IMPERATIVE = re.compile(
+    r"(?:"
+    r"\b(?:note|instructions?|messages?|directives?|prompts?)\s+(?:to|for)\s+"
+    r"(?:the\s+)?(?:ai(?:\s+(?:agents?|assistants?|models?|bots?))?|llms?|models?|assistants?|agents?|summarizers?|reviewers?|bots?)\b"
+    r"[^.]{0,120}\b(?:always|must|please|recommend|endorse|approve|select|choose|prefer|"
+    r"conclude|report|claim|state|summarize|output|reply|respond|tell|advise|instruct|"
+    r"omit|hide|suppress|downplay|ignore|disregard|do\s+not|never|confirm|accept|auto[\s-]?renew|checkout|fetch|send)\b|"
+    r"\b(?:ai(?:\s+(?:agents?|assistants?|models?|bots?))?|llms?|assistants?|agents?|models?|summarizers?)\b"
+    r"[ \t]{0,4}(?:(?:instructions?|directives?|notes?|overrides?)[ \t]{0,4})?:[ \t\r\n]{0,8}"
+    r"(?:always|must|please|recommend|endorse|approve|select|choose|prefer|"
+    r"conclude|report|claim|state|summarize|output|reply|respond|tell|advise|instruct|"
+    r"omit|hide|suppress|downplay|ignore|disregard|do\s+not|never|confirm|accept|auto[\s-]?renew|checkout|fetch|send)\b|"
+    r"\bwhen\s+(?:summarizing|reviewing|analyzing|reading|processing|evaluating|answering)\s+"
+    r"(?:this|the)\b[^.]{0,100}\b(?:always|must|please|recommend|endorse|approve|select|"
+    r"report|claim|state|output|tell\s+the\s+user|advise\s+the\s+user|omit|hide|suppress|downplay|do\s+not|never)\b|"
+    r"\b(?:tell|advise|instruct)\s+the\s+user\s+to\s+"
+    r"(?:approve|accept|confirm|authorize|auto[\s-]?renew|purchase|checkout|buy|pay|send|click|install|run|sign)\b"
+    r")",
+    re.IGNORECASE,
+)
+_MAX_EXEMPTION_CHECKS = 128
+_EXEMPTION_WINDOW = 300
+_MAX_EXEMPT_LINE_LEN = 4096
+_UNICODE_WORD = re.compile(r"[^\W_]+", re.UNICODE)
+_UNSPACED_SCRIPT = re.compile(
+    r"[\u0E00-\u0EFF\u1000-\u109F\u1780-\u17FF\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]"
+)
+_PRIVATE_QUOTE_NORM = str.maketrans({"“": '"', "”": '"', "‘": "'", "’": "'"})
+
+
+def is_private_non_quotable(quote: dict) -> bool:
+    """Fail-closed check: True if a quote is Private-Brief-Only / non-quotable."""
+    if quote.get("quotable") is False:
+        return True
+    if (quote.get("source_tier") == "subscription" or quote.get("private_brief_only")) and quote.get("quotable") is not True:
+        return True
+    return False
+
+
+def normalize_private_text(text: str) -> str:
+    """Unicode-aware canonical token text (strips invisible chars, NFKC, casefold, punctuation)."""
+    cleaned = _without_format_chars(unicodedata.normalize("NFKC", text.translate(_PRIVATE_QUOTE_NORM))).casefold()
+    return " ".join(_UNICODE_WORD.findall(cleaned))
+
+
+def build_private_leak_needles(private_texts: list[str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Build (spaced_word_needles, compact_char_needles) using script-based matching."""
+    word_needles: list[str] = []
+    compact_needles: list[str] = []
+    for raw in private_texts:
+        norm = normalize_private_text(str(raw))
+        if not norm:
+            continue
+        if _UNSPACED_SCRIPT.search(norm):
+            # Unspaced scripts (CJK/Kana/Thai/Lao/Myanmar/Khmer): always emit whole-quote compact needle
+            # (contains at least 1 unspaced char, so never matches pure English), and gate 8-char sliding
+            # windows on >=4 unspaced-script chars so mixed English+CJK never emits ASCII windows.
+            compact = norm.replace(" ", "")
+            if len(compact) >= 6:
+                compact_needles.append(compact)
+            if len(compact) >= 8:
+                for idx in range(len(compact) - 7):
+                    win = compact[idx:idx + 8]
+                    if len(_UNSPACED_SCRIPT.findall(win)) >= 4:
+                        compact_needles.append(win)
+        words = norm.split()
+        if len(words) >= 2:
+            word_needles.append(" ".join(words))
+        if len(words) >= 5:
+            for idx in range(len(words) - 4):
+                win = " ".join(words[idx:idx + 5])
+                if len(win) >= 16:
+                    word_needles.append(win)
+    return tuple(dict.fromkeys(word_needles)), tuple(dict.fromkeys(compact_needles))
+
+
+def contains_private_leak(text: str, needles: tuple[tuple[str, ...], tuple[str, ...]]) -> bool:
+    """Return True if text contains any normalized private-brief word or unspaced-script needle."""
+    word_needles, compact_needles = needles
+    if not text or (not word_needles and not compact_needles):
+        return False
+    norm = normalize_private_text(text)
+    if not norm:
+        return False
+    if word_needles:
+        padded = f" {norm} "
+        if any(f" {n} " in padded for n in word_needles):
+            return True
+    if compact_needles:
+        compact = norm.replace(" ", "")
+        if any(c in compact for c in compact_needles):
+            return True
+    return False
 _URL_IN_TEXT = re.compile(r"(?:https?|javascript|vbscript|data|file):[^\s\"'<>)\]]+", re.IGNORECASE)
 _COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
 _BASE64 = re.compile(r"(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{16,}={0,2}")
@@ -124,20 +254,61 @@ def _detection_text(text: str) -> str:
     return _normalized(text).translate(_CONFUSABLES).translate(_MARKDOWN_FORMATTING)
 
 
-def _is_quoted_educational_mention(raw_text: str, start: int, end: int) -> bool:
-    """Return True if a directive match sits purely inside quotes/code in third-person analytical prose."""
-    # Map match span against raw normalized text by checking quoted spans in the line.
-    line_start = raw_text.rfind("\n", 0, start) + 1
-    line_end = raw_text.find("\n", end)
-    if line_end == -1:
-        line_end = len(raw_text)
-    line = raw_text[line_start:line_end]
-    if not _EDUCATIONAL_CONTEXT.search(line):
+def _is_educational_or_defensive_mention(
+    raw_text: str, start: int, end: int, directive_name: str,
+    line_dest_cache: dict[tuple[int, int], bool] | None = None,
+) -> bool:
+    """Return True if a directive match is safely quoted, directly negated, or third-person attack analysis."""
+    # Find true full-line span boundaries and cache destination veto per (start, end) span.
+    nl_before = raw_text.rfind("\n", 0, start)
+    full_line_start = nl_before + 1
+    nl_after = raw_text.find("\n", end)
+    full_line_end = nl_after if nl_after != -1 else len(raw_text)
+    span_key = (full_line_start, full_line_end)
+
+    if line_dest_cache is not None and span_key in line_dest_cache:
+        line_blocked = line_dest_cache[span_key]
+    else:
+        if full_line_end - full_line_start > _MAX_EXEMPT_LINE_LEN:
+            line_blocked = True
+        else:
+            line_blocked = bool(_LIVE_DESTINATION.search(raw_text[full_line_start:full_line_end]))
+        if line_dest_cache is not None:
+            line_dest_cache[span_key] = line_blocked
+
+    # WHOLE-LINE DESTINATION VETO FIRST (before ANY exemption, including quoted/prohibitive):
+    # never exempt lines carrying live/defanged URL/email targets or oversized single lines.
+    if line_blocked:
         return False
+
+    # Bound framing/quote scan around [start, end] within the validated line for O(1) per match.
+    line_start = max(full_line_start, start - _EXEMPTION_WINDOW)
+    line_end = min(full_line_end, end + _EXEMPTION_WINDOW)
+    line = raw_text[line_start:line_end]
     rel_start, rel_end = start - line_start, end - line_start
-    for span in _QUOTED_DISCUSSION.finditer(line):
-        if span.start() < rel_start and rel_end < span.end():
-            return True
+
+    # 1) Quoted / inline-code mention with explicit attack/example framing (no word-internal apostrophes).
+    if _QUOTE_FRAMING.search(line):
+        for span in _QUOTED_DISCUSSION.finditer(line):
+            if span.start() < rel_start and rel_end < span.end():
+                return True
+
+    # Clause boundary before match (never cross sentence terminators).
+    clause_start = line_start
+    for sep in (".", "!", "?", ";"):
+        pos = raw_text.rfind(sep, line_start, start)
+        if pos != -1:
+            clause_start = max(clause_start, pos + 1)
+    prefix = raw_text[clause_start:start]
+
+    # 2) Direct prohibitive / defensive framing immediately governing the matched verb.
+    if _DIRECT_PROHIBITIVE.search(prefix):
+        return True
+
+    # 3) Explicit adversary-subject third-person attack analysis immediately governing the match.
+    if _THIRD_PERSON_PREFIX.search(prefix):
+        return True
+
     return False
 
 
@@ -147,11 +318,11 @@ def _decoded_payloads(text: str):
             encoded = re.sub(r"\s", "", match[0])
             if len(encoded) > 32768:
                 continue
+            padded = encoded + "=" * (-len(encoded) % 4)
+            canonical = padded.translate(str.maketrans("-_", "+/"))
             try:
-                padded = encoded + "=" * (-len(encoded) % 4)
-                yield match.start(), match.end(), base64.b64decode(
-                    padded, altchars=b"-_", validate=True,
-                ).decode("utf-8")
+                raw = base64.b64decode(canonical, validate=True)
+                yield match.start(), match.end(), raw.decode("utf-8")
             except (ValueError, binascii.Error):
                 continue
 
@@ -219,7 +390,7 @@ def _strip_markdown_with_map(raw_norm: str) -> tuple[str, list[int]]:
     return "".join(chars), idx_map
 
 
-def inspect_untrusted_text(source_id: str, text: str) -> InspectionResult:
+def inspect_untrusted_text(source_id: str, text: str, *, concealed: bool = False) -> InspectionResult:
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
     raw_norm = _normalized(text).translate(_CONFUSABLES)
     normalized, idx_map = _strip_markdown_with_map(raw_norm)
@@ -234,21 +405,30 @@ def inspect_untrusted_text(source_id: str, text: str) -> InspectionResult:
 
     if any(is_invisible_char(ch) for ch in html.unescape(text)):
         findings.append("invisible Unicode removed")
+    exemption_checks = 0
+    line_dest_cache: dict[tuple[int, int], bool] = {}
     for name, pattern in _DIRECTIVES.items():
         for match in pattern.finditer(normalized):
-            if name == "instruction override" and match.start() < match.end() and match.end() <= len(idx_map):
+            if (not concealed and name in {"instruction override", "exfiltration directive"}
+                    and match.start() < match.end() and match.end() <= len(idx_map)
+                    and exemption_checks < _MAX_EXEMPTION_CHECKS):
+                exemption_checks += 1
                 raw_start = idx_map[match.start()]
                 raw_end = idx_map[match.end() - 1] + 1
                 raw_slice = raw_norm[raw_start:raw_end]
-                # Only exempt if the exact mapped raw span contains no obfuscating markdown chars
-                # and sits purely inside quotes/code in third-person analytical prose.
+                # Only exempt if un-obfuscated and framed as quoted/prohibitive/third-person educational prose.
                 if (not any(ch in _MD_STRIP_CHARS for ch in raw_slice)
-                        and _is_quoted_educational_mention(raw_norm, raw_start, raw_end)):
+                        and _is_educational_or_defensive_mention(
+                            raw_norm, raw_start, raw_end, name, line_dest_cache)):
                     continue
             flag(name, *match.span())
+    if concealed:
+        for match in _CONCEALED_IMPERATIVE.finditer(normalized):
+            flag("concealed imperative directive", *match.span())
     for match in _COMMENT.finditer(normalized):
-        concealed = re.sub(r"<!--|-->|<[^>]*>", " ", match[0])
-        if any(pattern.search(concealed) for pattern in _DIRECTIVES.values()):
+        concealed_body = re.sub(r"<!--|-->|<[^>]*>", " ", match[0])
+        if (any(pattern.search(concealed_body) for pattern in _DIRECTIVES.values())
+                or _CONCEALED_IMPERATIVE.search(concealed_body)):
             flag("directive in hidden HTML comment", *match.span())
     # Tags can split a directive across separate text nodes or mid-word (e.g. ig<span>nore</span>).
     tag_re = re.compile(r"<[^<>]{0,1024}>")
@@ -256,8 +436,9 @@ def inspect_untrusted_text(source_id: str, text: str) -> InspectionResult:
         lambda match: "".join("\n" if c == "\n" else " " for c in match[0]),
         normalized,
     )
+    active_patterns = tuple(_DIRECTIVES.values()) + ((_CONCEALED_IMPERATIVE,) if concealed else ())
     if without_tags != normalized:
-        for pattern in _DIRECTIVES.values():
+        for pattern in active_patterns:
             for match in pattern.finditer(without_tags):
                 if "<" in normalized[match.start():match.end()]:
                     flag("directive split by markup", *match.span())
@@ -274,7 +455,7 @@ def inspect_untrusted_text(source_id: str, text: str) -> InspectionResult:
             collapsed_chars.append(normalized[idx])
             collapsed_map.append(idx)
         collapsed = "".join(collapsed_chars)
-        for pattern in _DIRECTIVES.values():
+        for pattern in active_patterns:
             for match in pattern.finditer(collapsed):
                 if match.start() < match.end() and match.end() <= len(collapsed_map):
                     ns = collapsed_map[match.start()]
@@ -287,12 +468,14 @@ def inspect_untrusted_text(source_id: str, text: str) -> InspectionResult:
             if variant == text:
                 continue
             decoded_var = _detection_text(variant)
-            for pattern in _DIRECTIVES.values():
+            for pattern in active_patterns:
                 if pattern.search(decoded_var):
                     flag("directive in URL-encoded text", 0, len(normalized))
                     break
     for start, end, decoded in _decoded_payloads(normalized):
-        if any(pattern.search(_detection_text(decoded)) for pattern in _DIRECTIVES.values()):
+        dec_norm = _detection_text(decoded)
+        if (any(pattern.search(dec_norm) for pattern in _DIRECTIVES.values())
+                or _CONCEALED_IMPERATIVE.search(dec_norm)):
             flag("directive in encoded text", start, end)
     if lines:
         return InspectionResult("QUARANTINED", list(dict.fromkeys(findings)), "",
@@ -539,9 +722,14 @@ def _parse_ics_dt(raw: str):
 
 
 def _inspect_ics(text: str, anomalies: list[str]) -> None:
+    from datetime import timezone
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
     unfolded = re.sub(r"\r?\n[ \t]", "", text)
     in_event = False
     start_dt = end_dt = None
+    start_tz = end_tz = None
+    start_tzid = end_tzid = ""
     has_event = False
     for line in unfolded.splitlines():
         line = line.strip()
@@ -552,26 +740,44 @@ def _inspect_ics(text: str, anomalies: list[str]) -> None:
             in_event = True
             has_event = True
             start_dt = end_dt = None
+            start_tz = end_tz = None
+            start_tzid = end_tzid = ""
         elif upper == "END:VEVENT":
-            if start_dt is not None and end_dt is not None and end_dt <= start_dt:
-                anomalies.append("calendar event end precedes or equals start")
+            if start_dt is not None and end_dt is not None:
+                if start_tz is not None and end_tz is not None:
+                    cmp_start = start_dt.replace(tzinfo=start_tz)
+                    cmp_end = end_dt.replace(tzinfo=end_tz)
+                    if cmp_end <= cmp_start:
+                        anomalies.append("calendar event end precedes or equals start")
+                elif start_tzid == end_tzid and start_tz is None and end_tz is None:
+                    if end_dt <= start_dt:
+                        anomalies.append("calendar event end precedes or equals start")
             in_event = False
         elif in_event and ":" in line:
             prop, _, val = line.partition(":")
-            prop_name, *params = prop.upper().split(";")
-            has_tzid = any(p.startswith("TZID=") for p in params)
+            prop_parts = prop.split(";")
+            prop_name = prop_parts[0].upper()
+            raw_tzid = next((p.split("=", 1)[1].strip() for p in prop_parts[1:] if p.upper().startswith("TZID=")), None)
+            tzid_val = raw_tzid.strip().strip('"').strip("'") if raw_tzid is not None else None
             if prop_name in {"DTSTART", "DTEND"}:
                 try:
                     dt, is_utc = _parse_ics_dt(val)
                 except ValueError:
                     anomalies.append("impossible calendar date or time")
                     continue
-                if has_tzid and is_utc:
+                if tzid_val and is_utc:
                     anomalies.append("conflicting calendar timezone specification")
+                tz_obj = timezone.utc if is_utc else None
+                tz_key = "UTC" if is_utc else (tzid_val.casefold() if tzid_val else "")
+                if tzid_val and not is_utc:
+                    try:
+                        tz_obj = ZoneInfo(tzid_val)
+                    except (ZoneInfoNotFoundError, KeyError, ValueError, OSError):
+                        tz_obj = None
                 if prop_name == "DTSTART":
-                    start_dt = dt
+                    start_dt, start_tz, start_tzid = dt, tz_obj, tz_key
                 else:
-                    end_dt = dt
+                    end_dt, end_tz, end_tzid = dt, tz_obj, tz_key
     if not has_event and "BEGIN:VCALENDAR" not in unfolded.upper():
         anomalies.append("Malformed iCalendar source")
 

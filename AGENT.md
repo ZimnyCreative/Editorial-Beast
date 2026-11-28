@@ -24,7 +24,8 @@ Search defaults to `local` (`$0.00`, zero network egress, Okapi BM25 + `.rss`/`.
 4. **Draft, AI-Tell Linter & Personal Verdict (`frontier/voice.py`, `frontier/verdict.py`, `frontier/writer/`).** Write in `frontier`, `polemicist`, or `explainer` voice, verify every quotation against locked sources, run the anti-slop linter with best-draft retention, and emit a goal-cited `PersonalVerdict`.
 5. **Intent-After Gate (`frontier/intent_after.py`).** Independent `0..5` scoring (local deterministic `$0.00` scorer or optional `GeminiDecisionClient` via `POST /v1beta/decisions` `gemini-decision-1`), permitting at most one revision before fail-closed kill.
 6. **Delivery & Offline Broadsheet (`frontier/pipeline.py`, `frontier/publish.py`).** Atomically write private review packets (`draft.md`, `editorial_memo.md`, `evidence_packet.json`, `receipt.json`) and render zero-CDN, zero-JS static HTML under `site/` with expandable verified-quote provenance drawers.
-7. **Verification & Declarative Evals (`frontier/eval_runner.py`, `frontier/doctor.py`).** Independent `verify-audit`, `verify-packet`, `doctor`, and `eval` (`evals/evalset.json` + `evals/test_config.json`) at `$0.00`.
+7. **Verification, Socratic Seminar & Gauntlet (`frontier/eval_runner.py`, `frontier/socratic.py`, `frontier/gauntlet.py`, `frontier/freshness.py`).** Independent `verify-audit`, `verify-packet --check-freshness`, `doctor`, `eval` (`evals/evalset.json` + `evals/test_config.json`), interactive evidence-locked `socratic`, and single-command `<15s` `$0.00` `gauntlet` proof.
+8. **Free-First Subscription Waterfall & World Politics Showcase (`frontier/corpus.py`, `frontier/analysis.py`).** Local `--subscription-dir` clips default to `Private-Brief-Only` (never quoted verbatim in published HTML unless fenced with `>>> QUOTABLE`), and `audit_evidence_study()` caps vendor-sponsored, contaminated, stale, or unreplicated benchmarks/polls before `grade_claim()`.
 
 ## Four Safety Pillars
 

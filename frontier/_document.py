@@ -558,6 +558,7 @@ def _mail_view(raw: bytes) -> DocumentView:
                 extension = {
                     "text/html": ".html", "text/csv": ".csv", "application/json": ".json",
                     "application/xml": ".xml", "text/xml": ".xml", "message/rfc822": ".eml",
+                    "text/calendar": ".ics", "application/ics": ".ics",
                 }.get(content_type, Path(filename).suffix.casefold() or ".txt")
                 try:
                     text = decoded.decode(part.get_content_charset() or "utf-8-sig")
@@ -571,7 +572,7 @@ def _mail_view(raw: bytes) -> DocumentView:
                     view.channels.extend(nested.channels)
                     view.findings.extend(nested.findings)
                     view.anomalies.extend(nested.anomalies)
-                    if extension in {".json", ".jsonl", ".ndjson", ".csv", ".tsv"}:
+                    if extension in {".json", ".jsonl", ".ndjson", ".csv", ".tsv", ".ics"}:
                         view.anomalies.extend(inspect_data_integrity("attachment", text.encode("utf-8"),
                                                                     f"part{extension}").anomalies)
                     if (content_type in {"text/plain", "text/html"} and not filename

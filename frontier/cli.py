@@ -14,8 +14,11 @@ from frontier.config import BACKENDS, SEARCH_BACKENDS, FrontierConfig
 from frontier.desk import FrontierDeskRunner
 from frontier.doctor import run_doctor
 from frontier.eval_runner import run_eval_suite
+from frontier.freshness import check_packet_freshness
+from frontier.gauntlet import run_gauntlet
 from frontier.pipeline import FrontierPipeline, verify_packet
 from frontier.publish import publish_packets
+from frontier.socratic import run_socratic_seminar
 from frontier.safety.audit import AuditVerificationResult, GENESIS, redact_secrets, verify_audit_log
 from frontier.safety.budget import BudgetController, ModelPricing
 from frontier.safety.killswitch import KillSwitch
@@ -28,6 +31,7 @@ def _parser():
     subcommands = parser.add_subparsers(dest="command", required=True)
     run = subcommands.add_parser("run", help="Prepare a private editorial review packet")
     run.add_argument("--corpus", type=Path, default=Path("examples/corpus"))
+    run.add_argument("--subscription-dir", type=Path, default=None, help="Optional local subscriber clips directory (Private-Brief-Only default)")
     run.add_argument("--backend", choices=BACKENDS)
     run.add_argument("--model")
     run.add_argument("--api-base", help="OpenAI-compatible / Ollama chat completions URL")
@@ -44,6 +48,9 @@ def _parser():
     run.add_argument("--reviewer-name")
     run.add_argument("--profile", type=Path, help="Optional reader profile JSON")
     run.add_argument("--voice", choices=("frontier", "polemicist", "explainer"))
+    run.add_argument("--as-of", dest="as_of_utc", help="Deterministic ISO-8601 UTC run clock")
+    run.add_argument("--supersedes", help="Prior run ID superseded by this edition (append-only lineage)")
+    run.add_argument("--supersedes-reason", default="", help="Reason for superseding the prior edition")
     run.add_argument("--env-file", type=Path, help="Explicit local configuration file")
     for name in ("state", "output", "traces"):
         run.add_argument(f"--{name}-dir", type=Path)
@@ -82,6 +89,10 @@ def _parser():
     packet = subcommands.add_parser("verify-packet", help="Verify a private packet and its audit chain")
     packet.add_argument("output_run_dir", type=Path)
     packet.add_argument("--audit-trace", type=Path, default=None)
+    packet.add_argument("--check-freshness", action="store_true", help="Audit source citation freshness & disk drift")
+    packet.add_argument("--stale-days", type=int, default=30, help="Staleness threshold in days (default: 30)")
+    packet.add_argument("--as-of", dest="as_of_utc", default=None, help="Override UTC reference clock for freshness")
+    packet.add_argument("--json", action="store_true")
     budget = subcommands.add_parser("budget", help="Manage the local paid spend ledger")
     budget_subcommands = budget.add_subparsers(dest="budget_command", required=True)
     settle = budget_subcommands.add_parser("settle", help="Charge the reserved amount for orphaned requests")
@@ -115,6 +126,16 @@ def _parser():
     ev.add_argument("--evalset", type=Path, default=None)
     ev.add_argument("--config", type=Path, default=None)
     ev.add_argument("--json", action="store_true")
+
+    soc = subcommands.add_parser("socratic", help="Interactive evidence-locked Socratic seminar on a verified packet")
+    soc.add_argument("--packet", required=True, type=Path, help="Verified output/<run_id> packet directory")
+    soc.add_argument("--state-dir", type=Path, default=None)
+    soc.add_argument("--audit-out", type=Path, default=None)
+    soc.add_argument("--max-turns", type=int, default=6)
+    soc.add_argument("--json", action="store_true")
+
+    gt = subcommands.add_parser("gauntlet", help="Run the <15s $0.00 offline judge proof across all safety pillars")
+    gt.add_argument("--json", action="store_true")
     return parser
 
 
@@ -169,6 +190,7 @@ def _run(args):
         max_llm_calls=args.max_llm_calls, enable_search_grounding=args.enable_search_grounding,
         reviewer_name=args.reviewer_name, voice=args.voice,
         profile_path=resolve_trusted_root(args.profile) if args.profile is not None else None,
+        subscription_dir=resolve_trusted_root(args.subscription_dir) if args.subscription_dir is not None else None,
         state_dir=state_dir, output_dir=output_dir, traces_dir=traces_dir,
     )
     if config.enable_search_grounding:
@@ -185,6 +207,9 @@ def _run(args):
         args.corpus, run_id=args.run_id,
         replay_file=resolve_trusted_root(args.replay_file) if args.replay_file is not None else None,
         record_file=resolve_trusted_root(args.record_file) if args.record_file is not None else None,
+        as_of_utc=args.as_of_utc,
+        supersedes=args.supersedes,
+        supersedes_reason=args.supersedes_reason,
     )
     if args.json:
         _print_json(asdict(outcome))
@@ -300,6 +325,39 @@ def main(argv=None) -> int:
                     f"${report['total_cost_usd']:.4f}"
                 )
             return 0 if report["ok"] else 1
+        if args.command == "socratic":
+            def _stream_turn(turn: dict) -> None:
+                print(f"Q{turn['turn']}: {_safe_text(turn['question'])}", flush=True)
+                print(f"A{turn['turn']}: {_safe_text(turn['answer'])}", flush=True)
+
+            session = run_socratic_seminar(
+                args.packet,
+                state_dir=args.state_dir,
+                audit_out=args.audit_out,
+                max_turns=args.max_turns,
+                on_turn=None if args.json else _stream_turn,
+            )
+            if args.json:
+                _print_json(session)
+            else:
+                print(
+                    f"SOCRATIC SEMINAR · {len(session['challenges'])} challenges · "
+                    f"{len(session['turns'])} turns · audit: {_safe_text(session['audit_path'])}",
+                    flush=True,
+                )
+            return 0
+        if args.command == "gauntlet":
+            report = run_gauntlet()
+            if args.json:
+                _print_json(report)
+            else:
+                passed = sum(1 for s in report["steps"].values() if s["ok"])
+                print(
+                    f"GAUNTLET {'PASS' if report['ok'] else 'FAIL'} · "
+                    f"{passed}/{len(report['steps'])} pillars · "
+                    f"{report['elapsed_sec']:.2f}s · ${report['total_cost_usd']:.4f}"
+                )
+            return 0 if report["ok"] else 1
         if args.command == "verify-audit":
             result = (verify_audit_log(args.trace) if args.trace.is_file() else
                       AuditVerificationResult(False, 0, GENESIS, ["Audit trace does not exist"]))
@@ -316,7 +374,26 @@ def main(argv=None) -> int:
                 args.output_run_dir.absolute(),
                 audit_path=args.audit_trace.absolute() if args.audit_trace is not None else None,
             )
-            print("VERIFIED · packet artifacts and audit chain")
+            freshness = None
+            if args.check_freshness:
+                freshness = check_packet_freshness(
+                    args.output_run_dir.absolute(),
+                    stale_days=args.stale_days,
+                    as_of_utc=args.as_of_utc,
+                )
+            if args.json:
+                payload = {"verified": True, "output_run_dir": str(args.output_run_dir.absolute())}
+                if freshness is not None:
+                    payload["freshness"] = freshness
+                _print_json(payload)
+            else:
+                print("VERIFIED · packet artifacts and audit chain")
+                if freshness is not None:
+                    s = freshness["summary"]
+                    print(
+                        f"FRESHNESS (as of {freshness['as_of_utc']}, stale>{freshness['stale_days']}d) · "
+                        f"{s['current']} Current · {s['stale']} Stale · {s['missing']} Missing"
+                    )
             return 0
         if args.command == "budget":
             ledger = BudgetController(args.state_dir, "operator", 0, 0, 0, 0, ModelPricing(0, 0, 0, 0))

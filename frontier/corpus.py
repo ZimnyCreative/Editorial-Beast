@@ -1,5 +1,7 @@
 """Inspect a confined snapshot of local source material and index verbatim quotes."""
 
+from __future__ import annotations
+
 import csv
 import hashlib
 import json
@@ -12,7 +14,8 @@ from urllib.parse import unquote
 
 from frontier._document import Channel, VisibleLine, document_view
 from frontier._files import directory_fd, read_file, resolve_trusted_root
-from frontier.safety.audit import AuditTrail, has_canary_text, has_secret_text, redact_secrets
+from frontier.freshness import extract_published_at
+from frontier.safety.audit import AuditTrail, has_canary_text, has_secret_text, redact_secrets, utc_now
 from frontier.safety.guardrails import (
     ExecutionGuard, contains_sensitive_or_canary_tokens, inspect_data_integrity,
     inspect_source_url, inspect_untrusted_text, is_invisible_char,
@@ -39,10 +42,66 @@ class VerifiedQuote:
     line_start: int
     line_end: int
     text: str
+    quotable: bool = True
 
     @property
     def line_no(self) -> int:
         return self.line_start
+
+
+SOURCE_TIERS = ("free", "subscription", "paid_fallback")
+_TIER_RANK = {tier: idx for idx, tier in enumerate(SOURCE_TIERS)}
+_QUOTABLE_OPEN = re.compile(r"^\s*>>>\s*QUOTABLE\b", re.I)
+_QUOTABLE_CLOSE = re.compile(r"^\s*<<<\s*END\s+QUOTABLE\b", re.I)
+
+
+def tier_waterfall_order(sources: list[CorpusSource]) -> list[CorpusSource]:
+    """Order sources strictly by free-first waterfall: free -> subscription -> paid_fallback."""
+    return sorted(
+        sources,
+        key=lambda src: (_TIER_RANK.get(getattr(src, "source_tier", "free"), 99), src.source_id),
+    )
+
+
+def _extract_quotable_lines_and_clean(
+    lines: list[VisibleLine] | None, extension: str,
+) -> tuple[set[int], list[VisibleLine] | None]:
+    """Extract balanced visible >>> QUOTABLE ... <<< END QUOTABLE line numbers & break paragraphs at fences.
+
+    Fail-closed: only allowed on plain .md/.txt VisibleLine lists; unclosed fences unlock nothing.
+    """
+    if lines is None or extension not in {".md", ".txt"}:
+        return set(), lines
+    allowed: set[int] = set()
+    cleaned_lines: list[VisibleLine] = []
+    pending_block: list[int] = []
+    inside = False
+    for vline in lines:
+        raw = vline.text
+        if _QUOTABLE_OPEN.match(raw):
+            # Force a paragraph break at the fence marker and never treat marker text as prose.
+            cleaned_lines.append(VisibleLine("", vline.line_start, vline.line_end))
+            if ":" in raw and raw.split(":", 1)[1].strip():
+                # Single-line explicit marker only if content exists after colon.
+                after = raw.split(":", 1)[1].strip()
+                cleaned_lines.append(VisibleLine(after, vline.line_start, vline.line_end))
+                allowed.update(range(vline.line_start, vline.line_end + 1))
+            else:
+                inside = True
+                pending_block = []
+            continue
+        if _QUOTABLE_CLOSE.match(raw):
+            cleaned_lines.append(VisibleLine("", vline.line_start, vline.line_end))
+            if inside:
+                allowed.update(pending_block)
+                pending_block = []
+                inside = False
+            continue
+        cleaned_lines.append(vline)
+        if inside:
+            pending_block.extend(range(vline.line_start, vline.line_end + 1))
+    # Unclosed fence at EOF is discarded (fail-closed).
+    return allowed, cleaned_lines
 
 
 @dataclass(frozen=True)
@@ -58,6 +117,11 @@ class CorpusSource:
     anomalies: list[str]
     guardrail_findings: list[str]
     quotes: list[VerifiedQuote]
+    published_at: str | None = None
+    captured_at_utc: str = ""
+    source_path: str = ""
+    source_tier: str = "free"
+    private_brief_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -92,11 +156,28 @@ def iter_corpus_entries(root: Path, killswitch: KillSwitch | None = None,
                     yield path
 
 
+_CONCEALED_CHANNEL_NAMES = frozenset({
+    "HTML comment", "HTML hidden text", "HTML CSS comment",
+    "HTML head content", "HTML script content", "HTML template content",
+    "HTML noscript content", "HTML iframe content",
+    "HTML alt attribute", "HTML title attribute", "HTML aria-label attribute",
+    "HTML placeholder attribute",
+})
+
+
+def _is_concealed_channel(name: str) -> bool:
+    return (
+        name in _CONCEALED_CHANNEL_NAMES
+        or name.startswith("HTML data-")
+        or name.startswith("HTML meta ")
+    )
+
+
 def _inspect_channels(source_id, channels, findings):
     blocked = False
     for channel in channels:
         value = unquote(channel.text) if channel.url else channel.text
-        inspection = inspect_untrusted_text(source_id, value)
+        inspection = inspect_untrusted_text(source_id, value, concealed=_is_concealed_channel(channel.name))
         findings.extend(inspection.findings)
         if inspection.status == "QUARANTINED":
             findings.extend(f"{channel.name}: {reason}" for reason in inspection.findings)
@@ -262,8 +343,12 @@ def _quotes(source_id: str, digest: str, raw: str, clean: str, extension: str, l
 
 
 def _read_source(path: Path, root: Path, source_id: str, guard: ExecutionGuard,
-                 killswitch: KillSwitch, *, checkpoint: int | None = None) -> CorpusSource:
+                 killswitch: KillSwitch, *, checkpoint: int | None = None,
+                 source_tier: str = "free", private_brief_only: bool = False,
+                 rel_prefix: str = "") -> CorpusSource:
     rel_path = path.relative_to(root).as_posix()
+    if rel_prefix:
+        rel_path = f"{rel_prefix}/{rel_path}"
     safe_path = redact_secrets(rel_path)
     extension = path.suffix.casefold()
     media_type = _MEDIA_TYPES.get(extension, "application/octet-stream")
@@ -337,39 +422,80 @@ def _read_source(path: Path, root: Path, source_id: str, guard: ExecutionGuard,
     heading = re.search(r"(?m)^#\s+(.+)$", clean)
     if heading:
         title = heading[1].strip()[:160]
-    quotes = _quotes(source_id, digest, raw_text, clean, extension, view.lines if view else None) if clean else []
-    return CorpusSource(source_id, safe_path, media_type, digest, raw_size, status, title,
-                        clean, anomalies, findings, quotes)
+    published_at = extract_published_at(raw_text) if clean else None
+    quote_lines_input = view.lines if view else None
+    if private_brief_only:
+        quotable_lines, quote_lines_input = _extract_quotable_lines_and_clean(quote_lines_input, extension)
+    else:
+        quotable_lines = set()
+    raw_quotes = _quotes(source_id, digest, raw_text, clean, extension, quote_lines_input) if clean else []
+    quotes = []
+    for q in raw_quotes:
+        if _QUOTABLE_OPEN.match(q.text) or _QUOTABLE_CLOSE.match(q.text):
+            continue
+        is_quotable = (not private_brief_only) or (
+            bool(quotable_lines)
+            and all(ln in quotable_lines for ln in range(q.line_start, q.line_end + 1))
+        )
+        quotes.append(VerifiedQuote(q.source_id, q.source_sha256, q.line_start, q.line_end, q.text, quotable=is_quotable))
+    return CorpusSource(
+        source_id, safe_path, media_type, digest, raw_size, status, title,
+        clean, anomalies, findings, quotes,
+        published_at=published_at,
+        captured_at_utc=utc_now(),
+        source_path=str(path) if not path.is_symlink() else "",
+        source_tier=source_tier,
+        private_brief_only=private_brief_only,
+    )
 
 
 def ingest_corpus(corpus_dir: Path, execution_guard: ExecutionGuard, killswitch: KillSwitch,
-                  audit: AuditTrail, monitor: LiveMonitor, *, checkpoint: int | None = None) -> CorpusIngestionReport:
+                  audit: AuditTrail, monitor: LiveMonitor, *, checkpoint: int | None = None,
+                  subscription_dir: Path | None = None) -> CorpusIngestionReport:
     root = resolve_trusted_root(corpus_dir)
     execution_guard.assert_path_within(root, root)
     killswitch.assert_alive("evidence", "list corpus", since=checkpoint)
     sources = []
     unsupported = []
     clean = sanitized = quarantined = findings = anomalies = 0
-    for path in sorted(iter_corpus_entries(root, killswitch, checkpoint=checkpoint)):
-        if not path.is_symlink() and path.suffix.casefold() not in SUPPORTED_EXTENSIONS:
-            unsupported.append(redact_secrets(path.relative_to(root).as_posix()))
-            continue
-        source = _read_source(path, root, f"S{len(sources) + 1:03d}", execution_guard, killswitch,
-                              checkpoint=checkpoint)
-        sources.append(source)
-        clean += source.status == "CLEAN"
-        sanitized += source.status == "SANITIZED"
-        quarantined += source.status == "QUARANTINED"
-        findings += len(source.guardrail_findings)
-        anomalies += len(source.anomalies)
-        killswitch.assert_alive("evidence", f"log:{source.rel_path}", since=checkpoint)
-        audit.append("evidence", "source_inspected", "corpus", {
-            "source_id": source.source_id, "rel_path": source.rel_path,
-            "sha256": source.sha256, "status": source.status,
-            "data_anomalies": source.anomalies, "guardrail_findings": source.guardrail_findings,
-        })
-        monitor.update(sources_scanned=len(sources), sources_quarantined=quarantined,
-                       guardrail_blocks=quarantined, guardrail_findings=findings,
-                       data_anomalies=anomalies)
+
+    def _scan_dir(target_root: Path, *, tier: str, private_only: bool, prefix: str) -> None:
+        nonlocal clean, sanitized, quarantined, findings, anomalies
+        for path in sorted(iter_corpus_entries(target_root, killswitch, checkpoint=checkpoint)):
+            if not path.is_symlink() and path.suffix.casefold() not in SUPPORTED_EXTENSIONS:
+                rel = path.relative_to(target_root).as_posix()
+                unsupported.append(redact_secrets(f"{prefix}/{rel}" if prefix else rel))
+                continue
+            source = _read_source(
+                path, target_root, f"S{len(sources) + 1:03d}", execution_guard, killswitch,
+                checkpoint=checkpoint, source_tier=tier, private_brief_only=private_only,
+                rel_prefix=prefix,
+            )
+            sources.append(source)
+            clean += source.status == "CLEAN"
+            sanitized += source.status == "SANITIZED"
+            quarantined += source.status == "QUARANTINED"
+            findings += len(source.guardrail_findings)
+            anomalies += len(source.anomalies)
+            killswitch.assert_alive("evidence", f"log:{source.rel_path}", since=checkpoint)
+            audit.append("evidence", "source_inspected", "corpus", {
+                "source_id": source.source_id, "rel_path": source.rel_path,
+                "sha256": source.sha256, "status": source.status,
+                "source_tier": source.source_tier, "private_brief_only": source.private_brief_only,
+                "data_anomalies": source.anomalies, "guardrail_findings": source.guardrail_findings,
+            })
+            monitor.update(sources_scanned=len(sources), sources_quarantined=quarantined,
+                           guardrail_blocks=quarantined, guardrail_findings=findings,
+                           data_anomalies=anomalies)
+
+    if subscription_dir is not None:
+        sub_root = resolve_trusted_root(subscription_dir)
+        execution_guard.assert_path_within(sub_root, sub_root)
+        if sub_root == root or sub_root.is_relative_to(root) or root.is_relative_to(sub_root):
+            raise ValueError("Corpus and subscription directories must not overlap or nest")
+    _scan_dir(root, tier="free", private_only=False, prefix="")
+    if subscription_dir is not None:
+        _scan_dir(sub_root, tier="subscription", private_only=True, prefix="subscription")
+
     return CorpusIngestionReport(len(sources), clean, sanitized, quarantined, findings,
                                  anomalies, sources, unsupported)

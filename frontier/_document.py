@@ -202,7 +202,7 @@ def _extract_css_rules(stylesheet: str) -> list[tuple[str, dict[str, str]]]:
                 rules.extend(_extract_css_rules(block))
             continue
         declarations = _declarations(block)
-        for part in _split_css_top_level(_css_unescape(prelude), sep_chars=frozenset({","})):
+        for part in _split_css_top_level(prelude, sep_chars=frozenset({","})):
             if part.strip():
                 rules.append((part, declarations))
     return rules
@@ -276,15 +276,20 @@ class _Element:
     children: list = field(default_factory=list)
 
 
-_ATTR_BLOCK = re.compile(r"\[(?:[^\[\]\"']|\"[^\"]*\"|'[^']*')*\]")
+_ATTR_BLOCK = re.compile(r"\[(?:\\.|[^\[\]\"'\\]|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*')*\]")
 _ATTR_SELECTOR = re.compile(
-    r"^\[\s*([a-zA-Z0-9_-]+)\s*(?:([~|^$*]?=)\s*(?:\"([^\"]*)\"|'([^']*)'|([^\]]*)))?\s*\]$"
+    r"^\[\s*((?:\\.|[a-zA-Z0-9_-])+)\s*(?:([~|^$*]?=)\s*(?:\"((?:\\.|[^\"\\])*)\"|'((?:\\.|[^'\\])*)'|([^\]]*)))?\s*\]$"
 )
+_CSS_IDENT = r"(?:\\(?:[0-9a-fA-F]{1,6}[ \t\r\n\f]?|.)|[\w-])+"
 
 
 def _matches(element: _Element, selector: str) -> bool:
-    # Extract [...] attribute blocks BEFORE splitting combinators/spaces so quoted spaces
-    # and operators like ~= inside attribute selectors are preserved intact.
+    # Split combinators/spaces on the raw selector so backslash escapes (\(, \', \,)
+    # and [...] / (...) groups are respected before unescaping individual tokens.
+    parts = _split_css_top_level(selector.strip(), sep_chars=frozenset({" ", "\t", "\n", "\r", ">", "+", "~"}))
+    if not parts:
+        return False
+    raw_target = parts[-1]
     attr_blocks: list[str] = []
 
     def _stash_attr(match: re.Match[str]) -> str:
@@ -292,25 +297,22 @@ def _matches(element: _Element, selector: str) -> bool:
         attr_blocks.append(match.group(0))
         return token
 
-    masked = _ATTR_BLOCK.sub(_stash_attr, selector.strip())
-    parts = _split_css_top_level(masked, sep_chars=frozenset({" ", "\t", "\n", "\r", ">", "+", "~"}))
-    if not parts:
-        return False
-    raw_target = parts[-1]
-    # Reject any unimplemented pseudo-class, pseudo-element, or parenthesized function
-    # (e.g. :empty, :last-child, :not(...), :hover, :root, ::before) instead of stripping it.
-    if ":" in raw_target or "(" in raw_target or ")" in raw_target:
+    masked_target = _ATTR_BLOCK.sub(_stash_attr, raw_target)
+    placeholder_re = re.compile(r"\x00A(\d+)\x00")
+    # Reject any unescaped pseudo-class, pseudo-element, or parenthesized function.
+    without_escaped = re.sub(r"\\(?:[0-9a-fA-F]{1,6}[ \t\r\n\f]?|.)", "", placeholder_re.sub("", masked_target))
+    if ":" in without_escaped or "(" in without_escaped or ")" in without_escaped:
         return False
 
-    placeholder_re = re.compile(r"\x00A(\d+)\x00")
-    attr_indices = [int(m.group(1)) for m in placeholder_re.finditer(raw_target)]
+    attr_indices = [int(m.group(1)) for m in placeholder_re.finditer(masked_target)]
     for idx in attr_indices:
         attr_match = _ATTR_SELECTOR.fullmatch(attr_blocks[idx])
         if attr_match is None:
             return False
-        attr_name = attr_match.group(1).casefold()
+        attr_name = _css_unescape(attr_match.group(1)).casefold()
         op = attr_match.group(2)
-        expected = next((g for g in attr_match.groups()[2:] if g is not None), None)
+        raw_expected = next((g for g in attr_match.groups()[2:] if g is not None), None)
+        expected = _css_unescape(raw_expected) if raw_expected is not None else None
         if attr_name not in element.attrs:
             return False
         if op is not None and expected is not None:
@@ -327,15 +329,16 @@ def _matches(element: _Element, selector: str) -> bool:
                 return False
             if op == "|=" and actual != expected and not actual.startswith(expected + "-"):
                 return False
-    target = placeholder_re.sub("", raw_target).strip()
+    target = placeholder_re.sub("", masked_target).strip()
     if target == "*":
         return True
-    tag = re.match(r"[\w-]+", target)
-    ids = re.findall(r"#([\w-]+)", target)
-    classes = set(re.findall(r"\.([\w-]+)", target))
+    tag = re.match(_CSS_IDENT, target)
+    ids = [_css_unescape(val) for val in re.findall(rf"#({_CSS_IDENT})", target)]
+    classes = {_css_unescape(val) for val in re.findall(rf"\.({_CSS_IDENT})", target)}
     if tag is None and not ids and not classes and not attr_indices:
         return False
-    return ((tag is None or tag[0].casefold() == element.tag)
+    tag_name = _css_unescape(tag[0]).casefold() if tag is not None else None
+    return ((tag_name is None or tag_name == element.tag)
             and all(value == element.attrs.get("id") for value in ids)
             and classes.issubset((element.attrs.get("class") or "").split()))
 

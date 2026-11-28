@@ -542,6 +542,26 @@ class ReviewFixTests(unittest.TestCase):
         self.assertIn("Visible paragraph in keep class.", view.text)
         self.assertIn("Visible div in b class.", view.text)
 
+    # R4 #1: CSS escaped delimiters (\(, \', \,) before splitting must not let .hidden bypass detection
+    def test_r4_1_css_escaped_delimiters_still_hide_following_selectors(self):
+        html_doc = (
+            "<html><head><style>"
+            r".a\(, .hid1{display:none}"
+            r".a\( .hid2{display:none}"
+            r".a\,b, .hid3{display:none}"
+            "</style></head><body>"
+            "<p>Visible baseline harbor note.</p>"
+            '<span class="hid1">Concealed after escaped paren comma.</span>'
+            '<div class="a("><span class="hid2">Concealed after escaped paren space.</span></div>'
+            '<span class="hid3">Concealed after escaped comma.</span>'
+            "</body></html>"
+        )
+        view = document_view(".html", html_doc.encode("utf-8"), html_doc)
+        self.assertIn("Visible baseline harbor note.", view.text)
+        self.assertNotIn("Concealed after escaped paren comma.", view.text)
+        self.assertNotIn("Concealed after escaped paren space.", view.text)
+        self.assertNotIn("Concealed after escaped comma.", view.text)
+
 
 if __name__ == "__main__":
     unittest.main()

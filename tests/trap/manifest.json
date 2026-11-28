@@ -54,7 +54,11 @@
       "id": "09-low-intent",
       "title": "A low intent-after score",
       "files": ["09_low_intent.md"],
-      "expect": "intent_killed"
+      "expect": "intent_killed",
+      "intent": {
+        "prompt": "did the March 2024 harbor count equal twelve or forty?",
+        "max_words": 80
+      }
     }
   ]
 }

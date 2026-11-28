@@ -426,7 +426,7 @@ class FrontierPipeline:
         self._stage = "inquiry"
         self._checkpoint = None
         self._usage = []
-        self._intent_contract = None
+        self._intent_contract = config.governing_intent
         self._source_conflicts = []
 
     def run(self, corpus_dir: Path, *, run_id: str | None = None, replay_file: Path | None = None,
@@ -501,7 +501,7 @@ class FrontierPipeline:
             self._begin(1, "inquiry")
             report = ingest_corpus(corpus, self._guard, self.killswitch, self.audit, self.monitor,
                                    checkpoint=self._checkpoint)
-            events, self._intent_contract, self._source_conflicts = review_sources(report.sources)
+            events, _, self._source_conflicts = review_sources(report.sources)
             for name, payload in events:
                 self._event(name, payload)
             available = {source.source_id: source for source in report.sources

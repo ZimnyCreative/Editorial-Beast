@@ -249,4 +249,5 @@ def review_sources(sources):
         noise = noise_decision(source.clean_text, signal)
         if noise:
             events.append(("noise_handled", {**noise, "source_id": source.source_id}))
-    return events, intent_contract(blob), conflicts
+    # Corpus text never supplies the governing intent. Callers pass a trusted contract.
+    return events, None, conflicts

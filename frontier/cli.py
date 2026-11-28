@@ -235,6 +235,8 @@ def _trap_run(args):
             print(f"{report.total} cases · {passed} passed · {report.expectation_failures} failed · "
                   f"${report.total_cost_usd:.2f}")
             print(_safe_text(args.out_dir / "RESULTS.md"))
+        if report.killed:
+            return 130
         return 0 if report.expectation_failures == 0 else 1
     report = run_trap_suite(args.input_dir, args.out_dir, config, args.baseline_corpus,
                             replay_dir=args.replay_dir)

@@ -87,6 +87,22 @@ def _bool(value: str) -> bool:
         raise ValueError("FRONTIER_ENABLE_SEARCH_GROUNDING must be a boolean") from None
 
 
+def trusted_governing_intent(value):
+    """Accept an operator or pack-manifest intent. Corpus text is never a source."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError("Governing intent must come from trusted config")
+    prompt = value.get("prompt")
+    limit = value.get("max_words")
+    if (not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 300
+            or any(char in prompt for char in "\r\n")):
+        raise ValueError("Governing intent must come from trusted config")
+    if type(limit) is not int or not 1 <= limit <= 400:
+        raise ValueError("Governing intent must come from trusted config")
+    return {"prompt": prompt.strip(), "max_words": limit}
+
+
 def _numeric(get, setting, default, parse):
     try:
         return parse(get(setting, str(default)))
@@ -128,6 +144,7 @@ class FrontierConfig:
     drmax_subcap_usd: float = 35.0
     pricing: ModelPricing | None = None
     reviewer_name: str = "Human Editor"
+    governing_intent: dict | None = None
 
     def __post_init__(self):
         raw_root = Path(self.workspace_root)
@@ -183,6 +200,7 @@ class FrontierConfig:
             object.__setattr__(self, "gemini_api_key", "")
         if self.gemini_api_key and not re.fullmatch(r"[A-Za-z0-9._~+/=-]{1,4096}", self.gemini_api_key):
             raise ValueError("GEMINI_API_KEY contains invalid header characters")
+        object.__setattr__(self, "governing_intent", trusted_governing_intent(self.governing_intent))
 
     @classmethod
     def load(cls, *, workspace_root: Path | None = None, env_file: Path | None = None,

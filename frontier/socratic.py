@@ -10,11 +10,48 @@ from dataclasses import asdict, dataclass
 from importlib import resources
 from pathlib import Path
 from typing import Callable, TextIO
+from uuid import uuid4
 
 from frontier._files import read_file, resolve_trusted_root, strict_json
 from frontier.pipeline import verify_packet
 from frontier.safety.audit import AuditTrail, redact_secrets
 from frontier.safety.killswitch import KillSwitch
+
+_MAX_SEMINAR_TURNS = 50
+_QUOTE_NORM_TRANS = str.maketrans({"“": '"', "”": '"', "‘": "'", "’": "'"})
+
+
+def _is_private_non_quotable(quote: dict) -> bool:
+    if quote.get("quotable") is False:
+        return True
+    if (quote.get("source_tier") == "subscription" or quote.get("private_brief_only")) and quote.get("quotable") is not True:
+        return True
+    return False
+
+
+def _normalize_leak_text(value: str) -> str:
+    return re.sub(r"\s+", " ", value.translate(_QUOTE_NORM_TRANS)).strip().casefold()
+
+
+def _private_leak_needles(normalized_private_quotes: list[str]) -> list[str]:
+    needles: list[str] = []
+    for pq in normalized_private_quotes:
+        if len(pq) >= 16:
+            needles.append(pq)
+        words = pq.split()
+        if len(words) >= 5:
+            for idx in range(len(words) - 4):
+                window = " ".join(words[idx:idx + 5])
+                if len(window) >= 24:
+                    needles.append(window)
+    return list(dict.fromkeys(needles))
+
+
+def _contains_private_leak(text: str, normalized_private_quotes: list[str]) -> bool:
+    if not text or not normalized_private_quotes:
+        return False
+    norm = _normalize_leak_text(text)
+    return any(needle in norm for needle in _private_leak_needles(normalized_private_quotes))
 
 SOCRATIC_LENSES = (
     "Decision-Tree Drilling",
@@ -104,35 +141,58 @@ def interrogate_thesis(
         return _validate_challenges(raw_challenges, valid_qids)
 
     ordered_qids = list(quote_index.keys())
+    public_qids = [qid for qid in ordered_qids if not _is_private_non_quotable(quote_index[qid])]
+    norm_private = [
+        _normalize_leak_text(str(quote_index[qid].get("text", "")))
+        for qid in ordered_qids if _is_private_non_quotable(quote_index[qid])
+    ]
     evidence = evidence_packet.get("evidence") if isinstance(evidence_packet.get("evidence"), dict) else {}
     cruxes = evidence.get("cruxes") if isinstance(evidence.get("cruxes"), list) else []
     claims = evidence.get("claims") if isinstance(evidence.get("claims"), list) else []
 
+    pick_pool = public_qids if public_qids else ordered_qids
+
     def _pick_qids(offset: int, count: int = 2) -> tuple[str, ...]:
         picked = []
         for idx in range(count):
-            qid = ordered_qids[(offset + idx) % len(ordered_qids)]
+            qid = pick_pool[(offset + idx) % len(pick_pool)]
             if qid not in picked:
                 picked.append(qid)
         return tuple(picked)
 
-    primary_claim = (
+    def _safe_quote_excerpt(offset: int, limit: int = 110) -> str:
+        if public_qids:
+            qid = public_qids[offset % len(public_qids)]
+            return str(quote_index[qid]["text"])[:limit]
+        qid = ordered_qids[offset % len(ordered_qids)]
+        return f"locked record [{quote_index[qid].get('source_id', '')}/{qid}]"
+
+    raw_claim = (
         str(claims[0].get("claim")) if claims and isinstance(claims[0], dict) and claims[0].get("claim")
-        else quote_index[ordered_qids[0]]["text"]
+        else _safe_quote_excerpt(0, 120)
     )
-    primary_crux = (
+    primary_claim = (
+        f"the primary claim linked to [{pick_pool[0]}]"
+        if _contains_private_leak(raw_claim, norm_private) else raw_claim
+    )
+    raw_crux = (
         str(cruxes[0].get("question")) if cruxes and isinstance(cruxes[0], dict) and cruxes[0].get("question")
         else "Which observable baseline measurement settles the dispute?"
     )
-    second_quote = quote_index[ordered_qids[min(1, len(ordered_qids) - 1)]]["text"]
-    third_quote = quote_index[ordered_qids[min(2, len(ordered_qids) - 1)]]["text"]
+    primary_crux = (
+        "Which observable baseline measurement settles the dispute?"
+        if _contains_private_leak(raw_crux, norm_private) else raw_crux
+    )
+    second_quote = _safe_quote_excerpt(1, 110)
+    third_quote = _safe_quote_excerpt(2, 110)
+    lead_src_id = quote_index[pick_pool[0]].get("source_id", "")
 
     challenges = [
         SocraticChallenge(
             lens="Decision-Tree Drilling",
             question=f"Which load-bearing assumption beneath '{primary_claim[:120]}' flips the conclusion if reversed?",
             strongest_objection=(
-                f"The locked record supports the specific measurement in [{quote_index[ordered_qids[0]]['source_id']}], "
+                f"The locked record supports the specific measurement in [{lead_src_id}], "
                 "but generalizing beyond the tested period or sample requires an explicit inferential bridge."
             ),
             falsifier="A replication on the same population showing the measured effect disappears under baseline controls.",
@@ -140,7 +200,7 @@ def interrogate_thesis(
         ),
         SocraticChallenge(
             lens="Adversarial & Contradiction Check",
-            question=f"Where does improving the favored metric create an unstated trade-off against '{second_quote[:110]}'?",
+            question=f"Where does improving the favored metric create an unstated trade-off against '{second_quote}'?",
             strongest_objection=(
                 "A skeptical operator can argue that operational overhead, institutional friction, or scope limits "
                 "offset the headline benefit unless both sides of the ledger are measured together."
@@ -152,7 +212,7 @@ def interrogate_thesis(
             lens="Falsification Gate",
             question=f"What concrete observation would resolve the central crux: {primary_crux[:130]}",
             strongest_objection=(
-                f"Absent pre-registered thresholds, proponents can reinterpret '{third_quote[:110]}' "
+                f"Absent pre-registered thresholds, proponents can reinterpret '{third_quote}' "
                 "as either confirmation or an implementation quirk."
             ),
             falsifier="An independent audit recording outcomes below the pre-committed decision threshold.",
@@ -166,7 +226,7 @@ def interrogate_thesis(
                 "and obscures where uncertainty remains open."
             ),
             falsifier="Line-by-line provenance check confirming every causal claim maps to independent corroborating origins.",
-            cited_quote_ids=_pick_qids(0, min(3, len(ordered_qids))),
+            cited_quote_ids=_pick_qids(0, min(3, len(pick_pool))),
         ),
     ]
     return _validate_challenges(challenges, valid_qids)
@@ -206,8 +266,11 @@ def run_socratic_seminar(
     audit_out: Path | None = None,
     stdin_stream: TextIO | None = None,
     max_turns: int = 6,
+    on_turn: Callable[[dict], None] | None = None,
 ) -> dict:
     """Verify packet first, then run a bounded Q&A seminar strictly grounded in locked quotes."""
+    if type(max_turns) is not int or not 1 <= max_turns <= _MAX_SEMINAR_TURNS:
+        raise ValueError(f"max_turns must be an integer between 1 and {_MAX_SEMINAR_TURNS}")
     resolved_packet = resolve_trusted_root(packet_dir)
     verify_packet(resolved_packet)
 
@@ -218,21 +281,26 @@ def run_socratic_seminar(
     quote_index = _extract_quote_index(evidence_packet)
     challenges = interrogate_thesis(evidence_packet)
 
-    killswitch = KillSwitch(state_dir, Path.cwd()) if state_dir is not None else None
-    checkpoint = killswitch.checkpoint("socratic", "start seminar") if killswitch is not None else None
+    resolved_state = resolve_trusted_root(state_dir if state_dir is not None else Path("state"))
+    killswitch = KillSwitch(resolved_state, Path.cwd())
+    checkpoint = killswitch.checkpoint("socratic", "start seminar")
     run_id = f"socratic-{resolved_packet.name}"
-    audit = AuditTrail(audit_out, run_id) if audit_out is not None else None
-    if audit is not None:
-        audit.append("socratic", "seminar_started", "socratic", {
-            "packet_dir": str(resolved_packet),
-            "locked_quotes": len(quote_index),
-        })
+    if audit_out is not None:
+        resolved_audit = resolve_trusted_root(audit_out)
+    else:
+        resolved_audit = resolved_state / "socratic_sessions" / f"{resolved_packet.name}-{uuid4().hex[:8]}.jsonl"
+    if resolved_audit.is_relative_to(resolved_packet):
+        raise ValueError("Session audit log must be written outside the verified packet directory")
+    audit = AuditTrail(resolved_audit, run_id)
+    audit.append("socratic", "seminar_started", "socratic", {
+        "packet_dir": str(resolved_packet),
+        "locked_quotes": len(quote_index),
+    })
 
     stream = stdin_stream if stdin_stream is not None else sys.stdin
     turns: list[dict] = []
-    for turn_no in range(1, max(1, max_turns) + 1):
-        if killswitch is not None:
-            killswitch.assert_alive("socratic", f"turn:{turn_no}", since=checkpoint)
+    for turn_no in range(1, max_turns + 1):
+        killswitch.assert_alive("socratic", f"turn:{turn_no}", since=checkpoint)
         line = stream.readline()
         if not line:
             break
@@ -241,12 +309,11 @@ def run_socratic_seminar(
             break
         matched = _rank_quotes_for_question(question, quote_index, top_k=2)
         cited_qids = [str(m["quote_id"]) for m in matched]
-        # Respect Private-Brief-Only subscription quotes in seminar replies too.
         snippets = []
         for m in matched:
             src_id = m.get("source_id", "")
             qid = m["quote_id"]
-            if (m.get("source_tier") == "subscription" or m.get("private_brief_only")) and not m.get("quotable", True):
+            if _is_private_non_quotable(m):
                 snippets.append(f"[{src_id}/{qid}] (Private-Brief-Only source — attributed without verbatim quote)")
             else:
                 snippets.append(f'[{src_id}/{qid}] “{m["text"]}”')
@@ -263,16 +330,16 @@ def run_socratic_seminar(
             "cited_quote_ids": cited_qids,
         }
         turns.append(turn)
-        if audit is not None:
-            audit.append("socratic", "seminar_turn", "socratic", turn)
+        audit.append("socratic", "seminar_turn", "socratic", turn)
+        if on_turn is not None:
+            on_turn(turn)
 
-    if audit is not None:
-        audit.append("socratic", "seminar_completed", "socratic", {"turns": len(turns)})
+    audit.append("socratic", "seminar_completed", "socratic", {"turns": len(turns)})
 
     return {
         "packet_dir": str(resolved_packet),
         "verified": True,
         "challenges": [asdict(ch) for ch in challenges],
         "turns": turns,
-        "audit_path": str(audit_out) if audit_out is not None else None,
+        "audit_path": str(resolved_audit),
     }

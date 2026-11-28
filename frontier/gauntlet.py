@@ -67,9 +67,14 @@ def run_gauntlet(repo_root: Path | None = None) -> dict:
         # 4. Packet cryptographic verification + freshness audit
         verify_packet(outcome.output_dir)
         fresh = check_packet_freshness(outcome.output_dir, stale_days=30, as_of_utc="2026-11-28T00:00:00Z")
+        summary = fresh.get("summary", {}) if isinstance(fresh, dict) else {}
         steps["verify_packet_freshness"] = {
-            "ok": True,
-            "summary": fresh["summary"],
+            "ok": (
+                isinstance(summary, dict)
+                and summary.get("total", 0) > 0
+                and all(k in summary for k in ("current", "stale", "missing"))
+            ),
+            "summary": summary,
         }
 
         # 5 & 6. Live kill-switch abort + KILLED_RECEIPT.json verification

@@ -244,6 +244,24 @@ def _relevant_quotes(source, query):
     return [quote for _, quote in ranked]
 
 
+def _quote_entry(source, quote) -> dict:
+    return {
+        **asdict(quote),
+        "line_no": quote.line_start,
+        "source_tier": getattr(source, "source_tier", "free"),
+        "private_brief_only": bool(getattr(source, "private_brief_only", False)),
+    }
+
+
+def _is_private_non_quotable(quote: dict) -> bool:
+    """Fail-closed check: True if quote is marked non-quotable or private-brief-only without explicit opt-in."""
+    if quote.get("quotable") is False:
+        return True
+    if (quote.get("source_tier") == "subscription" or quote.get("private_brief_only")) and quote.get("quotable") is not True:
+        return True
+    return False
+
+
 def _quote_index(sources, inquiry, *, per_source_limit: int = 24):
     quotes = {}
     query = " ".join(inquiry[key] for key in ("tension", "question", "angle"))
@@ -256,11 +274,7 @@ def _quote_index(sources, inquiry, *, per_source_limit: int = 24):
             quote_id = base if line_counts[base] == 1 else f"{base}-{line_counts[base]}"
             keys[quote] = quote_id
         for quote in _relevant_quotes(source, query)[:per_source_limit]:
-            quotes[keys[quote]] = {
-                **asdict(quote), "line_no": quote.line_start,
-                "source_tier": getattr(source, "source_tier", "free"),
-                "private_brief_only": bool(getattr(source, "private_brief_only", False)),
-            }
+            quotes[keys[quote]] = _quote_entry(source, quote)
     return quotes
 
 
@@ -277,18 +291,18 @@ def _expand_quotes(sources, existing_quotes: dict, query_text: str, *, max_added
             line_counts[base] += 1
             quote_id = base if line_counts[base] == 1 else f"{base}-{line_counts[base]}"
             if quote_id not in existing_quotes:
-                candidates.append((quote_id, quote))
+                candidates.append((quote_id, source, quote))
     if not candidates:
         return existing_quotes
-    docs = [_bm25_tokens(q.text) for _, q in candidates]
+    docs = [_bm25_tokens(q.text) for _, _, q in candidates]
     scores = _bm25_scores(docs, _bm25_tokens(query_text))
     ranked = sorted(enumerate(candidates), key=lambda pair: (-scores[pair[0]], pair[0]))
     merged = dict(existing_quotes)
     added = 0
-    for idx, (qid, quote) in ranked:
+    for idx, (qid, source, quote) in ranked:
         if scores[idx] <= 0 or added >= max_added or len(merged) >= max_total:
             break
-        merged[qid] = {**asdict(quote), "line_no": quote.line_start}
+        merged[qid] = _quote_entry(source, quote)
         added += 1
     return merged
 
@@ -460,10 +474,13 @@ class FrontierPipeline:
             if prior_id == run_id:
                 raise ValueError("A run cannot supersede itself")
             prior_dir = cfg.workspace_path(cfg.output_dir / prior_id)
+            verify_packet(prior_dir)
             with read_file(prior_dir / "receipt.json") as fh:
                 prior_receipt = strict_json(fh.read(64 * 1024 + 1))
-            if not isinstance(prior_receipt, dict) or not isinstance(prior_receipt.get("audit_head_hash"), str):
-                raise ValueError("Superseded run lacks a valid receipt.json with audit_head_hash")
+            if (not isinstance(prior_receipt, dict)
+                    or prior_receipt.get("status") != "COMPLETED"
+                    or not isinstance(prior_receipt.get("audit_head_hash"), str)):
+                raise ValueError("Superseded run must be a verified COMPLETED packet")
             self._lineage = {
                 "supersedes": prior_id,
                 "prior_audit_head": prior_receipt["audit_head_hash"],
@@ -492,6 +509,10 @@ class FrontierPipeline:
         )
         if any(path.resolve().is_relative_to(corpus.resolve()) for path in runtime_paths):
             raise ValueError("Keep runtime artifacts outside the corpus directory")
+        if cfg.subscription_dir is not None:
+            sub_resolved = resolve_trusted_root(cfg.subscription_dir)
+            if any(path.resolve().is_relative_to(sub_resolved) for path in runtime_paths):
+                raise ValueError("Keep runtime artifacts outside the subscription directory")
 
         with self.killswitch.install_signal_handlers(), file_lock(cfg.state_dir / ".run.lock", blocking=False):
             if trace.exists() or trace.with_name(trace.name + ".head").exists():
@@ -801,9 +822,16 @@ class FrontierPipeline:
             "strongest objection and a falsifiable crux through the essay.\n\n" + spec
         )
         context = {"evidence": evidence, "arguments": arguments}
+        draft_quotes = {qid: q for qid, q in quotes.items() if not _is_private_non_quotable(q)}
         by_source = defaultdict(set)
-        for quote in quotes.values():
+        for quote in (draft_quotes or quotes).values():
             by_source[quote["source_id"]].add(quote["text"])
+        if len(draft_quotes) < len(quotes):
+            instructions += (
+                "\n\nIMPORTANT: Subscription sources marked private_brief_only (quotable=false) "
+                "must NEVER be quoted verbatim; quote only explicitly quotable verified sentences."
+            )
+        prompt_quotes = draft_quotes if draft_quotes else quotes
 
         def assess(draft):
             result = audit_editorial_draft(f"# {draft['title']}\n\n{draft['deck']}\n\n{draft['body']}", by_source)
@@ -815,7 +843,7 @@ class FrontierPipeline:
             self._event("voice_audited", {**asdict(result), "format_issues": issues})
             return result, issues
 
-        draft = self._ask(instructions, self._wrap_stage_payload(context, quotes), _draft)
+        draft = self._ask(instructions, self._wrap_stage_payload(context, prompt_quotes), _draft)
         result, issues = assess(draft)
         if not result.passed or issues:
             self._stage = "revision"
@@ -830,7 +858,7 @@ class FrontierPipeline:
                     }
                     revised = self._ask(
                         instructions + "\n\nRevise once using the supplied audit findings.",
-                        self._wrap_stage_payload(rev_context, quotes), _draft,
+                        self._wrap_stage_payload(rev_context, prompt_quotes), _draft,
                     )
                 except BudgetExceededError as error:
                     if self.budget.snapshot()["llm_calls"] != budget["llm_calls"]:

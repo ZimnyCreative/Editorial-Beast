@@ -326,19 +326,25 @@ def main(argv=None) -> int:
                 )
             return 0 if report["ok"] else 1
         if args.command == "socratic":
+            def _stream_turn(turn: dict) -> None:
+                print(f"Q{turn['turn']}: {_safe_text(turn['question'])}", flush=True)
+                print(f"A{turn['turn']}: {_safe_text(turn['answer'])}", flush=True)
+
             session = run_socratic_seminar(
                 args.packet,
                 state_dir=args.state_dir,
                 audit_out=args.audit_out,
                 max_turns=args.max_turns,
+                on_turn=None if args.json else _stream_turn,
             )
             if args.json:
                 _print_json(session)
             else:
-                print(f"SOCRATIC SEMINAR · {len(session['challenges'])} challenges · {len(session['turns'])} turns")
-                for turn in session["turns"]:
-                    print(f"Q{turn['turn']}: {_safe_text(turn['question'])}")
-                    print(f"A{turn['turn']}: {_safe_text(turn['answer'])}")
+                print(
+                    f"SOCRATIC SEMINAR · {len(session['challenges'])} challenges · "
+                    f"{len(session['turns'])} turns · audit: {_safe_text(session['audit_path'])}",
+                    flush=True,
+                )
             return 0
         if args.command == "gauntlet":
             report = run_gauntlet()

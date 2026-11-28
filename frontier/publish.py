@@ -102,36 +102,57 @@ def _verify_packet_hashes(run_dir: Path, artifact_hashes: object) -> bool:
     return True
 
 
+_QUOTE_NORM_TRANS = str.maketrans({"“": '"', "”": '"', "‘": "'", "’": "'"})
+
+
+def _is_private_non_quotable(q: dict) -> bool:
+    if q.get("quotable") is False:
+        return True
+    if (q.get("source_tier") == "subscription" or q.get("private_brief_only")) and q.get("quotable") is not True:
+        return True
+    return False
+
+
+def _normalize_leak(text: str) -> str:
+    return re.sub(r"\s+", " ", text.translate(_QUOTE_NORM_TRANS)).strip().casefold()
+
+
+def _private_leak_needles(quotes: list[dict]) -> list[str]:
+    needles: list[str] = []
+    for q in quotes:
+        if not (_is_private_non_quotable(q) and q.get("text")):
+            continue
+        pq = _normalize_leak(str(q.get("text", "")))
+        if len(pq) >= 16:
+            needles.append(pq)
+        words = pq.split()
+        if len(words) >= 5:
+            for idx in range(len(words) - 4):
+                window = " ".join(words[idx:idx + 5])
+                if len(window) >= 24:
+                    needles.append(window)
+    return list(dict.fromkeys(needles))
+
+
+def _detect_private_leak_in_packet(title: str, deck: str, paragraphs: list[str], quotes: list[dict]) -> bool:
+    needles = _private_leak_needles(quotes)
+    if not needles:
+        return False
+    combined = _normalize_leak("\n".join([title, deck, *paragraphs]))
+    return any(n in combined for n in needles)
+
+
 def _render_packet_article_html(packet: dict) -> str:
     esc = html.escape
-    # Defense-in-depth for Brainstorming Survivor R4 (Private-Brief-Only default):
-    # Never render verbatim quotes from private_brief_only subscription sources unless quotable=True.
-    non_quotable_texts = [
-        str(q.get("text", ""))
-        for q in packet["quotes"]
-        if (q.get("source_tier") == "subscription" or q.get("private_brief_only"))
-        and not q.get("quotable", True)
-        and q.get("text")
-    ]
-    safe_paragraphs = []
-    for para in packet["paragraphs"]:
-        cleaned = para
-        for hidden in non_quotable_texts:
-            if hidden in cleaned:
-                cleaned = cleaned.replace(hidden, "[attributed from Private-Brief-Only subscription source]")
-        safe_paragraphs.append(cleaned)
-    paragraphs_html = "\n".join(f"<p>{esc(p)}</p>" for p in safe_paragraphs)
+    private_norms = _private_leak_needles(packet["quotes"])
+    paragraphs_html = "\n".join(f"<p>{esc(p)}</p>" for p in packet["paragraphs"])
     quote_items = []
     for q in packet["quotes"]:
         src_id = esc(str(q.get("source_id", "")))
         qid = esc(str(q.get("quote_id", "")))
         line_no = esc(str(q.get("line_start", q.get("line_no", ""))))
         sha = esc(str(q.get("source_sha256", ""))[:16])
-        is_sub_private = (
-            (q.get("source_tier") == "subscription" or q.get("private_brief_only"))
-            and not q.get("quotable", True)
-        )
-        if is_sub_private:
+        if _is_private_non_quotable(q):
             quote_items.append(
                 f'<li><span class="pill">{src_id}</span> <span class="pill pill-warn">Private-Brief-Only</span> '
                 f'<code>{qid}</code> · line {line_no} · <code>sha256:{sha}…</code>'
@@ -162,10 +183,13 @@ def _render_packet_article_html(packet: dict) -> str:
     dateline = f" · As of {esc(as_of_str)}" if as_of_str else ""
     socratic_items = []
     for ch in packet.get("socratic_challenges") or []:
+        fields = [str(ch.get(k, "")) for k in ("question", "strongest_objection", "falsifier")]
+        if any(any(p in _normalize_leak(f) for p in private_norms) for f in fields):
+            continue
         lens = esc(str(ch.get("lens", "")))
-        q_txt = esc(str(ch.get("question", "")))
-        obj = esc(str(ch.get("strongest_objection", "")))
-        falsifier = esc(str(ch.get("falsifier", "")))
+        q_txt = esc(fields[0])
+        obj = esc(fields[1])
+        falsifier = esc(fields[2])
         cites = ", ".join(f"<code>{esc(str(c))}</code>" for c in ch.get("cited_quote_ids", ()))
         socratic_items.append(
             f'<li><span class="pill">{lens}</span> <strong>{q_txt}</strong><br>'
@@ -216,21 +240,44 @@ def _render_packet_article_html(packet: dict) -> str:
 """
 
 
-def _render_edition_index_html(packets: list[dict]) -> str:
+def _render_edition_card(pkt: dict) -> str:
     esc = html.escape
-    cards = []
-    for pkt in packets:
-        cards.append(
-            f'<article class="card">'
-            f'<div class="kicker">Run {esc(pkt["run_id"])} · {esc(pkt["backend"])}</div>'
-            f'<h2><a href="articles/{esc(pkt["slug"])}.html">{esc(pkt["title"])}</a></h2>'
-            f'<p class="deck">{esc(pkt["deck"])}</p>'
-            f'<p class="meta"><span class="pill">VERIFIED</span> Voice {pkt["voice_score"]}/50 · '
-            f'Quotes: {len(pkt["quotes"])} · Cost: ${pkt["cost_usd"]:.4f} · '
-            f'Audit: <code>{esc(pkt["audit_head_hash"][:16])}…</code></p>'
-            f'</article>'
+    urgent_badge = ' <span class="pill pill-warn">URGENT</span>' if pkt.get("urgent") else ""
+    return (
+        f'<article class="card">'
+        f'<div class="kicker">Run {esc(pkt["run_id"])} · {esc(pkt["backend"])}{urgent_badge}</div>'
+        f'<h2><a href="articles/{esc(pkt["slug"])}.html">{esc(pkt["title"])}</a></h2>'
+        f'<p class="deck">{esc(pkt["deck"])}</p>'
+        f'<p class="meta"><span class="pill">VERIFIED</span> Voice {pkt["voice_score"]}/50 · '
+        f'Quotes: {len(pkt["quotes"])} · Cost: ${pkt["cost_usd"]:.4f} · '
+        f'Audit: <code>{esc(pkt["audit_head_hash"][:16])}…</code></p>'
+        f'</article>'
+    )
+
+
+def _render_edition_index_html(packets: list[dict]) -> str:
+    # Deterministic zero-LLM reader-triage band: READ NOW (lead/urgent) -> QUICK BRIEF -> SAVE FOR LATER.
+    ranked = sorted(packets, key=lambda p: (not bool(p.get("urgent")), -int(p.get("voice_score", 0)), p["slug"]))
+    sections: list[str] = []
+    if ranked:
+        sections.append(
+            '<section><div class="kicker">READ NOW</div>'
+            + _render_edition_card(ranked[0])
+            + "</section>"
         )
-    cards_html = "\n".join(cards) or '<p class="card">No completed editorial packets found.</p>'
+    if len(ranked) >= 2:
+        sections.append(
+            '<section><div class="kicker">QUICK BRIEF</div>'
+            + _render_edition_card(ranked[1])
+            + "</section>"
+        )
+    if len(ranked) >= 3:
+        sections.append(
+            '<section><div class="kicker">SAVE FOR LATER</div>'
+            + "\n".join(_render_edition_card(p) for p in ranked[2:])
+            + "</section>"
+        )
+    cards_html = "\n".join(sections) or '<p class="card">No completed editorial packets found.</p>'
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -302,6 +349,13 @@ def publish_packets(output_dir: Path, site_dir: Path) -> dict:
             for idx_q, qobj in enumerate(raw_quotes, 1):
                 if isinstance(qobj, dict):
                     quotes_list.append({"quote_id": qobj.get("quote_id", f"Q{idx_q:03d}"), **qobj})
+        # Fail-closed check: never publish an article whose title/deck/body leaks Private-Brief-Only text.
+        if _detect_private_leak_in_packet(title, deck, paragraphs, quotes_list):
+            skipped_unverified.append({
+                "run_id": str(receipt.get("run_id") or run_dir.name),
+                "reason": "Private-Brief-Only subscription text detected in draft title, deck, or body",
+            })
+            continue
         slug = slugify_topic(receipt.get("run_id") or title, index=index)
         counts = evidence_data.get("counts", {}) if isinstance(evidence_data.get("counts"), dict) else {}
         freshness_report = None
@@ -317,6 +371,11 @@ def publish_packets(output_dir: Path, site_dir: Path) -> dict:
                 socratic_challenges = [_asdict(ch) for ch in interrogate_thesis(evidence_data)]
             except (ValueError, TypeError):
                 socratic_challenges = []
+        urgent_flag = bool(
+            receipt.get("urgent")
+            or evidence_data.get("urgent")
+            or re.search(r"\b(?:urgent|breaking|deadline)\b", title, re.I)
+        )
         packet = {
             "slug": slug,
             "run_id": str(receipt.get("run_id") or run_dir.name),
@@ -325,6 +384,7 @@ def publish_packets(output_dir: Path, site_dir: Path) -> dict:
             "paragraphs": paragraphs,
             "quotes": quotes_list,
             "socratic_challenges": socratic_challenges,
+            "urgent": urgent_flag,
             "backend": str(evidence_data.get("backend") or receipt.get("backend") or "local"),
             "model": str(evidence_data.get("model") or receipt.get("model") or ""),
             "as_of_utc": str(receipt.get("as_of_utc") or evidence_data.get("as_of_utc") or ""),

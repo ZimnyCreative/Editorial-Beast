@@ -63,23 +63,45 @@ def tier_waterfall_order(sources: list[CorpusSource]) -> list[CorpusSource]:
     )
 
 
-def _extract_quotable_lines(raw_text: str) -> set[int]:
-    """Return 1-based line numbers explicitly enclosed in >>> QUOTABLE ... <<< END QUOTABLE fences."""
+def _extract_quotable_lines_and_clean(
+    lines: list[VisibleLine] | None, extension: str,
+) -> tuple[set[int], list[VisibleLine] | None]:
+    """Extract balanced visible >>> QUOTABLE ... <<< END QUOTABLE line numbers & break paragraphs at fences.
+
+    Fail-closed: only allowed on plain .md/.txt VisibleLine lists; unclosed fences unlock nothing.
+    """
+    if lines is None or extension not in {".md", ".txt"}:
+        return set(), lines
     allowed: set[int] = set()
+    cleaned_lines: list[VisibleLine] = []
+    pending_block: list[int] = []
     inside = False
-    for line_no, line in enumerate(raw_text.splitlines(), 1):
-        if _QUOTABLE_OPEN.match(line):
-            if ":" in line and line.split(":", 1)[1].strip():
-                allowed.add(line_no)
+    for vline in lines:
+        raw = vline.text
+        if _QUOTABLE_OPEN.match(raw):
+            # Force a paragraph break at the fence marker and never treat marker text as prose.
+            cleaned_lines.append(VisibleLine("", vline.line_start, vline.line_end))
+            if ":" in raw and raw.split(":", 1)[1].strip():
+                # Single-line explicit marker only if content exists after colon.
+                after = raw.split(":", 1)[1].strip()
+                cleaned_lines.append(VisibleLine(after, vline.line_start, vline.line_end))
+                allowed.update(range(vline.line_start, vline.line_end + 1))
             else:
                 inside = True
+                pending_block = []
             continue
-        if _QUOTABLE_CLOSE.match(line):
-            inside = False
+        if _QUOTABLE_CLOSE.match(raw):
+            cleaned_lines.append(VisibleLine("", vline.line_start, vline.line_end))
+            if inside:
+                allowed.update(pending_block)
+                pending_block = []
+                inside = False
             continue
+        cleaned_lines.append(vline)
         if inside:
-            allowed.add(line_no)
-    return allowed
+            pending_block.extend(range(vline.line_start, vline.line_end + 1))
+    # Unclosed fence at EOF is discarded (fail-closed).
+    return allowed, cleaned_lines
 
 
 @dataclass(frozen=True)
@@ -134,11 +156,22 @@ def iter_corpus_entries(root: Path, killswitch: KillSwitch | None = None,
                     yield path
 
 
+_CONCEALED_CHANNEL_NAMES = frozenset({
+    "HTML comment", "HTML hidden text", "HTML CSS comment",
+    "HTML head content", "HTML script content", "HTML template content", "HTML noscript content",
+    "HTML meta content attribute", "HTML alt attribute", "HTML title attribute", "HTML aria-label attribute",
+})
+
+
+def _is_concealed_channel(name: str) -> bool:
+    return name in _CONCEALED_CHANNEL_NAMES or name.startswith("HTML data-")
+
+
 def _inspect_channels(source_id, channels, findings):
     blocked = False
     for channel in channels:
         value = unquote(channel.text) if channel.url else channel.text
-        inspection = inspect_untrusted_text(source_id, value)
+        inspection = inspect_untrusted_text(source_id, value, concealed=_is_concealed_channel(channel.name))
         findings.extend(inspection.findings)
         if inspection.status == "QUARANTINED":
             findings.extend(f"{channel.name}: {reason}" for reason in inspection.findings)
@@ -384,14 +417,19 @@ def _read_source(path: Path, root: Path, source_id: str, guard: ExecutionGuard,
     if heading:
         title = heading[1].strip()[:160]
     published_at = extract_published_at(raw_text) if clean else None
-    quotable_lines = _extract_quotable_lines(raw_text) if private_brief_only else set()
-    raw_quotes = _quotes(source_id, digest, raw_text, clean, extension, view.lines if view else None) if clean else []
+    quote_lines_input = view.lines if view else None
+    if private_brief_only:
+        quotable_lines, quote_lines_input = _extract_quotable_lines_and_clean(quote_lines_input, extension)
+    else:
+        quotable_lines = set()
+    raw_quotes = _quotes(source_id, digest, raw_text, clean, extension, quote_lines_input) if clean else []
     quotes = []
     for q in raw_quotes:
         if _QUOTABLE_OPEN.match(q.text) or _QUOTABLE_CLOSE.match(q.text):
             continue
-        is_quotable = (not private_brief_only) or any(
-            ln in quotable_lines for ln in range(q.line_start, q.line_end + 1)
+        is_quotable = (not private_brief_only) or (
+            bool(quotable_lines)
+            and all(ln in quotable_lines for ln in range(q.line_start, q.line_end + 1))
         )
         quotes.append(VerifiedQuote(q.source_id, q.source_sha256, q.line_start, q.line_end, q.text, quotable=is_quotable))
     return CorpusSource(
@@ -444,10 +482,13 @@ def ingest_corpus(corpus_dir: Path, execution_guard: ExecutionGuard, killswitch:
                            guardrail_blocks=quarantined, guardrail_findings=findings,
                            data_anomalies=anomalies)
 
-    _scan_dir(root, tier="free", private_only=False, prefix="")
     if subscription_dir is not None:
         sub_root = resolve_trusted_root(subscription_dir)
         execution_guard.assert_path_within(sub_root, sub_root)
+        if sub_root == root or sub_root.is_relative_to(root) or root.is_relative_to(sub_root):
+            raise ValueError("Corpus and subscription directories must not overlap or nest")
+    _scan_dir(root, tier="free", private_only=False, prefix="")
+    if subscription_dir is not None:
         _scan_dir(sub_root, tier="subscription", private_only=True, prefix="subscription")
 
     return CorpusIngestionReport(len(sources), clean, sanitized, quarantined, findings,

@@ -289,16 +289,50 @@ def recover_orphaned_run(
     audit,
     monitor,
     *,
+    state_dir: Path | None = None,
     reason: str = "SIGKILL crash recovery",
 ) -> Path:
-    """Seal an orphaned run directory after SIGKILL into QUARANTINED_PARTIAL + KILLED_RECEIPT.json."""
-    return seal_deadman_press(
-        run_id,
-        output_dir,
-        audit,
-        monitor,
-        stage="recovery",
-        action="sigkill_recovery",
-        reason=reason,
-        trigger="sigkill_recovery",
-    )
+    """Seal an orphaned run directory after SIGKILL into QUARANTINED_PARTIAL + KILLED_RECEIPT.json.
+
+    Acquires non-blocking .run.lock so active runs cannot be touched, refuses missing directories,
+    and refuses completed (receipt.json) or already-sealed (KILLED_RECEIPT.json) runs.
+    """
+    safe_id = safe_component(run_id)
+    resolved_state = state_dir if state_dir is not None else getattr(monitor, "state_dir", None)
+    if resolved_state is None:
+        raise ValueError("recover_orphaned_run requires state_dir or a monitor bound to state_dir")
+    resolved_state = resolve_trusted_root(Path(resolved_state))
+    resolved_state.mkdir(parents=True, exist_ok=True)
+    run = assert_path_within(Path(safe_id), Path(output_dir))
+    with file_lock(resolved_state / ".run.lock", blocking=False):
+        if not run.is_dir():
+            raise FileNotFoundError(f"Run directory does not exist: {safe_id}")
+        with file_lock(run.parent / f".{safe_id}.quarantine.lock"):
+            if (run / "receipt.json").exists():
+                raise RuntimeError("Cannot recover a completed run that already has receipt.json")
+            if (run / "KILLED_RECEIPT.json").exists():
+                raise RuntimeError("Run is already sealed with KILLED_RECEIPT.json")
+            quarantined_files = quarantine_partial(run)
+            data = redact_secrets({
+                "run_id": safe_id, "status": "KILLED", "trigger": "sigkill_recovery", "reason": reason,
+                "halted_stage": "recovery", "halted_action": "sigkill_recovery", "ts_utc": utc_now(),
+                "quarantined_files": quarantined_files,
+                **({"audit_path": str(audit.path)} if audit is not None else {}),
+            })
+            head = GENESIS
+            if audit is not None:
+                try:
+                    head = audit.append("recovery", "kill_switch_tripped", "kill_switch", data)["entry_hash"]
+                except (OSError, RuntimeError, ValueError):
+                    try:
+                        head = audit.read_verified()[0].head_hash
+                    except (OSError, RuntimeError, ValueError):
+                        pass
+            data["audit_head_hash"] = head
+            data["receipt_sha256"] = hashlib.sha256(canonical_json(data)).hexdigest()
+            receipt = run / "KILLED_RECEIPT.json"
+            atomic_write(receipt, canonical_json(data) + b"\n")
+        if monitor is not None:
+            monitor.update(status="KILLED", stage="recovery", kill_switch_tripped=True,
+                           kill_reason=reason, audit_head_hash=head)
+        return receipt

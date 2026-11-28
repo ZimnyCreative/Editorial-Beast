@@ -50,7 +50,7 @@ def _parse_any_date(candidate: str) -> str | None:
         dt = parsedate_to_datetime(cleaned)
         if dt is not None:
             return dt.date().isoformat()
-    except (TypeError, ValueError, IndexError):
+    except (TypeError, ValueError, IndexError, OverflowError):
         pass
     return None
 
@@ -77,9 +77,14 @@ def classify_date_freshness(published_at: str | None, *, as_of_utc: str, stale_d
     except ValueError:
         return "Missing", None
     age_days = (ref_date - pub_date).days
+    if age_days < 0:
+        return "Missing", age_days
     if age_days > stale_days:
         return "Stale", age_days
     return "Current", age_days
+
+
+_MAX_HASH_BYTES = 4 * 1024 * 1024
 
 
 def check_packet_freshness(
@@ -98,15 +103,7 @@ def check_packet_freshness(
     if not isinstance(packet, dict):
         raise ValueError("Invalid evidence_packet.json")
 
-    receipt_as_of = None
-    rec_path = run_dir / "receipt.json"
-    if rec_path.is_file():
-        with read_file(rec_path) as fh:
-            rec = strict_json(fh.read())
-            if isinstance(rec, dict) and isinstance(rec.get("as_of_utc"), str):
-                receipt_as_of = rec["as_of_utc"]
-
-    effective_as_of = normalize_as_of_utc(as_of_utc or packet.get("as_of_utc") or receipt_as_of)
+    effective_as_of = normalize_as_of_utc(as_of_utc) if as_of_utc is not None else utc_now()
     sources_report: list[dict] = []
     counts = {"current": 0, "stale": 0, "missing": 0}
 
@@ -122,13 +119,18 @@ def check_packet_freshness(
 
         if source_path_str:
             disk_path = Path(source_path_str)
-            if disk_path.is_file():
+            if disk_path.is_file() and not disk_path.is_symlink():
                 try:
                     with read_file(disk_path) as fh:
-                        current_sha = hashlib.file_digest(fh, "sha256").hexdigest()
-                    if citation_sha and current_sha != citation_sha:
+                        raw_bytes = fh.read(_MAX_HASH_BYTES + 1)
+                    if len(raw_bytes) > _MAX_HASH_BYTES:
                         hash_drifted = True
                         status = "Stale"
+                    else:
+                        current_sha = hashlib.sha256(raw_bytes).hexdigest()
+                        if citation_sha and current_sha != citation_sha:
+                            hash_drifted = True
+                            status = "Stale"
                 except OSError:
                     source_missing = True
                     status = "Missing"

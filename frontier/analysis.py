@@ -171,14 +171,29 @@ def grade_claim(
     unique_origins = tuple(dict.fromkeys(by_id[sid].origin_id for sid in item.source_ids))
     evidence_grade = _grade_for_origin_count(len(unique_origins))
     if study_audits:
-        audited_caps = [
-            CLAIM_GRADES.index(study_audits[sid].max_allowed_grade)
-            for sid in item.source_ids
-            if sid in study_audits
-        ]
-        if audited_caps:
-            effective_idx = min(CLAIM_GRADES.index(evidence_grade), max(audited_caps))
-            evidence_grade = CLAIM_GRADES[effective_idx]
+        # Count distinct origins eligible at each grade ceiling so weak-capped sources
+        # (e.g. press releases or vendor benchmarks) cannot inflate corroboration to strong.
+        strong_idx = CLAIM_GRADES.index("strong")
+        moderate_idx = CLAIM_GRADES.index("moderate")
+        weak_idx = CLAIM_GRADES.index("weak")
+        origin_caps: dict[str, int] = {}
+        for sid in item.source_ids:
+            origin = by_id[sid].origin_id
+            cap = CLAIM_GRADES.index(study_audits[sid].max_allowed_grade) if sid in study_audits else strong_idx
+            origin_caps[origin] = max(origin_caps.get(origin, -1), cap)
+        n_strong = sum(1 for c in origin_caps.values() if c >= strong_idx)
+        n_moderate = sum(1 for c in origin_caps.values() if c >= moderate_idx)
+        n_weak = sum(1 for c in origin_caps.values() if c >= weak_idx)
+        if n_strong >= 3:
+            audited_grade = "strong"
+        elif n_moderate >= 2:
+            audited_grade = "moderate"
+        elif n_weak >= 1:
+            audited_grade = "weak"
+        else:
+            audited_grade = "unsupported"
+        if CLAIM_GRADES.index(audited_grade) < CLAIM_GRADES.index(evidence_grade):
+            evidence_grade = audited_grade
     if item.requested_strength is None:
         verdict_strength = evidence_grade
     elif CLAIM_GRADES.index(item.requested_strength) > CLAIM_GRADES.index(evidence_grade):

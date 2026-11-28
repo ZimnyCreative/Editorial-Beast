@@ -100,6 +100,7 @@ class KeenableQueryResult:
     records: tuple[KeenableRecord, ...] = field(default_factory=tuple)
     quarantined: tuple[dict, ...] = field(default_factory=tuple)
     cost_usd: float = 0.0
+    time_machine_fallback: bool = False
 
 
 def load_keenable_api_key(
@@ -155,6 +156,7 @@ def inspect_records(
     as_of_date: str | None = None,
     select_columns: tuple[str, ...] = DEFAULT_SELECT_COLUMNS,
     cost_usd: float = 0.0,
+    time_machine_fallback: bool = False,
 ) -> KeenableQueryResult:
     """Apply untrusted-text and source-URL guardrails to every fetched record."""
     clean: list[KeenableRecord] = []
@@ -199,6 +201,7 @@ def inspect_records(
         records=tuple(clean),
         quarantined=tuple(quarantined),
         cost_usd=cost_usd,
+        time_machine_fallback=time_machine_fallback,
     )
 
 
@@ -216,8 +219,14 @@ def _parse_select_table(data: dict) -> list[KeenableRecord]:
         role = str(row.get("role") or "supporting").strip().casefold()
         if role not in SOURCE_ROLES:
             role = "supporting"
-        pub_raw = row.get("published_at") or row.get("published_date") or row.get("acquired_at")
+        # Do not substitute acquired_at for publication date; handle malformed dates per-record.
+        pub_raw = row.get("published_at") or row.get("published_date")
         pub_str = _extract_iso_date(pub_raw)
+        if pub_str is not None:
+            try:
+                pub_str = validate_iso_date(pub_str, "published_date")
+            except ValueError:
+                pub_str = None
         acquired = str(row.get("acquired_at")).strip() if row.get("acquired_at") else None
         rows_out.append(
             KeenableRecord(
@@ -342,11 +351,23 @@ class PublicKeenableClient(KeenableClient):
         if inspect_source_url(url):
             raise KeenableError("Target URL blocked by source URL guardrail")
         data = self._post("/v1/fetch/public", {"url": url, "include_markdown": include_markdown})
-        text = str(data.get("markdown") or data.get("text") or data.get("content") or "")
+        item = (data["results"][0] if isinstance(data.get("results"), list) and data["results"]
+                and isinstance(data["results"][0], dict) else data)
+        returned_url = str(item.get("url") or url)
+        if inspect_source_url(returned_url):
+            raise KeenableError("Returned fetch URL blocked by source URL guardrail")
+        title_check = inspect_untrusted_text("keenable_public_fetch_title", str(item.get("title") or ""))
+        if title_check.status == "QUARANTINED":
+            raise KeenableError("Fetched public document title quarantined by untrusted text guardrail")
+        text = str(item.get("markdown") or item.get("text") or item.get("content") or "")
         check = inspect_untrusted_text("keenable_public_fetch", text)
         if check.status == "QUARANTINED":
             raise KeenableError("Fetched public document quarantined by untrusted text guardrail")
-        return {"url": str(data.get("url") or url), "title": str(data.get("title") or ""), "text": check.sanitized_text}
+        return {
+            "url": returned_url,
+            "title": title_check.sanitized_text.strip(),
+            "text": check.sanitized_text,
+        }
 
 
 class HttpKeenableClient(KeenableClient):
@@ -472,12 +493,14 @@ class HttpKeenableClient(KeenableClient):
         if focus_role:
             payload_dict["focus_role"] = focus_role
 
+        tm_fallback = False
         if cutoff:
-            tm_payload = dict(payload_dict, as_of_date=cutoff)
+            tm_payload = dict(payload_dict, as_of=cutoff)
             try:
                 parsed, cost = self._post_json(f"{self._base_url}/v1/time-machine/search", tm_payload)
             except KeenableError as error:
                 if "HTTP 404" in str(error) or "HTTP 501" in str(error):
+                    tm_fallback = True
                     fallback = dict(payload_dict, published_before=published_before or cutoff)
                     parsed, cost = self._post_json(f"{self._base_url}/v1/search", fallback)
                 else:
@@ -486,19 +509,33 @@ class HttpKeenableClient(KeenableClient):
             parsed, cost = self._post_json(f"{self._base_url}/v1/search", payload_dict)
 
         records = _parse_select_table(parsed)
-        return inspect_records(query, records, as_of_date=cutoff, select_columns=select_columns, cost_usd=cost)
+        return inspect_records(
+            query, records, as_of_date=cutoff, select_columns=select_columns,
+            cost_usd=cost, time_machine_fallback=tm_fallback,
+        )
 
-    def fetch(self, url: str, *, include_markdown: bool = True) -> dict:
+    def fetch(self, url: str, *, max_age_hours: int = 24) -> dict:
         if inspect_source_url(url):
             raise KeenableError("Target URL blocked by source URL guardrail")
-        data, cost = self._post_json(f"{self._base_url}/v1/fetch", {"url": url, "include_markdown": include_markdown})
-        text = str(data.get("markdown") or data.get("text") or data.get("content") or "")
+        data, cost = self._post_json(
+            f"{self._base_url}/v1/fetch",
+            {"urls": [url], "retrieval": {"max_age_hours": int(max_age_hours)}},
+        )
+        item = (data["results"][0] if isinstance(data.get("results"), list) and data["results"]
+                and isinstance(data["results"][0], dict) else data)
+        returned_url = str(item.get("url") or url)
+        if inspect_source_url(returned_url):
+            raise KeenableError("Returned fetch URL blocked by source URL guardrail")
+        title_check = inspect_untrusted_text("keenable_fetch_title", str(item.get("title") or ""))
+        if title_check.status == "QUARANTINED":
+            raise KeenableError("Fetched document title quarantined by untrusted text guardrail")
+        text = str(item.get("markdown") or item.get("text") or item.get("content") or "")
         check = inspect_untrusted_text("keenable_fetch", text)
         if check.status == "QUARANTINED":
             raise KeenableError("Fetched document quarantined by untrusted text guardrail")
         return {
-            "url": str(data.get("url") or url),
-            "title": str(data.get("title") or ""),
+            "url": returned_url,
+            "title": title_check.sanitized_text.strip(),
             "text": check.sanitized_text,
             "cost_usd": cost,
         }

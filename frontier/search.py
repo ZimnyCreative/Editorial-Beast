@@ -95,7 +95,8 @@ def _parse_usage_cost(payload: dict) -> float:
 
 
 def _sanitize_hit(title: str, url: str, snippet: str, *, published_at: str = "",
-                  acquired_at: str = "", backend: str = "", cost_usd: float = 0.0) -> SearchHit | None:
+                  acquired_at: str = "", backend: str = "", cost_usd: float = 0.0,
+                  metadata: dict | None = None) -> SearchHit | None:
     if url and inspect_source_url(url):
         return None
     title_check = inspect_untrusted_text("search_title", title or "")
@@ -110,6 +111,7 @@ def _sanitize_hit(title: str, url: str, snippet: str, *, published_at: str = "",
         acquired_at=acquired_at.strip(),
         source_backend=backend,
         cost_usd=cost_usd,
+        metadata=dict(metadata or {}),
     )
 
 
@@ -307,13 +309,21 @@ class KeenablePublicSearchBackend(SearchBackend):
         if inspect_source_url(url):
             raise FirewallBlocked("Blocked unsafe target URL for fetch")
         data = self._post("/v1/fetch/public", {"url": url, "include_markdown": include_markdown})
-        raw_text = str(data.get("markdown") or data.get("text") or data.get("content") or "")
+        item = (data["results"][0] if isinstance(data.get("results"), list) and data["results"]
+                and isinstance(data["results"][0], dict) else data)
+        returned_url = str(item.get("url") or url)
+        if inspect_source_url(returned_url):
+            raise FirewallBlocked("Returned fetch URL failed source URL guardrail")
+        title_check = inspect_untrusted_text("keenable_fetch_title", str(item.get("title") or ""))
+        if title_check.status == "QUARANTINED":
+            raise ValueError("Fetched document title failed untrusted text inspection")
+        raw_text = str(item.get("markdown") or item.get("text") or item.get("content") or "")
         inspection = inspect_untrusted_text("keenable_fetch", raw_text)
         if inspection.status == "QUARANTINED":
             raise ValueError("Fetched document failed untrusted text inspection")
         return FetchedDocument(
-            url=str(data.get("url") or url),
-            title=str(data.get("title") or ""),
+            url=returned_url,
+            title=title_check.sanitized_text.strip(),
             text=inspection.sanitized_text,
             source_backend=self.name,
             cost_usd=0.0,
@@ -406,12 +416,14 @@ class KeenableSearchBackend(SearchBackend):
 
     def search(self, query: SearchQuery) -> list[SearchHit]:
         body = self._build_search_body(query)
+        tm_fallback = False
         if query.as_of_date:
-            tm_body = dict(body, as_of_date=query.as_of_date)
+            tm_body = dict(body, as_of=query.as_of_date)
             try:
                 data, cost = self._post_json(f"{self.base_url}/v1/time-machine/search", tm_body)
             except RuntimeError as error:
                 if "HTTP 404" in str(error) or "HTTP 501" in str(error):
+                    tm_fallback = True
                     fallback_body = dict(body, published_before=query.published_before or query.as_of_date)
                     data, cost = self._post_json(f"{self.base_url}/v1/search", fallback_body)
                 else:
@@ -419,6 +431,7 @@ class KeenableSearchBackend(SearchBackend):
         else:
             data, cost = self._post_json(f"{self.base_url}/v1/search", body)
         hits: list[SearchHit] = []
+        hit_meta = {"time_machine_fallback": True} if tm_fallback else {}
         for item in data.get("results", []):
             if not isinstance(item, dict):
                 continue
@@ -430,24 +443,34 @@ class KeenableSearchBackend(SearchBackend):
                 acquired_at=str(item.get("acquired_at") or ""),
                 backend=self.name,
                 cost_usd=cost,
+                metadata=hit_meta,
             )
             if hit is not None:
                 hits.append(hit)
         return hits
 
-    def fetch(self, url: str, *, include_markdown: bool = True) -> FetchedDocument:
+    def fetch(self, url: str, *, max_age_hours: int = 24) -> FetchedDocument:
         if inspect_source_url(url):
             raise FirewallBlocked("Blocked unsafe target URL for fetch")
         data, cost = self._post_json(
-            f"{self.base_url}/v1/fetch", {"url": url, "include_markdown": include_markdown},
+            f"{self.base_url}/v1/fetch",
+            {"urls": [url], "retrieval": {"max_age_hours": int(max_age_hours)}},
         )
-        raw_text = str(data.get("markdown") or data.get("text") or data.get("content") or "")
+        item = (data["results"][0] if isinstance(data.get("results"), list) and data["results"]
+                and isinstance(data["results"][0], dict) else data)
+        returned_url = str(item.get("url") or url)
+        if inspect_source_url(returned_url):
+            raise FirewallBlocked("Returned fetch URL failed source URL guardrail")
+        title_check = inspect_untrusted_text("keenable_fetch_title", str(item.get("title") or ""))
+        if title_check.status == "QUARANTINED":
+            raise ValueError("Fetched document title failed untrusted text inspection")
+        raw_text = str(item.get("markdown") or item.get("text") or item.get("content") or "")
         inspection = inspect_untrusted_text("keenable_fetch", raw_text)
         if inspection.status == "QUARANTINED":
             raise ValueError("Fetched document failed untrusted text inspection")
         return FetchedDocument(
-            url=str(data.get("url") or url),
-            title=str(data.get("title") or ""),
+            url=returned_url,
+            title=title_check.sanitized_text.strip(),
             text=inspection.sanitized_text,
             source_backend=self.name,
             cost_usd=cost,

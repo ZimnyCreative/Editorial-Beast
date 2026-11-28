@@ -54,25 +54,51 @@ def slugify_topic(topic: str, index: int = 1) -> str:
     return safe_component(f"{index:02d}-{base or 'article'}")
 
 
+_PRIVATE_BANNER = "PRIVATE DRAFT — FOR HUMAN EDITORIAL REVIEW ONLY — NOT PUBLISHED"
+
+
 def _parse_draft_markdown(markdown: str) -> tuple[str, str, list[str]]:
     lines = markdown.splitlines()
     title = "Untitled Editorial"
     deck = ""
     idx = 0
-    while idx < len(lines) and not lines[idx].strip():
+    while idx < len(lines) and (not lines[idx].strip() or lines[idx].strip() == _PRIVATE_BANNER):
         idx += 1
     if idx < len(lines) and lines[idx].startswith("# "):
         title = lines[idx][2:].strip()
         idx += 1
     while idx < len(lines) and not lines[idx].strip():
         idx += 1
-    if idx < len(lines) and lines[idx].startswith("*") and lines[idx].endswith("*") and len(lines[idx]) > 2:
-        deck = lines[idx].strip("*").strip()
-        idx += 1
     body_text = "\n".join(lines[idx:])
     body_text = re.split(r"(?im)^\s*#{1,6}\s+Sources\s*(?:&|and)\s*Provenance\s*$", body_text, maxsplit=1)[0]
     paragraphs = [p.strip() for p in re.split(r"\n\s*\n", body_text.strip()) if p.strip()]
+    if paragraphs:
+        first = paragraphs[0]
+        if first.startswith("*") and first.endswith("*") and len(first) > 2:
+            deck = first.strip("*").strip()
+            paragraphs = paragraphs[1:]
+        elif len(paragraphs) >= 2 and len(first) <= 450:
+            deck = first
+            paragraphs = paragraphs[1:]
     return title, deck, paragraphs
+
+
+def _verify_packet_hashes(run_dir: Path, artifact_hashes: object) -> bool:
+    if not isinstance(artifact_hashes, dict) or not artifact_hashes:
+        return False
+    if "draft.md" not in artifact_hashes:
+        return False
+    for name, expected in artifact_hashes.items():
+        if not isinstance(name, str) or not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
+            return False
+        target = assert_path_within(run_dir / name, run_dir)
+        if not target.is_file():
+            return False
+        with read_file(target) as fh:
+            digest = _hashlib.file_digest(fh, "sha256").hexdigest()
+        if digest != expected:
+            return False
+    return True
 
 
 def _render_packet_article_html(packet: dict) -> str:
@@ -184,10 +210,17 @@ def publish_packets(output_dir: Path, site_dir: Path) -> dict:
                 run_dirs.append(child)
 
     published: list[dict] = []
+    skipped_unverified: list[dict] = []
     for index, run_dir in enumerate(run_dirs, 1):
         with read_file(run_dir / "receipt.json") as fh:
             receipt = strict_json(fh.read())
         if not isinstance(receipt, dict) or receipt.get("status") != "COMPLETED":
+            continue
+        if not _verify_packet_hashes(run_dir, receipt.get("artifact_hashes")):
+            skipped_unverified.append({
+                "run_id": str(receipt.get("run_id") or run_dir.name),
+                "reason": "Artifact SHA-256 verification failed against receipt.json",
+            })
             continue
         with read_file(run_dir / "draft.md") as fh:
             draft_md = fh.read().decode("utf-8")
@@ -238,6 +271,7 @@ def publish_packets(output_dir: Path, site_dir: Path) -> dict:
         "site_dir": str(site_root),
         "index_path": str(index_path),
         "articles_published": len(published),
+        "skipped_unverified": skipped_unverified,
         "articles": [
             {"run_id": p["run_id"], "slug": p["slug"], "title": p["title"], "html_path": p["html_path"]}
             for p in published

@@ -248,6 +248,9 @@ class GeminiDecisionClient:
         endpoint_url: str = DEFAULT_DECISIONS_URL,
         model: str = DEFAULT_DECISION_MODEL,
         timeout_sec: float = 20.0,
+        killswitch=None,
+        budget=None,
+        audit: AuditTrail | None = None,
     ):
         if not api_key or not api_key.strip():
             raise ValueError("GeminiDecisionClient requires an API key")
@@ -255,6 +258,9 @@ class GeminiDecisionClient:
         self.endpoint_url = endpoint_url.strip()
         self.model = model
         self.timeout_sec = float(timeout_sec)
+        self._killswitch = killswitch
+        self._budget = budget
+        self._audit = audit
         host = (_urlsplit(self.endpoint_url).hostname or "").lower()
         allowed = {"generativelanguage.googleapis.com"}
         if host in {"127.0.0.1", "localhost"}:
@@ -273,6 +279,12 @@ class GeminiDecisionClient:
         revision_count: int = 0,
     ) -> tuple[int, str]:
         """Request a structured 0..5 intent-after decision from gemini-decision-1."""
+        checkpoint = (
+            self._killswitch.checkpoint("intent_after", "gemini decision request")
+            if self._killswitch is not None else None
+        )
+        if self._killswitch is not None:
+            self._killswitch.assert_alive("intent_after", "gemini decision dispatch", since=checkpoint)
         payload = {
             "model": self.model,
             "options": [
@@ -297,43 +309,48 @@ class GeminiDecisionClient:
             "Accept": "application/json",
             "x-goog-api-key": self._api_key,
         }
-        # Allow x-goog-api-key on the official /v1beta/decisions endpoint or loopback test server.
-        parsed_url = _urlsplit(self.endpoint_url)
-        host = (parsed_url.hostname or "").lower()
-        is_official_decisions = (
-            parsed_url.scheme == "https"
-            and host == "generativelanguage.googleapis.com"
-            and parsed_url.path.endswith("/v1beta/decisions")
-        )
-        check_headers = {} if is_official_decisions or host in {"127.0.0.1", "localhost"} else headers
         decision = self._firewall.check_outbound(
-            self.endpoint_url, payload=encoded.decode("utf-8"), headers=check_headers,
+            self.endpoint_url, payload=encoded.decode("utf-8"), headers=headers,
         )
         if not decision.allowed:
             raise _FirewallBlocked(decision.reason)
 
-        handlers = [_ProxyHandler({}), _DecisionNoRedirects()]
-        if self.endpoint_url.startswith("https://"):
-            handlers.append(_HTTPSHandler(context=_ssl.create_default_context()))
-        opener = _build_opener(*handlers)
-        req = _Request(self.endpoint_url, data=encoded, headers=headers, method="POST")
+        ticket = None
+        if self._budget is not None:
+            est_tokens = (len(encoded) + 2) // 3
+            ticket = self._budget.preflight_check("intent_after", est_tokens, 64, False)
         try:
-            with opener.open(req, timeout=self.timeout_sec) as resp:
-                raw = resp.read(512 * 1024 + 1)
-        except _HTTPError as error:
-            error.close()
-            raise RuntimeError(f"Gemini Decisions API returned HTTP {error.code}") from None
-        if len(raw) > 512 * 1024:
-            raise RuntimeError("Gemini Decisions response exceeded local size limit")
-        data = _strict_json(raw)
-        if not isinstance(data, dict):
-            raise ValueError("Invalid Gemini Decisions JSON response")
-        raw_choice = data.get("selectedOptionId", data.get("decision", data.get("score")))
-        try:
-            score_val = int(raw_choice)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f"Invalid score returned by Gemini Decisions API: {raw_choice!r}") from exc
-        if not 0 <= score_val <= 5:
-            raise ValueError(f"Score out of bounds 0..5: {score_val}")
-        rationale = str(data.get("rationale") or data.get("reason") or f"gemini-decision-1 selected {score_val}/5")
-        return score_val, rationale
+            handlers = [_ProxyHandler({}), _DecisionNoRedirects()]
+            if self.endpoint_url.startswith("https://"):
+                handlers.append(_HTTPSHandler(context=_ssl.create_default_context()))
+            opener = _build_opener(*handlers)
+            req = _Request(self.endpoint_url, data=encoded, headers=headers, method="POST")
+            try:
+                with opener.open(req, timeout=self.timeout_sec) as resp:
+                    raw = resp.read(512 * 1024 + 1)
+            except _HTTPError as error:
+                error.close()
+                raise RuntimeError(f"Gemini Decisions API returned HTTP {error.code}") from None
+            if len(raw) > 512 * 1024:
+                raise RuntimeError("Gemini Decisions response exceeded local size limit")
+            if self._killswitch is not None:
+                self._killswitch.assert_alive("intent_after", "gemini decision response", since=checkpoint)
+            data = _strict_json(raw)
+            if not isinstance(data, dict):
+                raise ValueError("Invalid Gemini Decisions JSON response")
+            raw_choice = data.get("selectedOptionId", data.get("decision", data.get("score")))
+            if isinstance(raw_choice, bool) or isinstance(raw_choice, float):
+                raise ValueError(f"Invalid score type returned by Gemini Decisions API: {type(raw_choice).__name__}")
+            if isinstance(raw_choice, int):
+                score_val = raw_choice
+            elif isinstance(raw_choice, str) and raw_choice.strip().isdigit():
+                score_val = int(raw_choice.strip())
+            else:
+                raise ValueError(f"Invalid score returned by Gemini Decisions API: {raw_choice!r}")
+            if not 0 <= score_val <= 5:
+                raise ValueError(f"Score out of bounds 0..5: {score_val}")
+            rationale = str(data.get("rationale") or data.get("reason") or f"gemini-decision-1 selected {score_val}/5")
+            return score_val, rationale
+        finally:
+            if self._budget is not None and ticket is not None:
+                self._budget.release_offline_reservation(ticket)

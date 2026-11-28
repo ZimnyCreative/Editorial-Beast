@@ -221,13 +221,51 @@ class _Element:
     children: list = field(default_factory=list)
 
 
+_SKIP_PSEUDO = re.compile(
+    r"::|:(?:root|hover|focus|focus-visible|focus-within|active|visited|checked|"
+    r"target|disabled|enabled|placeholder-shown|selection|before|after)\b",
+    re.I,
+)
+_ATTR_SELECTOR = re.compile(r"\[\s*([a-zA-Z0-9_-]+)\s*(?:([~|^$*]?=)\s*(?:\"([^\"]*)\"|'([^']*)'|([^\]]*)))?\s*\]")
+
+
 def _matches(element: _Element, selector: str) -> bool:
-    # Approximate complex selectors by their rightmost tag, class, and ID.
-    # Unsupported details may hide additional text from the editorial view.
-    target = re.split(r"[\s>+~]+", re.sub(r"\[[^\]]*\]|:[\w-]+(?:\([^)]*\))?", "", selector).strip())[-1]
+    parts = [p for p in re.split(r"[\s>+~]+", selector.strip()) if p]
+    if not parts:
+        return False
+    raw_target = parts[-1]
+    if _SKIP_PSEUDO.search(raw_target):
+        return False
+    attr_matches = list(_ATTR_SELECTOR.finditer(raw_target))
+    for attr_match in attr_matches:
+        attr_name = attr_match.group(1).casefold()
+        op = attr_match.group(2)
+        expected = next((g for g in attr_match.groups()[2:] if g is not None), None)
+        if attr_name not in element.attrs:
+            return False
+        if op is not None and expected is not None:
+            actual = element.attrs.get(attr_name) or ""
+            if op == "=" and actual != expected:
+                return False
+            if op == "~=" and expected not in actual.split():
+                return False
+            if op == "^=" and not actual.startswith(expected):
+                return False
+            if op == "$=" and not actual.endswith(expected):
+                return False
+            if op == "*=" and expected not in actual:
+                return False
+            if op == "|=" and actual != expected and not actual.startswith(expected + "-"):
+                return False
+    target = _ATTR_SELECTOR.sub("", raw_target)
+    target = re.sub(r":[\w-]+(?:\([^)]*\))?", "", target).strip()
+    if target == "*":
+        return True
     tag = re.match(r"[\w-]+", target)
     ids = re.findall(r"#([\w-]+)", target)
     classes = set(re.findall(r"\.([\w-]+)", target))
+    if tag is None and not ids and not classes and not attr_matches:
+        return False
     return ((tag is None or tag[0].casefold() == element.tag)
             and all(value == element.attrs.get("id") for value in ids)
             and classes.issubset((element.attrs.get("class") or "").split()))

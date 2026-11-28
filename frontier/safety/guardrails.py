@@ -206,10 +206,23 @@ def inspect_model_output(text: str) -> InspectionResult:
     return InspectionResult("CLEAN", [], text, [], digest)
 
 
+_MD_STRIP_CHARS = frozenset("*_`\\~")
+
+
+def _strip_markdown_with_map(raw_norm: str) -> tuple[str, list[int]]:
+    chars: list[str] = []
+    idx_map: list[int] = []
+    for idx, ch in enumerate(raw_norm):
+        if ch not in _MD_STRIP_CHARS:
+            chars.append(ch)
+            idx_map.append(idx)
+    return "".join(chars), idx_map
+
+
 def inspect_untrusted_text(source_id: str, text: str) -> InspectionResult:
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
     raw_norm = _normalized(text).translate(_CONFUSABLES)
-    normalized = raw_norm.translate(_MARKDOWN_FORMATTING)
+    normalized, idx_map = _strip_markdown_with_map(raw_norm)
     findings: list[str] = []
     lines: set[int] = set()
 
@@ -223,24 +236,51 @@ def inspect_untrusted_text(source_id: str, text: str) -> InspectionResult:
         findings.append("invisible Unicode removed")
     for name, pattern in _DIRECTIVES.items():
         for match in pattern.finditer(normalized):
-            if name == "instruction override":
-                # Check if this occurrence is purely a quoted educational example in raw text
-                raw_match = pattern.search(raw_norm, max(0, match.start() - 8), min(len(raw_norm), match.end() + 8))
-                if raw_match is not None and _is_quoted_educational_mention(raw_norm, *raw_match.span()):
+            if name == "instruction override" and match.start() < match.end() and match.end() <= len(idx_map):
+                raw_start = idx_map[match.start()]
+                raw_end = idx_map[match.end() - 1] + 1
+                raw_slice = raw_norm[raw_start:raw_end]
+                # Only exempt if the exact mapped raw span contains no obfuscating markdown chars
+                # and sits purely inside quotes/code in third-person analytical prose.
+                if (not any(ch in _MD_STRIP_CHARS for ch in raw_slice)
+                        and _is_quoted_educational_mention(raw_norm, raw_start, raw_end)):
                     continue
             flag(name, *match.span())
     for match in _COMMENT.finditer(normalized):
         concealed = re.sub(r"<!--|-->|<[^>]*>", " ", match[0])
         if any(pattern.search(concealed) for pattern in _DIRECTIVES.values()):
             flag("directive in hidden HTML comment", *match.span())
-    # Tags can split a directive across separate text nodes.
-    without_tags = re.sub(r"<[^<>]{0,1024}>",
-                          lambda match: "".join("\n" if c == "\n" else " " for c in match[0]),
-                          normalized)
+    # Tags can split a directive across separate text nodes or mid-word (e.g. ig<span>nore</span>).
+    tag_re = re.compile(r"<[^<>]{0,1024}>")
+    without_tags = tag_re.sub(
+        lambda match: "".join("\n" if c == "\n" else " " for c in match[0]),
+        normalized,
+    )
     if without_tags != normalized:
         for pattern in _DIRECTIVES.values():
             for match in pattern.finditer(without_tags):
-                flag("directive split by markup", *match.span())
+                if "<" in normalized[match.start():match.end()]:
+                    flag("directive split by markup", *match.span())
+        # Also detect mid-word tag splits (e.g. ig<span>nore</span>) by stripping tags with an index map.
+        collapsed_chars: list[str] = []
+        collapsed_map: list[int] = []
+        pos = 0
+        for tmatch in tag_re.finditer(normalized):
+            for idx in range(pos, tmatch.start()):
+                collapsed_chars.append(normalized[idx])
+                collapsed_map.append(idx)
+            pos = tmatch.end()
+        for idx in range(pos, len(normalized)):
+            collapsed_chars.append(normalized[idx])
+            collapsed_map.append(idx)
+        collapsed = "".join(collapsed_chars)
+        for pattern in _DIRECTIVES.values():
+            for match in pattern.finditer(collapsed):
+                if match.start() < match.end() and match.end() <= len(collapsed_map):
+                    ns = collapsed_map[match.start()]
+                    ne = collapsed_map[match.end() - 1] + 1
+                    if "<" in normalized[ns:ne]:
+                        flag("directive split by markup", ns, ne)
     # URL-decoded directive inspection when percent-encoding is present.
     if "%" in text:
         for variant in _url_variants(text):
@@ -664,7 +704,7 @@ class OutboundFirewall:
             return deny("Destination absent from outbound allowlist")
         google_api = (parsed.scheme == "https" and host == "generativelanguage.googleapis.com"
                       and port in {None, 443} and not parsed.query
-                      and parsed.path.endswith(":generateContent"))
+                      and (parsed.path.endswith(":generateContent") or parsed.path == "/v1beta/decisions"))
         keenable_api = (
             (parsed.scheme == "https" and host in {"api.keenable.ai", "select.keenable.ai"}
              and port in {None, 443})
@@ -672,7 +712,7 @@ class OutboundFirewall:
         )
         for name, value in (headers or {}).items():
             lower_name = name.lower()
-            if google_api and lower_name == "x-goog-api-key":
+            if (google_api or local_http) and lower_name == "x-goog-api-key":
                 continue
             if keenable_api and lower_name == "x-api-key":
                 continue

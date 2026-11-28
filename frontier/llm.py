@@ -566,6 +566,13 @@ def _extract_stage_payload(prompt: str) -> tuple[dict, dict] | None:
     return None
 
 
+_SOURCE_FULL = re.compile(
+    r'<untrusted_source_data nonce="[^"]*" id="([^"]*)" sha256="([0-9a-f]{64})">(.+?)'
+    r'</untrusted_source_data>',
+    re.DOTALL,
+)
+
+
 def _replay_compatible(recorded_request: dict, request: LLMRequest) -> bool:
     rec_sys = recorded_request.get("system_prompt")
     rec_usr = recorded_request.get("user_prompt")
@@ -573,22 +580,34 @@ def _replay_compatible(recorded_request: dict, request: LLMRequest) -> bool:
         return False
     if rec_sys == request.system_prompt and _replay_prompt(rec_usr) == _replay_prompt(request.user_prompt):
         return True
-    # Allow replaying committed v2 recordings when protocol prompt wrapping or quote ranking evolved,
-    # strictly requiring identical stage, identical source SHA-256 hashes (inquiry), or identical
-    # upstream stage context and quote sources (evidence/redteam/draft/revision).
+    # Narrow explicit migration for committed v2 recordings when protocol prompt wrapping or quote
+    # ranking evolved: strictly requires identical stage, identical brief/context, and exact source
+    # content/hashes (inquiry) or exact quote tuples (evidence/redteam/draft/revision).
     if rec_sys.splitlines()[:2] == [f"Stage: {request.stage}", EDITORIAL_PROTOCOL]:
-        rec_hashes = set(_PROMPT_DIGEST.findall(rec_usr))
-        cur_hashes = set(_PROMPT_DIGEST.findall(request.user_prompt))
-        if rec_hashes and rec_hashes == cur_hashes:
-            return True
+        rec_sources = _SOURCE_FULL.findall(rec_usr)
+        cur_sources = _SOURCE_FULL.findall(request.user_prompt)
+        if rec_sources and cur_sources:
+            rec_brief = _SOURCE_FULL.sub("", rec_usr).strip()
+            cur_brief = _SOURCE_FULL.sub("", request.user_prompt).strip()
+            rec_ids_hashes = [(sid, sha) for sid, sha, _ in rec_sources]
+            cur_ids_hashes = [(sid, sha) for sid, sha, _ in cur_sources]
+            if rec_brief == cur_brief and rec_ids_hashes == cur_ids_hashes:
+                return True
+            return False
         rec_payload = _extract_stage_payload(rec_usr)
         cur_payload = _extract_stage_payload(request.user_prompt)
         if rec_payload is not None and cur_payload is not None:
             rec_ctx, rec_quotes = rec_payload
             cur_ctx, cur_quotes = cur_payload
-            rec_texts = {q.get("text") for q in rec_quotes.values() if isinstance(q, dict) and q.get("text")}
-            cur_texts = {q.get("text") for q in cur_quotes.values() if isinstance(q, dict) and q.get("text")}
-            if rec_ctx == cur_ctx and rec_texts and (rec_texts == cur_texts or rec_texts & cur_texts):
+            rec_items = {
+                (q.get("source_id"), q.get("source_sha256"), q.get("text"))
+                for q in rec_quotes.values() if isinstance(q, dict) and q.get("text")
+            }
+            cur_items = {
+                (q.get("source_id"), q.get("source_sha256"), q.get("text"))
+                for q in cur_quotes.values() if isinstance(q, dict) and q.get("text")
+            }
+            if rec_ctx == cur_ctx and rec_items and rec_items <= cur_items:
                 return True
     return False
 
@@ -709,111 +728,118 @@ class OpenAICompatibleBackend(LLMBackend):
                  audit: AuditTrail | None, *, base_url: str | None = None):
         super().__init__(config, killswitch, budget, audit)
         self.url = (base_url or config.api_base or self.default_url).strip()
-        allowed = set(config.allowed_domains) | {"127.0.0.1", "localhost"}
-        self.firewall = OutboundFirewall(frozenset(allowed))
+        # Non-paid $0.00 OpenAI-compatible backends are strictly restricted to loopback hosts
+        # so remote paid inference endpoints cannot silently bypass paid spend accounting.
+        self.firewall = OutboundFirewall(frozenset({"127.0.0.1", "localhost"}))
 
     def generate(self, request: LLMRequest) -> LLMResponse:
         checkpoint = self.killswitch.checkpoint(request.stage, f"{self.backend} generation")
         estimated_in = (len((request.system_prompt + "\n" + request.user_prompt).encode("utf-8")) + 2) // 3
         ticket = self.budget.preflight_check(request.stage, estimated_in, request.max_tokens, False)
-        body_obj: dict = {
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": request.system_prompt},
-                {"role": "user", "content": request.user_prompt},
-            ],
-            "temperature": request.temperature,
-            "max_tokens": request.max_tokens,
-        }
-        if request.response_mime_type == "application/json":
-            body_obj["response_format"] = {"type": "json_object"}
-        encoded = canonical_json(body_obj)
-        headers = {"Content-Type": "application/json", "Accept": "application/json"}
-        if self.config.openai_api_key:
-            headers["Authorization"] = f"Bearer {self.config.openai_api_key}"
-        decision = self.firewall.check_outbound(self.url, payload=encoded.decode("utf-8"), headers=headers)
-        if not decision.allowed:
-            if self.audit is not None:
-                self.audit.append(request.stage, "firewall_block", "firewall", {
-                    "reason": decision.reason, "backend": self.backend,
-                })
-            raise FirewallBlocked(decision.reason)
-        self.killswitch.assert_alive(request.stage, f"{self.backend} dispatch", since=checkpoint)
-
-        cancellation = _Cancellation()
-        opener = build_opener(
-            ProxyHandler({}), _NoRedirects(),
-            _HttpTransport(cancellation), _HttpsTransport(cancellation),
-        )
-        http_req = Request(self.url, data=encoded, headers=headers, method="POST")
-        result_q: Queue = Queue(maxsize=1)
-        started = time.monotonic()
-
-        def worker():
-            try:
-                with opener.open(http_req, timeout=self.config.step_timeout_sec) as response:
-                    raw = response.read(_MAX_RESPONSE_BYTES + 1)
-                if len(raw) > _MAX_RESPONSE_BYTES:
-                    raise RuntimeError("Local OpenAI-compatible response exceeded 8 MiB limit")
-                result_q.put(("ok", strict_json(raw)))
-            except HTTPError as error:
-                result_q.put(("error", RuntimeError(f"{self.backend} HTTP {error.code}")))
-            except Exception as error:
-                result_q.put(("error", error))
-
-        thread = threading.Thread(target=worker, daemon=True)
-        thread.start()
+        recorded = False
         try:
-            deadline = started + self.config.step_timeout_sec
-            while True:
-                try:
-                    self.killswitch.assert_alive(request.stage, f"{self.backend} response", since=checkpoint)
-                except KillSwitchTripped:
-                    cancellation.cancel()
-                    thread.join(timeout=0.5)
-                    raise
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    cancellation.cancel()
-                    thread.join(timeout=0.5)
-                    raise TimeoutError(f"{self.backend} request timed out")
-                try:
-                    kind, value = result_q.get(timeout=min(0.05, remaining))
-                    break
-                except Empty:
-                    continue
-        finally:
-            cancellation.cancel()
-            thread.join(timeout=0.5)
+            body_obj: dict = {
+                "model": self.model,
+                "messages": [
+                    {"role": "system", "content": request.system_prompt},
+                    {"role": "user", "content": request.user_prompt},
+                ],
+                "temperature": request.temperature,
+                "max_tokens": request.max_tokens,
+            }
+            if request.response_mime_type == "application/json":
+                body_obj["response_format"] = {"type": "json_object"}
+            encoded = canonical_json(body_obj)
+            headers = {"Content-Type": "application/json", "Accept": "application/json"}
+            if self.config.openai_api_key:
+                headers["Authorization"] = f"Bearer {self.config.openai_api_key}"
+            decision = self.firewall.check_outbound(self.url, payload=encoded.decode("utf-8"), headers=headers)
+            if not decision.allowed:
+                if self.audit is not None:
+                    self.audit.append(request.stage, "firewall_block", "firewall", {
+                        "reason": decision.reason, "backend": self.backend,
+                    })
+                raise FirewallBlocked(decision.reason)
+            self.killswitch.assert_alive(request.stage, f"{self.backend} dispatch", since=checkpoint)
 
-        if kind == "error":
-            raise value
-        latency_ms = round((time.monotonic() - started) * 1000, 3)
-        choices = value.get("choices")
-        if not isinstance(choices, list) or not choices:
-            raise ValueError(f"{self.backend} response missing choices")
-        choice = choices[0]
-        message = choice.get("message") or {}
-        content = message.get("content")
-        if not isinstance(content, str) or not content.strip():
-            raise ValueError(f"{self.backend} response missing message content")
-        raw_finish = str(choice.get("finish_reason") or "stop").lower()
-        finish = "MAX_TOKENS" if raw_finish == "length" else "STOP"
-        usage_raw = value.get("usage") if isinstance(value.get("usage"), dict) else {}
-        prompt_tokens = int(usage_raw.get("prompt_tokens") or estimated_in)
-        output_tokens = int(usage_raw.get("completion_tokens") or max(1, len(content.split())))
-        total_tokens = int(usage_raw.get("total_tokens") or (prompt_tokens + output_tokens))
-        if total_tokens < prompt_tokens + output_tokens:
-            total_tokens = prompt_tokens + output_tokens
-        usage = UsageRecord(
-            prompt_tokens, output_tokens, 0, 0, total_tokens,
-            0.0, self.model, self.backend, request.stage,
-        )
-        usage = self.budget.record_usage(usage, self.audit, reservation=ticket, latency_ms=latency_ms)
-        self.killswitch.assert_alive(request.stage, f"{self.backend} complete", since=checkpoint)
-        return LLMResponse(content, self.backend, self.model, latency_ms, usage, False, finish, {
-            "api_base": self.url,
-        })
+            cancellation = _Cancellation()
+            opener = build_opener(
+                ProxyHandler({}), _NoRedirects(),
+                _HttpTransport(cancellation), _HttpsTransport(cancellation),
+            )
+            http_req = Request(self.url, data=encoded, headers=headers, method="POST")
+            result_q: Queue = Queue(maxsize=1)
+            started = time.monotonic()
+
+            def worker():
+                try:
+                    with opener.open(http_req, timeout=self.config.step_timeout_sec) as response:
+                        raw = response.read(_MAX_RESPONSE_BYTES + 1)
+                    if len(raw) > _MAX_RESPONSE_BYTES:
+                        raise RuntimeError("Local OpenAI-compatible response exceeded 8 MiB limit")
+                    result_q.put(("ok", strict_json(raw)))
+                except HTTPError as error:
+                    result_q.put(("error", RuntimeError(f"{self.backend} HTTP {error.code}")))
+                except Exception as error:
+                    result_q.put(("error", error))
+
+            thread = threading.Thread(target=worker, daemon=True)
+            thread.start()
+            try:
+                deadline = started + self.config.step_timeout_sec
+                while True:
+                    try:
+                        self.killswitch.assert_alive(request.stage, f"{self.backend} response", since=checkpoint)
+                    except KillSwitchTripped:
+                        cancellation.cancel()
+                        thread.join(timeout=0.5)
+                        raise
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        cancellation.cancel()
+                        thread.join(timeout=0.5)
+                        raise TimeoutError(f"{self.backend} request timed out")
+                    try:
+                        kind, value = result_q.get(timeout=min(0.05, remaining))
+                        break
+                    except Empty:
+                        continue
+            finally:
+                cancellation.cancel()
+                thread.join(timeout=0.5)
+
+            if kind == "error":
+                raise value
+            latency_ms = round((time.monotonic() - started) * 1000, 3)
+            choices = value.get("choices")
+            if not isinstance(choices, list) or not choices:
+                raise ValueError(f"{self.backend} response missing choices")
+            choice = choices[0]
+            message = choice.get("message") or {}
+            content = message.get("content")
+            if not isinstance(content, str) or not content.strip():
+                raise ValueError(f"{self.backend} response missing message content")
+            raw_finish = str(choice.get("finish_reason") or "stop").lower()
+            finish = "MAX_TOKENS" if raw_finish == "length" else "STOP"
+            usage_raw = value.get("usage") if isinstance(value.get("usage"), dict) else {}
+            prompt_tokens = int(usage_raw.get("prompt_tokens") or estimated_in)
+            output_tokens = int(usage_raw.get("completion_tokens") or max(1, len(content.split())))
+            total_tokens = int(usage_raw.get("total_tokens") or (prompt_tokens + output_tokens))
+            if total_tokens < prompt_tokens + output_tokens:
+                total_tokens = prompt_tokens + output_tokens
+            usage = UsageRecord(
+                prompt_tokens, output_tokens, 0, 0, total_tokens,
+                0.0, self.model, self.backend, request.stage,
+            )
+            usage = self.budget.record_usage(usage, self.audit, reservation=ticket, latency_ms=latency_ms)
+            recorded = True
+            self.killswitch.assert_alive(request.stage, f"{self.backend} complete", since=checkpoint)
+            return LLMResponse(content, self.backend, self.model, latency_ms, usage, False, finish, {
+                "api_base": self.url,
+            })
+        finally:
+            if not recorded:
+                self.budget.release_offline_reservation(ticket)
 
 
 class OllamaBackend(OpenAICompatibleBackend):

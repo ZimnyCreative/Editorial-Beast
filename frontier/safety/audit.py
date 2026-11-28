@@ -246,6 +246,24 @@ class AuditTrail:
             if not verification.ok or (records and records[0]["run_id"] != self.run_id):
                 self._invalidate()
                 raise RuntimeError("Audit trail is corrupt or belongs to another run")
+            # Repair any prior 1-line .head lag BEFORE appending a new row so a second
+            # consecutive .head write failure can never create an unrecoverable 2-line lag.
+            if records:
+                cp = _checkpoint(self.path)
+                needs_repair = not cp.exists()
+                if not needs_repair:
+                    try:
+                        with read_file(cp) as handle:
+                            meta = strict_json(handle.read(4096))
+                        needs_repair = (
+                            not isinstance(meta, dict)
+                            or meta.get("entries") != verification.entries
+                            or meta.get("head_hash") != verification.head_hash
+                        )
+                    except (OSError, ValueError):
+                        needs_repair = True
+                if needs_repair:
+                    self._write_head(verification.entries, verification.head_hash)
             row = redact_secrets({
                 "seq": verification.entries + 1, "ts_utc": utc_now(), "run_id": self.run_id,
                 "stage": stage, "event": event, "actor": actor,
@@ -254,10 +272,14 @@ class AuditTrail:
             if not isinstance(row["data"], dict):
                 raise TypeError("Audit data must be a dictionary")
             row["entry_hash"] = hashlib.sha256(canonical_json(row)).hexdigest()
-            if not records:
-                self._write_head(0, GENESIS)
-            append_bytes(self.path, canonical_json(row) + b"\n")
-            self._write_head(row["seq"], row["entry_hash"])
+            try:
+                if not records:
+                    self._write_head(0, GENESIS)
+                append_bytes(self.path, canonical_json(row) + b"\n")
+                self._write_head(row["seq"], row["entry_hash"])
+            except Exception:
+                self._invalidate()
+                raise
             records.append(row)
             self._cache_records = records
             self._cache_entries = row["seq"]

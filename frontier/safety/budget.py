@@ -520,14 +520,19 @@ class BudgetController:
                 )
         return usage
 
+    def release_offline_reservation(self, ticket: str | None) -> None:
+        """Release an uncommitted local/offline budget reservation after an error."""
+        if ticket is None:
+            return
+        with self._lock:
+            self._offline_pending.pop(ticket, None)
+
     def record_external_cost(self, stage: str, backend: str, cost_usd: float,
                              audit: AuditTrail | None = None, *, detail: str = "") -> float:
-        """Record external API spend (e.g. paid search) into the shared spend ledger."""
+        """Persist actual external API spend (e.g. paid search) and enforce caps."""
         cost = _money(cost_usd)
         with self._lock, file_lock(self._lock_path):
             run, total, tokens, calls, _ = self._state()
-            self._check(stage, (run, total, tokens, calls),
-                        (run + cost, total + cost, tokens, calls))
             payload = {
                 "owner": self.run_id, "stage": stage, "backend": backend,
                 "cost_usd": float(cost), "total_tokens": 0, "reservation": None,
@@ -537,6 +542,8 @@ class BudgetController:
             self._ledger.append(stage, "search_usage", "budget", payload)
             if audit is not None:
                 audit.append(stage, "search_usage", "budget", payload)
+            self._check(stage, (run, total, tokens, calls),
+                        (run + cost, total + cost, tokens, calls))
         return float(cost)
 
     def snapshot(self) -> dict:

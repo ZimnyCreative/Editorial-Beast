@@ -85,7 +85,7 @@ python3 -m frontier run --corpus examples/corpus --backend gemini-api \
   --record-file traces/llm_recordings/editorial.jsonl
 ```
 
-The official REST endpoint is `generativelanguage.googleapis.com`. Live cost is about **$0.05–$0.08/essay** at promotional rates (verified live: Flagship #1 `$0.0786`, Flagship #3 `$0.0549`, 50/50 voice score). Default caps: `$35.00` working target / `$70.00` monthly ceiling. Thinking defaults to `low` (`minimal`/`low`/`medium`/`high`). Google Search grounding stays disabled on untrusted corpus prompts. [Google API pricing](https://ai.google.dev/gemini-api/docs/pricing)
+The official REST endpoint is `generativelanguage.googleapis.com`. Live cost is about **$0.05–$0.11/essay** at promotional rates (verified live: Flagship #1 `$0.0786`, Flagship #2 `$0.1045`, Flagship #3 `$0.0549`, Flagship #4 erratum `~$0.11`/run — `04_library_fine_amnesty_critic.json`'s `$0.7982` records the cumulative live M11B ledger across craft iterations and the 3-part knockout, 50/50 voice score). Default caps: `$35.00` working target / `$70.00` monthly ceiling. Thinking defaults to `low` (`minimal`/`low`/`medium`/`high`). Google Search grounding stays disabled on untrusted corpus prompts. [Google API pricing](https://ai.google.dev/gemini-api/docs/pricing)
 
 ---
 

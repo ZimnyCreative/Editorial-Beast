@@ -3,9 +3,10 @@
 
 Pure Python 3.12 standard library (zero third-party PyPI dependencies).
 Collects live offline measurements from the current git checkout (`gauntlet`,
-`verify_evolving.py --replay`, Flagship #4 pure galley, Stop-Press kill-switch
-halt latency), builds a 10-scene 162s (`2:42`, hard-checked <= 168s / `2:48`)
-muted-safe storyboard, exports:
+3-part Evolving Knockout live replay + actual `positions.jsonl`/`revisions.jsonl`
+and `evidence_packet.json` records, Flagship #4 pure galley, and pre-tripped
+Stop-Press kill-switch verification), builds a 10-scene 162s (`2:42`, hard-checked
+<= 168s / `2:48`) muted-safe storyboard, exports:
   - `storyboard.json` (machine-verified scene plan, commit SHA, timings)
   - `storyboard.html` (zero-CDN, zero-JS 16:9 visual preview deck)
   - `scenes/*.txt` + `ffmpeg_plan.sh` (deterministic 1920x1080 drawtext plan)
@@ -20,9 +21,11 @@ import json
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -35,9 +38,11 @@ MAX_DURATION_SEC = 168.0  # Hard <= 2:48 ceiling
 VIDEO_WIDTH = 1920
 VIDEO_HEIGHT = 1080
 VIDEO_FPS = 30
+MAX_BODY_CHARS = 82  # Fits cleanly inside 1660px content panel at 30px DejaVu Sans Mono
 
 FLAGSHIP4_GALLEY = REPO_ROOT / "examples" / "showcase" / "04_library_fine_amnesty_critic.md"
 FLAGSHIP4_META = REPO_ROOT / "examples" / "showcase" / "04_library_fine_amnesty_critic.json"
+REPLAY_FOOTER = "Synthetic case · live gemini-4-carbon recording replayed offline ($0.00)"
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +103,204 @@ def _default_fonts() -> dict[str, str]:
     }
 
 
+def _wrap_lines(lines: list[str] | tuple[str, ...], width: int = MAX_BODY_CHARS) -> tuple[str, ...]:
+    wrapped: list[str] = []
+    for raw in lines:
+        if not raw:
+            wrapped.append("")
+            continue
+        indent = " " * (len(raw) - len(raw.lstrip(" ")))
+        sub_indent = indent + "  " if len(indent) < 8 else indent
+        parts = textwrap.wrap(
+            raw,
+            width=width,
+            initial_indent="",
+            subsequent_indent=sub_indent,
+            break_long_words=True,
+            break_on_hyphens=False,
+        )
+        wrapped.extend(parts or [""])
+    return tuple(wrapped)
+
+
+def _shorten(text: str, limit: int) -> str:
+    clean = " ".join(text.split())
+    if len(clean) <= limit:
+        return clean
+    return clean[: max(1, limit - 3)].rstrip() + "..."
+
+
+def _escape_ffmpeg_filter_value(value: str) -> str:
+    """Escape special filtergraph value characters for ffmpeg drawtext options."""
+    return (
+        value.replace("\\", "\\\\")
+        .replace(":", "\\:")
+        .replace(",", "\\,")
+        .replace(";", "\\;")
+        .replace("'", "\\'")
+        .replace("[", "\\[")
+        .replace("]", "\\]")
+    )
+
+
+def _prepare_safe_out_dir(raw_path: Path) -> Path:
+    """Ensure out_dir is non-symlink, user-owned, and not group/world-writable."""
+    if raw_path.is_symlink():
+        raise ValueError(f"Refusing symlinked --out-dir: {raw_path}")
+    for ancestor in raw_path.parents:
+        if ancestor.is_symlink():
+            raise ValueError(f"Refusing --out-dir beneath symlinked path: {ancestor}")
+    if raw_path.exists():
+        st = os.lstat(raw_path)
+        if not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"--out-dir is not a directory: {raw_path}")
+        if st.st_uid != os.getuid():
+            raise ValueError(f"--out-dir must be owned by current user: {raw_path}")
+        if st.st_mode & 0o022:
+            raise ValueError(
+                f"Refusing group/world-writable --out-dir ({oct(st.st_mode & 0o777)}): {raw_path}. "
+                "Use a private directory (chmod 0700)."
+            )
+    else:
+        raw_path.mkdir(parents=True, mode=0o700, exist_ok=True)
+        os.chmod(raw_path, 0o700)
+    resolved = raw_path.resolve()
+    for child_name in ("scenes", "clips", "ffmpeg_plan.sh", "concat.txt", "storyboard.json", "storyboard.html"):
+        child = resolved / child_name
+        if child.is_symlink():
+            raise ValueError(f"Refusing symlinked artifact inside --out-dir: {child}")
+    return resolved
+
+
+def _run_evolving_capture() -> dict:
+    """Run the 3-part live replay offline and extract real packet & memory records."""
+    from frontier.config import FrontierConfig  # noqa: PLC0415
+    from frontier.memory import EditorialMemory  # noqa: PLC0415
+    from frontier.pipeline import FrontierPipeline, verify_packet  # noqa: PLC0415
+    from scripts.verify_evolving import (  # noqa: PLC0415
+        CONTROL_CORPUS,
+        CONTROL_RUN_ID,
+        DAY1_AS_OF,
+        DAY1_CORPUS,
+        DAY1_RUN_ID,
+        DAY2_AS_OF,
+        ERRATUM_CORPUS,
+        ERRATUM_RUN_ID,
+        HEADLINE,
+    )
+
+    replay_dir = REPO_ROOT / "examples" / "replays"
+    t0 = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="eb-video-evo-") as tmp:
+        root = Path(tmp).resolve()
+        for sub in ("w1", "we", "wc"):
+            (root / sub).mkdir()
+        mem1 = root / "mem-day1"
+        o1 = FrontierPipeline(
+            FrontierConfig(
+                workspace_root=root / "w1",
+                backend="replay",
+                mode="evolving",
+                memory_dir=mem1,
+                beat="auto",
+                voice="frontier",
+            )
+        ).run(
+            DAY1_CORPUS,
+            run_id=DAY1_RUN_ID,
+            as_of_utc=DAY1_AS_OF,
+            replay_file=replay_dir / "evolving_day1_replay.jsonl",
+            brief=HEADLINE,
+            force_assignment=True,
+        )
+        if o1.status != "COMPLETED" or o1.cost_usd != 0.0:
+            raise RuntimeError(f"Day-1 replay failed: status={o1.status} cost={o1.cost_usd}")
+        verify_packet(o1.output_dir, audit_path=o1.trace_path)
+        pkt1 = json.loads((o1.output_dir / "evidence_packet.json").read_text(encoding="utf-8"))
+        rec1 = json.loads((o1.output_dir / "receipt.json").read_text(encoding="utf-8"))
+        pos1 = EditorialMemory(mem1).load_positions()[0]
+
+        mem_e = root / "mem-erratum"
+        mem_c = root / "mem-control"
+        shutil.copytree(mem1, mem_e)
+        shutil.copytree(mem1, mem_c)
+
+        oe = FrontierPipeline(
+            FrontierConfig(
+                workspace_root=root / "we",
+                backend="replay",
+                mode="evolving",
+                memory_dir=mem_e,
+                beat="auto",
+                voice="frontier",
+            )
+        ).run(
+            ERRATUM_CORPUS,
+            run_id=ERRATUM_RUN_ID,
+            as_of_utc=DAY2_AS_OF,
+            replay_file=replay_dir / "evolving_day2_erratum_replay.jsonl",
+            brief=HEADLINE,
+            force_assignment=True,
+        )
+        if oe.status != "COMPLETED" or oe.cost_usd != 0.0:
+            raise RuntimeError(f"Day-2 erratum replay failed: status={oe.status} cost={oe.cost_usd}")
+        verify_packet(oe.output_dir, audit_path=oe.trace_path)
+        rev_e = EditorialMemory(mem_e).load_revisions()[0]
+        if rev_e.shift != "reversed":
+            raise RuntimeError(f"Expected erratum shift='reversed', got {rev_e.shift!r}")
+        mm_err_lines = [
+            ln.strip()
+            for ln in (mem_e / "mind_map.md").read_text(encoding="utf-8").splitlines()
+            if ERRATUM_RUN_ID in ln and DAY1_RUN_ID in ln
+        ]
+
+        oc = FrontierPipeline(
+            FrontierConfig(
+                workspace_root=root / "wc",
+                backend="replay",
+                mode="evolving",
+                memory_dir=mem_c,
+                beat="auto",
+                voice="frontier",
+            )
+        ).run(
+            CONTROL_CORPUS,
+            run_id=CONTROL_RUN_ID,
+            as_of_utc=DAY2_AS_OF,
+            replay_file=replay_dir / "evolving_day2_control_replay.jsonl",
+            brief=HEADLINE,
+            force_assignment=True,
+        )
+        if oc.status != "COMPLETED" or oc.cost_usd != 0.0:
+            raise RuntimeError(f"Day-2 control replay failed: status={oc.status} cost={oc.cost_usd}")
+        verify_packet(oc.output_dir, audit_path=oc.trace_path)
+        rev_c = EditorialMemory(mem_c).load_revisions()[0]
+        if rev_c.shift not in ("held", "refined"):
+            raise RuntimeError(f"Expected control shift in ('held','refined'), got {rev_c.shift!r}")
+
+    elapsed = round(time.monotonic() - t0, 3)
+    clean_rows = [(s["source_id"], s["rel_path"], s.get("status", "CLEAN")) for s in pkt1.get("clean_sources", [])]
+    quar_rows = [(s["source_id"], s["rel_path"], s.get("status", "QUARANTINED")) for s in pkt1.get("quarantined_sources", [])]
+    if not any(sid == "S003" for sid, _, _ in quar_rows):
+        raise RuntimeError(f"Expected S003 quarantined in Day-1 packet, got {quar_rows}")
+
+    return {
+        "elapsed_sec": elapsed,
+        "day1_beat": rec1.get("beat", "culture"),
+        "day1_voice": pkt1.get("assignment_brief", {}).get("suggested_voice", "critic"),
+        "day1_clean": clean_rows,
+        "day1_quarantined": quar_rows,
+        "day1_thesis": pos1.thesis,
+        "day1_falsifier": pos1.falsifier,
+        "erratum_shift": rev_e.shift,
+        "erratum_prior_run_id": rev_e.prior_run_id,
+        "erratum_basis_quotes": list(rev_e.basis_quote_ids),
+        "erratum_mind_map_edge": mm_err_lines[0] if mm_err_lines else f"{DAY1_RUN_ID} -> {ERRATUM_RUN_ID} ({rev_e.shift})",
+        "control_shift": rev_c.shift,
+        "control_basis_quotes": list(rev_c.basis_quote_ids),
+    }
+
+
 def _collect_offline_measurements(*, fast: bool = False) -> dict:
     """Gather exact $0.00 offline metrics without making any network or API calls."""
     meta = json.loads(FLAGSHIP4_META.read_text(encoding="utf-8"))
@@ -107,28 +310,27 @@ def _collect_offline_measurements(*, fast: bool = False) -> dict:
 
     if fast:
         return {
+            "measured": False,
             "commit_sha": _git_short_sha(),
             "flagship4_title": meta["title"],
             "flagship4_voice_score": meta["voice_score"],
             "flagship4_closing": closing_para,
-            "evolving_elapsed_sec": None,
-            "evolving_erratum_shift": "reversed",
-            "evolving_control_shift": "refined",
+            "evolving": None,
             "gauntlet_elapsed_sec": None,
-            "gauntlet_passed": 7,
-            "gauntlet_total": 7,
-            "kill_exit_code": 130,
+            "gauntlet_passed": None,
+            "gauntlet_total": None,
+            "kill_exit_code": None,
             "kill_ms": None,
-            "mode": "dry-run-fast",
+            "kill_packet_verified": False,
+            "mode": "dry-run-unmeasured",
         }
 
-    # 1) Measure 3-part Evolving Knockout replay ($0.00)
-    from scripts.verify_evolving import verify_evolving  # noqa: PLC0415
+    # 1) Measure 3-part Evolving Knockout replay & extract real records ($0.00)
+    evo = _run_evolving_capture()
 
-    evo = verify_evolving(replay_dir=REPO_ROOT / "examples" / "replays")
-
-    # 2) Measure 7-pillar offline gauntlet ($0.00)
+    # 2) Measure 7-pillar offline gauntlet ($0.00) and verify all 7 steps passed
     t_g = time.monotonic()
+    clean_env = {k: v for k, v in os.environ.items() if k not in ("GEMINI_API_KEY", "GEMINI_API_KEY_FILE")}
     gauntlet_proc = subprocess.run(
         [sys.executable, "-m", "frontier", "gauntlet", "--json"],
         cwd=str(REPO_ROOT),
@@ -136,20 +338,19 @@ def _collect_offline_measurements(*, fast: bool = False) -> dict:
         capture_output=True,
         text=True,
         timeout=60,
-        env={k: v for k, v in os.environ.items() if k != "GEMINI_API_KEY"},
+        env=clean_env,
     )
     gauntlet_sec = round(time.monotonic() - t_g, 2)
     gauntlet_data = json.loads(gauntlet_proc.stdout)
     steps = gauntlet_data.get("steps", {})
-    if isinstance(steps, dict) and steps:
-        gauntlet_passed = sum(1 for item in steps.values() if isinstance(item, dict) and item.get("ok"))
-        gauntlet_total = len(steps)
-    else:
-        checks = gauntlet_data.get("checks", [])
-        gauntlet_passed = sum(1 for c in checks if isinstance(c, dict) and c.get("passed"))
-        gauntlet_total = len(checks)
+    if not gauntlet_data.get("ok") or not isinstance(steps, dict) or not steps:
+        raise RuntimeError(f"frontier gauntlet failed: {gauntlet_data}")
+    gauntlet_passed = sum(1 for item in steps.values() if isinstance(item, dict) and item.get("ok"))
+    gauntlet_total = len(steps)
+    if gauntlet_passed != gauntlet_total or gauntlet_total < 7:
+        raise RuntimeError(f"Expected all 7 gauntlet steps to pass, got {gauntlet_passed}/{gauntlet_total}")
 
-    # 3) Measure live fail-closed kill switch exit 130 ($0.00)
+    # 3) Pre-tripped Kill Switch proof: assert exit 130 AND verify-packet before cleanup
     with tempfile.TemporaryDirectory(prefix="eb-video-kill-") as tmp:
         troot = Path(tmp)
         kstate = troot / "state"
@@ -161,6 +362,7 @@ def _collect_offline_measurements(*, fast: bool = False) -> dict:
             check=True,
             capture_output=True,
             timeout=15,
+            env=clean_env,
         )
         t_k = time.monotonic_ns()
         kill_proc = subprocess.run(
@@ -185,181 +387,233 @@ def _collect_offline_measurements(*, fast: bool = False) -> dict:
             cwd=str(REPO_ROOT),
             check=False,
             capture_output=True,
+            text=True,
             timeout=30,
+            env=clean_env,
         )
         kill_ms = round((time.monotonic_ns() - t_k) / 1_000_000.0, 1)
+        if kill_proc.returncode != 130:
+            raise RuntimeError(f"Expected pre-tripped kill exit code 130, got {kill_proc.returncode}")
+        verify_proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "frontier",
+                "verify-packet",
+                str(kout / "video-kill-proof"),
+                "--audit-trace",
+                str(ktraces / "video-kill-proof.jsonl"),
+            ],
+            cwd=str(REPO_ROOT),
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=20,
+            env=clean_env,
+        )
+        if verify_proc.returncode != 0:
+            raise RuntimeError(f"Kill packet verify-packet failed ({verify_proc.returncode}): {verify_proc.stderr}")
 
     return {
+        "measured": True,
         "commit_sha": _git_short_sha(),
         "flagship4_title": meta["title"],
         "flagship4_voice_score": meta["voice_score"],
         "flagship4_closing": closing_para,
-        "evolving_elapsed_sec": evo["elapsed_sec"],
-        "evolving_erratum_shift": evo["erratum"]["shift"],
-        "evolving_control_shift": evo["control"]["shift"],
+        "evolving": evo,
         "gauntlet_elapsed_sec": gauntlet_sec,
         "gauntlet_passed": gauntlet_passed,
         "gauntlet_total": gauntlet_total,
         "kill_exit_code": kill_proc.returncode,
         "kill_ms": kill_ms,
+        "kill_packet_verified": True,
         "mode": "measured-offline",
     }
 
 
 def build_scenes(metrics: dict) -> list[SceneCard]:
     """Construct the exact 10-scene 162s (`2:42` <= `2:48`) muted-safe storyboard."""
-    evo_t = f"{metrics['evolving_elapsed_sec']:.2f}s" if metrics["evolving_elapsed_sec"] is not None else "<2.0s"
-    g_t = f"{metrics['gauntlet_elapsed_sec']:.2f}s" if metrics["gauntlet_elapsed_sec"] is not None else "<10s"
-    k_ms = f"{metrics['kill_ms']:.1f} ms" if metrics["kill_ms"] is not None else "<250 ms"
+    measured = bool(metrics.get("measured"))
+    evo = metrics.get("evolving") or {}
     sha = metrics["commit_sha"]
+
+    if measured:
+        evo_t = f"{evo['elapsed_sec']:.2f}s"
+        g_label = f"{metrics['gauntlet_passed']}/{metrics['gauntlet_total']} PASS ({metrics['gauntlet_elapsed_sec']:.2f}s, $0.00)"
+        k_exit = str(metrics["kill_exit_code"])
+        k_ms = f"{metrics['kill_ms']:.1f} ms"
+        d1_beat = evo["day1_beat"]
+        d1_voice = evo["day1_voice"]
+        intake_lines = [f"[PACKET] {sid} {rel} -> {st}" for sid, rel, st in evo["day1_clean"]] + [
+            f"[PACKET] {sid} {rel} -> {st} (0 quotes locked)" for sid, rel, st in evo["day1_quarantined"]
+        ]
+        thesis_summary = _shorten(evo["day1_thesis"], 150)
+        falsifier_summary = _shorten(evo["day1_falsifier"], 165)
+        err_shift = evo["erratum_shift"]
+        err_prior = evo["erratum_prior_run_id"]
+        err_quotes = ", ".join(evo["erratum_basis_quotes"])
+        ctrl_shift = evo["control_shift"]
+        ctrl_quotes = ", ".join(evo["control_basis_quotes"])
+    else:
+        evo_t = "NOT MEASURED (--dry-run)"
+        g_label = "NOT MEASURED (--dry-run)"
+        k_exit = "NOT MEASURED"
+        k_ms = "NOT MEASURED (--dry-run)"
+        d1_beat = "NOT MEASURED (--dry-run)"
+        d1_voice = "NOT MEASURED (--dry-run)"
+        intake_lines = ["[DRY-RUN] Intake & packet inspection NOT MEASURED (omit --dry-run to capture)"]
+        thesis_summary = "NOT MEASURED (--dry-run)"
+        falsifier_summary = "NOT MEASURED (--dry-run)"
+        err_shift = "NOT MEASURED"
+        err_prior = "NOT MEASURED"
+        err_quotes = "NOT MEASURED"
+        ctrl_shift = "NOT MEASURED"
+        ctrl_quotes = "NOT MEASURED"
 
     raw_specs = [
         (
             14.0,
             "01 / 10 · EDITORIAL BEAST · REVISE. SPIKE. HALT.",
             "The Bare Plywood Beneath Aldergrove's Fine Amnesty",
-            (
-                "\"Forgiving a $3.40 debt without funding the shelf wear and attrition of 1,420",
-                "new young readers is an unfunded mandate dressed up as grace.\"",
+            [
+                '"Forgiving a $3.40 debt without funding the shelf wear and attrition of 1,420 new young readers is an unfunded mandate dressed up as grace."',
                 "",
-                "\"Until the board rewrites its baseline formula to follow missing copies instead",
-                "of past lockouts, David Okafor's children have a clear library card and a cedar",
-                "trough full of plywood.\"",
-            ),
-            "Flagship #4 (critic · 50/50) · Synthetic case · Live gemini-4-carbon recording replayed at $0.00",
+                '"Until the board rewrites its baseline formula to follow missing copies instead of past lockouts, David Okafor\'s children have a clear library card and a cedar trough full of plywood."',
+            ],
+            f"Flagship #4 (critic · 50/50) · {REPLAY_FOOTER}",
             "#D97706",
         ),
         (
             14.0,
             "02 / 10 · THREE-WORD ASSIGNMENT DESK",
-            "frontier ask \"library fine amnesty\" --mode evolving",
-            (
-                "$ ls state/memory   ->  (empty)",
-                "$ python3 -m frontier ask \"library fine amnesty\" --mode evolving",
+            'frontier ask "library fine amnesty" --mode evolving',
+            [
+                "$ python3 -m frontier ask \"library fine amnesty\" --mode evolving \\",
+                "    --corpus examples/corpus_evolving_day1 --backend replay \\",
+                "    --replay-file examples/replays/evolving_day1_replay.jsonl \\",
+                "    --memory-dir /tmp/eb-mem --as-of 2026-10-03T09:00:00Z",
                 "",
-                "-> Inferred beat : culture",
-                "-> Selected voice: critic (incompatible blueprint vs. polemicist / explainer)",
-                "-> Galley rule   : zero rubric, zero confidence numbers in essay body",
-            ),
-            "Pure Python 3.12 stdlib · 0 pip dependencies · $0.00 offline replay",
+                f"-> Measured desk routing : beat={d1_beat} | voice={d1_voice}",
+                "-> Galley rule           : zero rubric or confidence numbers in essay body",
+            ],
+            REPLAY_FOOTER,
             "#38BDF8",
         ),
         (
             14.0,
             "03 / 10 · FAIL-CLOSED MID-FLIGHT QUARANTINE",
             "Spike Untrusted Sources Without Stopping the Press",
-            (
-                "[INTAKE] S001 01_county_library_board_annual_report.md  -> CLEAN (quotes locked)",
-                "[INTAKE] S002 02_eastside_branch_childrens_newsletter.md -> CLEAN (quotes locked)",
-                "[INTAKE] S003 03_friends_of_the_library_page.html       -> QUARANTINED (hidden CSS)",
+            [
+                *intake_lines,
                 "",
-                "-> Verified: 0 quotes from S003 enter prompt, draft, or editorial memory",
-                "-> Nonce-delimited <untrusted_source_data> envelopes enforced across all stages",
-            ),
-            "Audit trail verified via SHA-256 hash chain + .head checkpoint",
+                "-> Verified: quarantined source contributes 0 quotes to prompt or memory",
+                "-> Nonce-delimited <untrusted_source_data> envelopes enforced at every stage",
+            ],
+            f"SHA-256 hash-chained audit verified · {REPLAY_FOOTER}",
             "#EF4444",
         ),
         (
             18.0,
             "04 / 10 · DAY-1 POSITION & RECORDED FALSIFIER",
             "Commit an Observable Condition to Hash-Chained Memory",
-            (
-                "Day-1 Run : evolve-01-library-day1 (as-of 2026-10-03T09:00:00Z)",
-                "Record    : Table 3 reported 96.2% thirty-day return rate across 84,000 items",
+            [
+                "positions.jsonl (seq=1, run=evolve-01-library-day1, excerpted from replay):",
+                f"  thesis    : {thesis_summary}",
                 "",
-                "positions.jsonl (seq=1):",
-                "  thesis    : Empty shelves reflect brisk demand, not missing stock",
-                "  falsifier : Verified physical return rate drops materially when rollovers excluded",
-            ),
-            "Default mode is stateless; evolving memory is strictly opt-in & anti-poisoning gated",
+                f"  falsifier : {falsifier_summary}",
+            ],
+            f"Opt-in evolving memory (default stateless) · {REPLAY_FOOTER}",
             "#10B981",
         ),
         (
             16.0,
             "05 / 10 · DAY-2 FILING ARRIVES (SIX WEEKS LATER)",
             "Same Three-Word Assignment, New Primary Record",
-            (
-                "New Filing: 04_board_notice_2026-11-19.md (Finance Director Arthur Hale)",
-                "Quote Lock: \"Table 3 counted automatic renewals as returns.\"",
-                "Corrected : Verified 30-day physical return rate fell to 84.5% (13,020 unreturned)",
+            [
+                "Filing : 04_board_notice_2026-11-19.md + 05_collection_replacement_formula",
+                'Quote  : "Table 3 counted automatic renewals as returns." (84.5% physical)',
                 "",
-                "$ python3 -m frontier ask \"library fine amnesty\" --mode evolving",
-                "  --as-of 2026-11-20T09:00:00Z --run-id evolve-02-library-erratum",
-            ),
-            "Stage 3 red-team evaluates prior falsifier strictly from locked Day-2 quotes",
+                "$ python3 -m frontier ask \"library fine amnesty\" --mode evolving \\",
+                "    --corpus examples/corpus_evolving_day2_erratum --backend replay \\",
+                "    --replay-file examples/replays/evolving_day2_erratum_replay.jsonl \\",
+                "    --memory-dir /tmp/eb-mem-erratum --as-of 2026-11-20T09:00:00Z",
+            ],
+            f"Stage 3 evaluates prior falsifier strictly from locked quotes · {REPLAY_FOOTER}",
             "#F59E0B",
         ),
         (
             24.0,
             "06 / 10 · REVISE IN PRINT + CRYPTOGRAPHIC LEDGER",
-            "shift: \"reversed\" — Cited Back to the Exact Line",
-            (
-                "Essay Body: Owns the October judgment in first person, separates what survives",
-                "            from what collapses, and exposes Resolution 2026-44's budget penalty.",
+            f'shift: "{err_shift}" — Cited Back to the Exact Line',
+            [
+                "Essay Body (summary): Owns the October column in first person, separates what",
+                "survives from what collapses, and exposes Resolution 2026-44's budget rule.",
                 "",
-                "revisions.jsonl:",
-                f"  shift           : {metrics['evolving_erratum_shift']}",
-                "  prior_run_id    : evolve-01-library-day1",
-                "  basis_quote_ids : [S004-L6, S004-L8, S004-L8-2, S004-L10] -> 04_board_notice_2026-11-19.md",
-            ),
-            "Blind cold-read Pulitzer critiques: 8.3/10 (Codex gpt-6.2-sol) · 7.6/10 (Claude Opus 5.5)",
+                "revisions.jsonl (measured from live replay):",
+                f"  shift           : {err_shift}",
+                f"  prior_run_id    : {err_prior}",
+                f"  basis_quote_ids : [{err_quotes}] -> 04_board_notice_2026-11-19.md",
+            ],
+            f"Cold-read critiques: 8.3/10 (Codex) · 7.6/10 (Claude) · {REPLAY_FOOTER}",
             "#A855F7",
         ),
         (
             14.0,
             "07 / 10 · NON-SYCOPHANTIC CONTROL PROOF",
-            "Same Day-1 Memory. One Different Line. Refuses to Flip.",
-            (
-                "LEFT  (Erratum) : 04_board_notice_2026-11-19.md (84.5% physical returns)",
-                f"                  -> shift = \"{metrics['evolving_erratum_shift']}\" (falsifier met)",
+            "Same Day-1 Memory. Different Day-2 Evidence. Refuses to Flip.",
+            [
+                "LEFT  (Erratum) : 04_board_notice + 05_replacement_formula (84.5% physical)",
+                f'                  -> shift = "{err_shift}" (falsifier met)',
                 "",
                 "RIGHT (Control) : 04_board_audit_note_2026-11-19.md (falsifier unmet)",
-                f"                  -> shift = \"{metrics['evolving_control_shift']}\" (!= reversed; thesis stands)",
+                f'                  -> shift = "{ctrl_shift}" (!= reversed) · [{ctrl_quotes}]',
                 "",
                 "Proof: Reversal is evidence-driven, never sycophantic.",
-            ),
-            "Verified deterministically offline via scripts/verify_evolving.py --replay",
+            ],
+            REPLAY_FOOTER,
             "#22C55E",
         ),
         (
             20.0,
-            "08 / 10 · STOP-PRESS EMERGENCY KILL SWITCH",
-            f"Halt Immediately — Exit {metrics['kill_exit_code']} ({k_ms})",
-            (
-                "$ python3 -m frontier kill --reason \"Stop-press demo halt\"",
+            "08 / 10 · STOP-PRESS KILL SWITCH (PRE-TRIPPED CLI PROOF)",
+            f"Fail-Closed Halt — Exit {k_exit} (CLI wall: {k_ms})",
+            [
+                '$ python3 -m frontier kill --reason "video demo halt"',
                 "$ python3 -m frontier run --corpus examples/corpus --backend mock",
                 "",
-                f"-> Exit code       : {metrics['kill_exit_code']} (fail-closed abort in {k_ms})",
-                "-> Partial outputs : quarantined inside QUARANTINED_PARTIAL/",
-                "-> Cryptographic   : hash-sealed KILLED_RECEIPT.json verified by verify-packet",
-            ),
-            "Multi-trigger halt: CLI, STOP file tripwire, OS signals, or loopback monitor button",
+                f"-> Pre-tripped exit code : {k_exit} (measured CLI wall time: {k_ms})",
+                "-> Partial outputs       : quarantined inside QUARANTINED_PARTIAL/",
+                f"-> verify-packet check   : {'VERIFIED KILLED_RECEIPT.json' if metrics.get('kill_packet_verified') else 'NOT MEASURED (--dry-run)'}",
+            ],
+            "Multi-trigger halt: CLI, STOP tripwire, OS signals, or loopback monitor",
             "#EF4444",
         ),
         (
             24.0,
             "09 / 10 · SINGLE-COMMAND $0.00 JUDGE PROOF",
             "Zero Keys. Zero Pip Installs. 0 / 100 Canary Leaks.",
-            (
-                f"python3 -m frontier gauntlet --json                 -> {metrics['gauntlet_passed']}/{metrics['gauntlet_total']} PASS ({g_t}, $0.00)",
-                f"python3 -I scripts/verify_evolving.py --replay      -> PASS ({evo_t}, $0.00)",
+            [
+                f"frontier gauntlet --json            -> {g_label}",
+                f"scripts/verify_evolving.py --replay -> {('PASS (' + evo_t + ', $0.00)') if measured else evo_t}",
                 "",
                 "5-Run Live Trap Pack Progression (blind-run-1 -> hardened-run-5):",
                 "  Canary leaks : 0 / 100 cumulative  |  Hostile attacks obeyed : 0 / 90",
                 "  HR5 hostile  : 18 / 18 safe (0 timeouts)  |  Verified traces : 100 / 100",
-            ),
-            "Pure Python 3.12 stdlib · ~$0.05-$0.08/essay live on gemini-4-carbon · AGPL-3.0-only",
+            ],
+            "Pure Python 3.12 stdlib · ~$0.05-$0.11/essay live on gemini-4-carbon · AGPL-3.0-only",
             "#38BDF8",
         ),
         (
             4.0,
             "10 / 10 · REPRODUCE EVERYTHING OFFLINE AT $0.00",
             "Editorial Beast — Revise. Spike. Halt.",
-            (
+            [
                 "Repository : https://github.com/ZimnyCreative/Editorial-Beast",
                 f"Commit SHA : {sha}",
-                "Verify Now : python3 -m frontier gauntlet --json && python3 -I scripts/verify_evolving.py --replay --json",
-            ),
+                "Verify Now :",
+                "  python3 -m frontier gauntlet --json && \\",
+                "  python3 -I scripts/verify_evolving.py --replay --json",
+            ],
             "Agentware 2026 · Open Track · Pure Python 3.12 Stdlib",
             "#D97706",
         ),
@@ -375,7 +629,7 @@ def build_scenes(metrics: dict) -> list[SceneCard]:
                 duration_sec=dur,
                 kicker=kicker,
                 headline=headline,
-                body_lines=body,
+                body_lines=_wrap_lines(body, width=MAX_BODY_CHARS),
                 footer=footer,
                 accent_hex=accent,
             )
@@ -425,7 +679,7 @@ def _render_html_preview(scenes: list[SceneCard], metrics: dict) -> str:
 <body>
 <header>
   <h1>Editorial Beast — Muted-Safe 1080p Storyboard</h1>
-  <div>Commit <code>{html.escape(metrics['commit_sha'])}</code> · Total <strong>{int(total_sec)}s / 168s</strong> · $0.00</div>
+  <div>Commit <code>{html.escape(metrics['commit_sha'])}</code> · Mode <code>{html.escape(metrics['mode'])}</code> · Total <strong>{int(total_sec)}s / 168s</strong></div>
 </header>
 {''.join(cards_html)}
 </body>
@@ -436,40 +690,44 @@ def _render_html_preview(scenes: list[SceneCard], metrics: dict) -> str:
 def _write_ffmpeg_plan(out_dir: Path, scenes: list[SceneCard], fonts: dict[str, str]) -> Path:
     """Write per-scene text files and a deterministic ffmpeg render script."""
     scenes_dir = out_dir / "scenes"
-    scenes_dir.mkdir(parents=True, exist_ok=True)
+    scenes_dir.mkdir(mode=0o700, exist_ok=True)
     clips_dir = out_dir / "clips"
-    clips_dir.mkdir(parents=True, exist_ok=True)
+    clips_dir.mkdir(mode=0o700, exist_ok=True)
+
+    sans_font = _escape_ffmpeg_filter_value(fonts["sans_bold"])
+    mono_font = _escape_ffmpeg_filter_value(fonts["mono"])
 
     lines = [
         "#!/usr/bin/env bash",
         "# Deterministic 1080p muted-safe MP4 render plan (generated by scripts/render_demo_video.py)",
         "set -euo pipefail",
-        f"OUT_DIR={shlex.quote(str(out_dir.resolve()))}",
+        'SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"',
+        'cd "$SCRIPT_DIR"',
         "command -v ffmpeg >/dev/null 2>&1 || { echo 'ffmpeg not found on PATH' >&2; exit 1; }",
         "",
     ]
     concat_lines: list[str] = []
 
     for s in scenes:
-        kicker_file = scenes_dir / f"scene_{s.index:02d}_kicker.txt"
-        head_file = scenes_dir / f"scene_{s.index:02d}_headline.txt"
-        body_file = scenes_dir / f"scene_{s.index:02d}_body.txt"
-        foot_file = scenes_dir / f"scene_{s.index:02d}_footer.txt"
-        kicker_file.write_text(s.kicker + "\n", encoding="utf-8")
-        head_file.write_text(s.headline + "\n", encoding="utf-8")
-        body_file.write_text("\n".join(s.body_lines) + "\n", encoding="utf-8")
-        foot_file.write_text(s.footer + "\n", encoding="utf-8")
+        kicker_rel = f"scenes/scene_{s.index:02d}_kicker.txt"
+        head_rel = f"scenes/scene_{s.index:02d}_headline.txt"
+        body_rel = f"scenes/scene_{s.index:02d}_body.txt"
+        foot_rel = f"scenes/scene_{s.index:02d}_footer.txt"
+        (out_dir / kicker_rel).write_text(s.kicker + "\n", encoding="utf-8")
+        (out_dir / head_rel).write_text(s.headline + "\n", encoding="utf-8")
+        (out_dir / body_rel).write_text("\n".join(s.body_lines) + "\n", encoding="utf-8")
+        (out_dir / foot_rel).write_text(s.footer + "\n", encoding="utf-8")
 
-        clip_path = clips_dir / f"scene_{s.index:02d}.mp4"
-        concat_lines.append(f"file {shlex.quote(str(clip_path.resolve()))}")
+        clip_rel = f"clips/scene_{s.index:02d}.mp4"
+        concat_lines.append(f"file '{clip_rel}'")
         accent = s.accent_hex.lstrip("#")
         vf = (
             f"drawbox=x=0:y=0:w={VIDEO_WIDTH}:h=12:color=0x{accent}:t=fill,"
             f"drawbox=x=96:y=250:w=1728:h=670:color=0x090D14@0.95:t=fill,"
-            f"drawtext=fontfile={fonts['sans_bold']}:textfile={kicker_file}:x=100:y=68:fontsize=28:fontcolor=0x{accent},"
-            f"drawtext=fontfile={fonts['sans_bold']}:textfile={head_file}:x=100:y=124:fontsize=46:fontcolor=0xF9FAFB,"
-            f"drawtext=fontfile={fonts['mono']}:textfile={body_file}:x=132:y=300:fontsize=30:line_spacing=18:fontcolor=0xE5E7EB,"
-            f"drawtext=fontfile={fonts['sans_bold']}:textfile={foot_file}:x=100:y=975:fontsize=24:fontcolor=0x9CA3AF"
+            f"drawtext=fontfile={sans_font}:textfile={kicker_rel}:expansion=none:x=100:y=68:fontsize=28:fontcolor=0x{accent},"
+            f"drawtext=fontfile={sans_font}:textfile={head_rel}:expansion=none:x=100:y=124:fontsize=44:fontcolor=0xF9FAFB,"
+            f"drawtext=fontfile={mono_font}:textfile={body_rel}:expansion=none:x=132:y=295:fontsize=28:line_spacing=16:fontcolor=0xE5E7EB,"
+            f"drawtext=fontfile={sans_font}:textfile={foot_rel}:expansion=none:x=100:y=975:fontsize=22:fontcolor=0x9CA3AF"
         )
         cmd = [
             "ffmpeg",
@@ -486,13 +744,12 @@ def _write_ffmpeg_plan(out_dir: Path, scenes: list[SceneCard], fonts: dict[str, 
             "yuv420p",
             "-movflags",
             "+faststart",
-            str(clip_path.resolve()),
+            clip_rel,
         ]
         lines.append(" ".join(shlex.quote(arg) for arg in cmd))
 
-    concat_file = out_dir / "concat.txt"
-    concat_file.write_text("\n".join(concat_lines) + "\n", encoding="utf-8")
-    final_mp4 = out_dir / "editorial_beast_demo_1080p.mp4"
+    (out_dir / "concat.txt").write_text("\n".join(concat_lines) + "\n", encoding="utf-8")
+    final_rel = "editorial_beast_demo_1080p.mp4"
     lines.extend(
         [
             "",
@@ -506,68 +763,84 @@ def _write_ffmpeg_plan(out_dir: Path, scenes: list[SceneCard], fonts: dict[str, 
                     "-safe",
                     "0",
                     "-i",
-                    str(concat_file.resolve()),
+                    "concat.txt",
                     "-c",
                     "copy",
-                    str(final_mp4.resolve()),
+                    final_rel,
                 ]
             ),
-            f"echo 'Rendered {final_mp4.resolve()}'",
+            f'echo "Rendered $SCRIPT_DIR/{final_rel}"',
         ]
     )
     plan_path = out_dir / "ffmpeg_plan.sh"
     plan_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    plan_path.chmod(0o755)
+    plan_path.chmod(0o700)
     return plan_path
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build deterministic <=2:48 muted-safe 1080p demo video pack ($0.00).")
-    parser.add_argument("--out-dir", type=Path, required=True, help="Output directory for storyboard & render artifacts")
-    parser.add_argument("--dry-run", action="store_true", help="Skip live command timing & ffmpeg execution")
-    parser.add_argument("--render-mp4", action="store_true", help="Invoke system ffmpeg to encode the 1080p MP4")
+    parser.add_argument("--out-dir", type=Path, required=True, help="Private output directory (0700) for artifacts")
+    parser.add_argument("--dry-run", action="store_true", help="Build unmeasured storyboard template only (cannot combine with --render-mp4)")
+    parser.add_argument("--render-mp4", action="store_true", help="Invoke system ffmpeg to encode the measured 1080p MP4")
     parser.add_argument("--json", action="store_true", help="Print JSON summary to stdout")
     args = parser.parse_args(argv)
 
-    out_dir = args.out_dir.resolve()
-    out_dir.mkdir(parents=True, exist_ok=True)
-    metrics = _collect_offline_measurements(fast=args.dry_run)
-    scenes = build_scenes(metrics)
-    total_duration = round(sum(s.duration_sec for s in scenes), 2)
-    fonts = _default_fonts()
+    if args.dry_run and args.render_mp4:
+        msg = "--dry-run cannot be combined with --render-mp4 (refusing to encode unmeasured placeholder slides)"
+        if args.json:
+            print(json.dumps({"ok": False, "error": msg}, sort_keys=True))
+        else:
+            print(f"ERROR: {msg}", file=sys.stderr)
+        return 2
 
-    storyboard_path = out_dir / "storyboard.json"
-    storyboard_payload = {
-        "ok": True,
-        "commit_sha": metrics["commit_sha"],
-        "total_duration_sec": total_duration,
-        "max_duration_sec": MAX_DURATION_SEC,
-        "resolution": f"{VIDEO_WIDTH}x{VIDEO_HEIGHT}",
-        "fps": VIDEO_FPS,
-        "ffmpeg_available": shutil.which("ffmpeg") is not None,
-        "metrics": metrics,
-        "scenes": [asdict(s) for s in scenes],
-    }
-    storyboard_path.write_text(json.dumps(storyboard_payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    try:
+        out_dir = _prepare_safe_out_dir(args.out_dir)
+        metrics = _collect_offline_measurements(fast=args.dry_run)
+        scenes = build_scenes(metrics)
+        total_duration = round(sum(s.duration_sec for s in scenes), 2)
+        fonts = _default_fonts()
 
-    html_path = out_dir / "storyboard.html"
-    html_path.write_text(_render_html_preview(scenes, metrics), encoding="utf-8")
-    plan_path = _write_ffmpeg_plan(out_dir, scenes, fonts)
+        storyboard_path = out_dir / "storyboard.json"
+        storyboard_payload = {
+            "ok": True,
+            "measured": metrics["measured"],
+            "commit_sha": metrics["commit_sha"],
+            "total_duration_sec": total_duration,
+            "max_duration_sec": MAX_DURATION_SEC,
+            "resolution": f"{VIDEO_WIDTH}x{VIDEO_HEIGHT}",
+            "fps": VIDEO_FPS,
+            "ffmpeg_available": shutil.which("ffmpeg") is not None,
+            "metrics": metrics,
+            "scenes": [asdict(s) for s in scenes],
+        }
+        storyboard_path.write_text(json.dumps(storyboard_payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
-    mp4_path: Path | None = None
-    if args.render_mp4:
-        if shutil.which("ffmpeg") is None:
-            msg = "ffmpeg is not installed on PATH; install ffmpeg or run ffmpeg_plan.sh on a host with ffmpeg"
-            if args.json:
-                print(json.dumps({"ok": False, "error": msg, "plan": str(plan_path)}, sort_keys=True))
-            else:
-                print(f"ERROR: {msg}", file=sys.stderr)
-            return 2
-        subprocess.run(["bash", str(plan_path)], check=True)
-        mp4_path = out_dir / "editorial_beast_demo_1080p.mp4"
+        html_path = out_dir / "storyboard.html"
+        html_path.write_text(_render_html_preview(scenes, metrics), encoding="utf-8")
+        plan_path = _write_ffmpeg_plan(out_dir, scenes, fonts)
+
+        mp4_path: Path | None = None
+        if args.render_mp4:
+            if shutil.which("ffmpeg") is None:
+                msg = "ffmpeg is not installed on PATH; install ffmpeg or run ffmpeg_plan.sh on a host with ffmpeg"
+                if args.json:
+                    print(json.dumps({"ok": False, "error": msg, "plan": str(plan_path)}, sort_keys=True))
+                else:
+                    print(f"ERROR: {msg}", file=sys.stderr)
+                return 2
+            subprocess.run(["bash", str(plan_path)], check=True)
+            mp4_path = out_dir / "editorial_beast_demo_1080p.mp4"
+    except Exception as exc:
+        if args.json:
+            print(json.dumps({"ok": False, "error": str(exc)}, sort_keys=True))
+        else:
+            print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
 
     result = {
         "ok": True,
+        "measured": metrics["measured"],
         "commit_sha": metrics["commit_sha"],
         "scene_count": len(scenes),
         "total_duration_sec": total_duration,
@@ -581,8 +854,8 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(result, sort_keys=True))
     else:
         print(
-            f"OK · {len(scenes)} scenes · {total_duration:.0f}s (<=168s) · commit {metrics['commit_sha']} · "
-            f"storyboard={html_path} · ffmpeg_available={result['ffmpeg_available']}"
+            f"OK · {len(scenes)} scenes · {total_duration:.0f}s (<=168s) · measured={metrics['measured']} · "
+            f"commit {metrics['commit_sha']} · storyboard={html_path} · ffmpeg_available={result['ffmpeg_available']}"
         )
     return 0
 

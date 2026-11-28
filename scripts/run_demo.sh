@@ -65,7 +65,7 @@ printf 'Which observable measurement would falsify the thesis?\nquit\n' | \
     --audit-out "$DEMO_ROOT/socratic_session.jsonl" \
     --max-turns 2
 
-banner "6/7 · Stop-Press Emergency Kill Switch (Exit 130) & KILLED_RECEIPT Seal"
+banner "6/7 · Stop-Press Kill Switch (Pre-Tripped Run, Exit 130) & KILLED_RECEIPT Seal"
 KILL_STATE="$DEMO_ROOT/kill_state"
 KILL_OUT="$DEMO_ROOT/kill_out"
 KILL_TRACES="$DEMO_ROOT/kill_traces"
@@ -86,7 +86,7 @@ if [ "$KILL_EXIT" -ne 130 ]; then
   printf 'ERROR: expected exit code 130 on tripped kill switch, got %d\n' "$KILL_EXIT" >&2
   exit 1
 fi
-printf 'Verified fail-closed exit code: %d (measured CLI halt wall time: %s ms)\n' "$KILL_EXIT" "$KILL_MS"
+printf 'Verified fail-closed exit code: %d (pre-tripped run, CLI wall time: %s ms)\n' "$KILL_EXIT" "$KILL_MS"
 python3 -m frontier verify-packet "$KILL_OUT/demo-kill" --audit-trace "$KILL_TRACES/demo-kill.jsonl"
 python3 -m frontier resume --clear --state-dir "$KILL_STATE"
 

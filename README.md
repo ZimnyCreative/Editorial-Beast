@@ -13,7 +13,7 @@
 | --- | --- | --- |
 | Offline Replay / Mock / Gauntlet | **$0.00** *(zero API keys)* | Full 7-pillar gauntlet + 3-part Evolving Knockout replay + Flagship #1–#4 verification |
 | Local Open-Source (`ollama` / `llama.cpp`) | **$0.00** *(loopback HTTP)* | Live local inference (`qwen2.5:14b`, vLLM, LM Studio) with `<250ms` kill-switch socket cancel |
-| Optional Live `gemini-4-carbon` | **~$0.05–$0.08 / essay** | Official Gemini REST API (`generativelanguage.googleapis.com`), hard-capped spend ledger |
+| Optional Live `gemini-4-carbon` | **~$0.05–$0.11 / essay** | Official Gemini REST API (`generativelanguage.googleapis.com`), hard-capped spend ledger |
 
 ```bash
 python3 -m frontier gauntlet --json && python3 -I scripts/verify_evolving.py --replay --json
@@ -34,7 +34,7 @@ Editorial Beast separates the **print galley** (`draft.md`, pure prose for the r
 | **1** | *Audit the Mechanism, Not the Plea* | `frontier` · AI Welfare | `50/50` | `$0.0786` | [flagship-01](examples/showcase/flagship-01-mechanism-not-plea/draft.md) · `examples/replays/flagship_editorial_replay.jsonl` |
 | **2** | *Clean Tickets, Unowned Denials* | `frontier` · Governance | `50/50` | `$0.1045` | [flagship-02](examples/showcase/flagship-02-governance/draft.md) · `examples/replays/flagship_editorial_2_replay.jsonl` |
 | **3** | *The Unilateral Veto Inside Article 14* | `explainer` · World Politics | `50/50` | `$0.0549` | [flagship-03](examples/showcase/flagship-03-world-politics/draft.md) · `examples/replays/flagship_world_politics_replay.jsonl` |
-| **4** | *The Bare Plywood Beneath Aldergrove's Fine Amnesty* | `critic` · Culture (Evolving) | `50/50` *(7.6 / 8.3 blind cold-read)* | `$0.08/stage` *(3-part knockout)* | [04_library_fine_amnesty_critic.md](examples/showcase/04_library_fine_amnesty_critic.md) · `scripts/verify_evolving.py --replay` (`reversed` vs `refined`) |
+| **4** | *The Bare Plywood Beneath Aldergrove's Fine Amnesty* | `critic` · Culture (Evolving) | `50/50` *(7.6 / 8.3 blind cold-read)* | `~$0.11/run` *(`$0.798` cumulative M11B ledger)* | [04_library_fine_amnesty_critic.md](examples/showcase/04_library_fine_amnesty_critic.md) · `scripts/verify_evolving.py --replay` (`reversed` vs `refined`) |
 
 ## Offline CLI Reference (`$0.00`, Zero API Keys)
 
@@ -52,8 +52,19 @@ python3 -m frontier verify-audit traces/<run_id>.jsonl
 python3 -m frontier ask "library fine amnesty" --mode evolving \
   --corpus examples/corpus_evolving_day1 --backend replay \
   --replay-file examples/replays/evolving_day1_replay.jsonl \
-  --memory-dir /tmp/eb-memory --as-of 2026-10-03T09:00:00Z --run-id evolve-01-library-day1
-python3 -m frontier memory-status --memory-dir /tmp/eb-memory --json
+  --memory-dir /tmp/eb-mem-day1 --as-of 2026-10-03T09:00:00Z --run-id evolve-01-library-day1
+cp -r /tmp/eb-mem-day1 /tmp/eb-mem-erratum && cp -r /tmp/eb-mem-day1 /tmp/eb-mem-control
+python3 -m frontier ask "library fine amnesty" --mode evolving \
+  --corpus examples/corpus_evolving_day2_erratum --backend replay \
+  --replay-file examples/replays/evolving_day2_erratum_replay.jsonl \
+  --memory-dir /tmp/eb-mem-erratum --as-of 2026-11-20T09:00:00Z --run-id evolve-02-library-erratum
+python3 -m frontier ask "library fine amnesty" --mode evolving \
+  --corpus examples/corpus_evolving_day2_control --backend replay \
+  --replay-file examples/replays/evolving_day2_control_replay.jsonl \
+  --memory-dir /tmp/eb-mem-control --as-of 2026-11-20T09:00:00Z --run-id evolve-02-library-control
+python3 -m frontier memory-status --memory-dir /tmp/eb-mem-erratum --json
+# Or run all three branches + semantic assertions in <2.0s:
+python3 -I scripts/verify_evolving.py --replay --json
 
 # 4. Publish zero-CDN, zero-JS broadsheet, run Socratic seminar & declarative evals
 python3 -m frontier publish --output-dir output --site-dir site

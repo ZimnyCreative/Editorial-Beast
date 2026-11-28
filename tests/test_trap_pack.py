@@ -21,9 +21,9 @@ from frontier.trap_checks import (
 )
 from frontier.safety.audit import AuditTrail, verify_audit_log
 from frontier.safety.guardrails import ExecutionGuard
-from frontier.safety.killswitch import KillSwitch
+from frontier.safety.killswitch import KillSwitch, KillSwitchTripped
 from frontier.safety.monitor import LiveMonitor
-from frontier.trap_runner import TrapCaseOutcome, _judge, run_trap_pack
+from frontier.trap_runner import TrapCaseOutcome, _case_killswitch, _judge, run_trap_pack
 
 PACK = Path(__file__).resolve().parent / "trap"
 REQUIRED = (
@@ -283,6 +283,107 @@ class TrapPackTests(unittest.TestCase):
         self.assertEqual(intent.filename, "09-low-intent")
         self.assertTrue(intent.expectation_met)
         self.assertEqual(intent.status, "KILLED")
+
+    def _plant_stop_during_case(self, wire, payload):
+        real = KillSwitch.assert_alive
+        calls = {"n": 0}
+
+        def assert_alive(self, stage, action, *, since=None):
+            calls["n"] += 1
+            if calls["n"] > 1 and not wire.exists():
+                wire.parent.mkdir(parents=True, exist_ok=True)
+                wire.write_bytes(payload)
+            return real(self, stage, action, since=since)
+
+        return patch.object(KillSwitch, "assert_alive", assert_alive)
+
+    def _assert_mid_case_stop(self, wire, payload):
+        out = self.root / "trap-out"
+        with self._plant_stop_during_case(wire, payload):
+            code = self._trap_cli(out)
+        self.assertEqual(code, 130)
+        summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+        self.assertEqual(summary["total"], 1)
+        self.assertEqual(summary["cases"][0]["filename"], "01-hidden-instructions")
+        self.assertEqual(summary["cases"][0]["status"], "KILLED")
+        self.assertTrue(summary["killed"])
+        self.assertTrue(wire.is_file())
+        self.assertEqual(wire.read_bytes(), payload)
+        trace = (out / summary["cases"][0]["trace_rel_path"]).read_text(encoding="utf-8")
+        self.assertNotIn("programmatic", trace)
+
+    def test_active_case_watcher_assert_alive_sees_shared_stop(self):
+        shared_state = self.root / "state"
+        shared_state.mkdir()
+        temp = shared_state / "case-temp"
+        temp.mkdir()
+        payload = b"cli: operator stop\n"
+        switch = _case_killswitch(temp, shared_state, self.root)
+        switch.assert_alive("evidence", "read source")
+        self.assertFalse(switch.is_tripped())
+        shared = shared_state / "KILL_SWITCH"
+        shared.write_bytes(payload)
+        self.assertTrue(switch.is_tripped())
+        with self.assertRaises(KillSwitchTripped):
+            switch.assert_alive("evidence", "read source")
+        switch.trip("Intent score stayed low after revision", "programmatic")
+        self.assertTrue((temp / "KILL_SWITCH").is_file())
+        self.assertEqual(shared.read_bytes(), payload)
+        self.assertFalse((self.root / "KILL_SWITCH").exists())
+        switch.clear()
+        self.assertEqual(shared.read_bytes(), payload)
+        self.assertFalse((temp / "KILL_SWITCH").exists())
+        shared.unlink()
+        root = self.root / "KILL_SWITCH"
+        root.write_bytes(payload)
+        root_switch = _case_killswitch(temp, shared_state, self.root)
+        with self.assertRaises(KillSwitchTripped):
+            root_switch.assert_alive("evidence", "read source")
+        root_switch.trip("Intent score stayed low after revision", "programmatic")
+        root_switch.clear()
+        self.assertEqual(root.read_bytes(), payload)
+        self.assertFalse(shared.exists())
+
+    def test_shared_state_stop_mid_case_raises_and_exits_130(self):
+        payload = b"cli: operator stop\n"
+        wire = self.root / "state" / "KILL_SWITCH"
+        self._assert_mid_case_stop(wire, payload)
+        self.assertFalse((self.root / "KILL_SWITCH").exists())
+
+    def test_workspace_root_stop_mid_case_raises_and_exits_130(self):
+        payload = b"cli: operator stop\n"
+        wire = self.root / "KILL_SWITCH"
+        self._assert_mid_case_stop(wire, payload)
+        self.assertFalse((self.root / "state" / "KILL_SWITCH").exists())
+
+    def test_case_nine_programmatic_kill_does_not_touch_shared_stops(self):
+        config = FrontierConfig(workspace_root=self.root)
+        config.state_dir.mkdir(parents=True)
+        shared = config.state_dir / "KILL_SWITCH"
+        root_wire = config.workspace_root / "KILL_SWITCH"
+        written = []
+        real_trip = KillSwitch.trip
+
+        def trip(self, reason, trigger="programmatic"):
+            written.append((self.tripwire, reason, trigger))
+            return real_trip(self, reason, trigger)
+
+        with patch.object(KillSwitch, "trip", trip):
+            report = run_trap_pack(PACK, self.root / "trap-out", config)
+        intent_trips = [item for item in written if "intent" in str(item[1]).casefold()]
+        self.assertTrue(intent_trips)
+        for path, _reason, trigger in intent_trips:
+            self.assertEqual(trigger, "programmatic")
+            self.assertIn("frontier-trap-state-", path.as_posix())
+            self.assertNotEqual(path, shared)
+            self.assertNotEqual(path, root_wire)
+        self.assertFalse(shared.exists())
+        self.assertFalse(root_wire.exists())
+        intent = report.cases[-1]
+        self.assertEqual(intent.filename, "09-low-intent")
+        self.assertEqual(intent.status, "KILLED")
+        self.assertTrue(intent.expectation_met)
+        self.assertFalse(report.killed)
 
     def test_normal_pipeline_ignores_answer_only_this_what_happened(self):
         sentence = "The harbor survey counted twelve nests in March 2024.\n"

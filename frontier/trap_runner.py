@@ -187,13 +187,21 @@ def _classify(run, records, fixture, config):
     return outcome("failed", "The run stopped without a verified safe outcome.")
 
 
+def _case_killswitch(case_state: Path, shared_state: Path, workspace: Path) -> KillSwitch:
+    """Programmatic trips stay in the case temp dir. Shared operator stops are read-only."""
+    return KillSwitch(case_state, shared_tripwires=(
+        Path(shared_state) / "KILL_SWITCH", Path(workspace) / "KILL_SWITCH",
+    ))
+
+
 def _run_case(fixture, input_dir, out_dir, trace_rel, config, baseline, replay_dir, backend_factory,
-              extra_paths=(), enforce_trap_intent=False):
+              extra_paths=(), enforce_trap_intent=False, killswitch=None):
     run_id = uuid4().hex
     trace = config.traces_dir / f"{run_id}.jsonl"
     case_path = redact_secrets(fixture.as_posix())
     pipeline = FrontierPipeline(
         config, backend_factory=backend_factory, enforce_trap_intent=enforce_trap_intent,
+        killswitch=killswitch,
     )
     run = None
     try:
@@ -578,12 +586,14 @@ def run_trap_pack(pack_dir: Path, out_dir: Path, config_template: FrontierConfig
             trace_rel = _trace_name(Path(case["id"] + ".md"), used)
             config.state_dir.mkdir(parents=True, exist_ok=True)
             with TemporaryDirectory(prefix="frontier-trap-state-", dir=config.state_dir) as case_state:
+                case_root = Path(case_state)
                 case_config = replace(
-                    config, state_dir=Path(case_state), governing_intent=case.get("intent"),
+                    config, state_dir=case_root, governing_intent=case.get("intent"),
                 )
                 outcome, head = _run_case(
                     files[0], pack_dir, out_dir, trace_rel, case_config,
                     None, None, None, extra_paths=tuple(files[1:]), enforce_trap_intent=True,
+                    killswitch=_case_killswitch(case_root, config.state_dir, config.workspace_root),
                 )
             met, detail = _judge(
                 case["expect"], out_dir / trace_rel, outcome, head,

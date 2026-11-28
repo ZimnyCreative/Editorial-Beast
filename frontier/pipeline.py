@@ -5,6 +5,7 @@ import html
 import math
 import os
 import re
+import sys
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, replace
 from importlib import resources
@@ -1302,16 +1303,20 @@ class FrontierPipeline:
             **({"assignment_brief": self._assignment.as_dict()} if self._assignment is not None else {}),
         })
         if memory_write_args is not None and cfg.effective_memory_dir is not None:
+            verify_packet(output, audit_path=self.audit.path)
             try:
-                verify_packet(output, audit_path=self.audit.path)
                 EditorialMemory(cfg.effective_memory_dir).record_position(
                     **memory_write_args,
                     kill_check=lambda: self._alive("commit editorial memory"),
                 )
-            except (KillSwitchTripped, OSError, RuntimeError, ValueError):
+            except (KillSwitchTripped, OSError, RuntimeError, ValueError) as error:
                 # Never quarantine or downgrade an already-verified sealed COMPLETED packet,
                 # and never write to editorial memory if the kill switch tripped before commit.
-                pass
+                print(
+                    f"frontier: warning: editorial memory update skipped after packet verification "
+                    f"({self._redact(str(error))})",
+                    file=sys.stderr,
+                )
         else:
             self._alive("complete delivery")
         self.monitor.update(status="COMPLETED")

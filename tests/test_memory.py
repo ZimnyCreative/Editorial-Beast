@@ -497,6 +497,89 @@ class M10EditorialMemoryTests(unittest.TestCase):
             )
         self.assertEqual(mem_p8.load_positions(), [])
 
+    def test_m10_r2_full_4file_rollback_and_verify_packet_propagation(self):
+        from frontier import memory as memory_mod
+        from frontier._files import atomic_write as real_atomic_write
+
+        # P2-A (empty store): injecting failure on EACH file (positions, mind_map.json, mind_map.md) leaves clean empty state
+        for fail_name in ("positions.jsonl", "mind_map.json", "mind_map.md"):
+            mem_empty = EditorialMemory(self.root / f"rb_empty_{fail_name.replace('.', '_')}")
+            tripped = False
+
+            def _fail_once(path, data, *, exclusive=False, _target=fail_name):
+                nonlocal tripped
+                if path.name == _target and not tripped:
+                    tripped = True
+                    # Simulate late post-replace fsync failure by writing first, then raising OSError!
+                    real_atomic_write(path, data, exclusive=exclusive)
+                    raise OSError(f"simulated late fsync failure on {_target}")
+                real_atomic_write(path, data, exclusive=exclusive)
+
+            with patch.object(memory_mod, "atomic_write", _fail_once):
+                with self.assertRaises(OSError):
+                    mem_empty.record_position(
+                        run_id="rb-empty-1", as_of_utc="2026-11-01T00:00:00Z", beat="markets",
+                        topic="Treasury yields", title="Yields", thesis="Yields track policy.",
+                        key_evidence_hashes=(_HASH_A,), falsifier="Yields decouple.",
+                    )
+            self.assertTrue(mem_empty.status()["verified"])
+            self.assertEqual(mem_empty.load_positions(), [])
+            for fname in ("positions.jsonl", "revisions.jsonl", "mind_map.json", "mind_map.md"):
+                self.assertFalse((mem_empty.root / fname).exists())
+
+        # P2-A (populated store): injecting failure on EACH of all 4 files during a revision commit restores exact prior state!
+        for fail_name in ("positions.jsonl", "revisions.jsonl", "mind_map.json", "mind_map.md"):
+            mem_pop = EditorialMemory(self.root / f"rb_pop_{fail_name.replace('.', '_')}")
+            mem_pop.record_position(
+                run_id="rb-pop-1", as_of_utc="2026-11-01T00:00:00Z", beat="markets",
+                topic="Treasury yields and bond pricing", title="Yields 1",
+                thesis="Short-end yields track policy expectations.",
+                key_evidence_hashes=(_HASH_A,), falsifier="Yields decouple.",
+            )
+            before_status = mem_pop.status()
+            tripped = False
+
+            def _fail_pop(path, data, *, exclusive=False, _target=fail_name):
+                nonlocal tripped
+                if path.name == _target and not tripped:
+                    tripped = True
+                    real_atomic_write(path, data, exclusive=exclusive)
+                    raise OSError(f"simulated failure on {_target}")
+                real_atomic_write(path, data, exclusive=exclusive)
+
+            with patch.object(memory_mod, "atomic_write", _fail_pop):
+                with self.assertRaises(OSError):
+                    mem_pop.record_position(
+                        run_id="rb-pop-2", as_of_utc="2026-11-10T00:00:00Z", beat="markets",
+                        topic="Treasury yields and bond pricing", title="Yields 2",
+                        thesis="Short-end yields track policy expectations closely.",
+                        key_evidence_hashes=(_HASH_B,), falsifier="Yields decouple.",
+                    )
+            after_status = mem_pop.status()
+            self.assertTrue(after_status["verified"])
+            self.assertEqual(after_status["positions_count"], 1)
+            self.assertEqual(after_status["revisions_count"], 0)
+            self.assertEqual(after_status["positions_head_hash"], before_status["positions_head_hash"])
+
+        # P2-B: verify_packet() failure MUST NOT be swallowed (run fails instead of returning COMPLETED),
+        # while post-seal record_position() error logs explicit warning to stderr and keeps COMPLETED packet!
+        mem_pb = self.root / "mem_p2b"
+        cfg_fail_verify = FrontierConfig(workspace_root=self.root, mode="evolving", memory_dir=mem_pb)
+        with patch("frontier.pipeline.verify_packet", side_effect=ValueError("simulated hash mismatch")):
+            out_bad = FrontierPipeline(cfg_fail_verify).run(CULTURE_CORPUS, run_id="m10-p2b-verify-fail")
+        self.assertEqual(out_bad.status, "FAILED")
+        self.assertEqual(out_bad.exit_code, 1)
+
+        cfg_warn = FrontierConfig(workspace_root=self.root, mode="evolving", memory_dir=mem_pb)
+        stderr_buf = io.StringIO()
+        with redirect_stderr(stderr_buf), patch.object(
+            EditorialMemory, "record_position", side_effect=OSError("disk full"),
+        ):
+            out_ok = FrontierPipeline(cfg_warn).run(CULTURE_CORPUS, run_id="m10-p2b-warn")
+        self.assertEqual(out_ok.status, "COMPLETED")
+        verify_packet(out_ok.output_dir)
+        self.assertIn("editorial memory update skipped", stderr_buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

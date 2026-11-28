@@ -580,7 +580,9 @@ class EditorialMemory:
             rationale=rationale,
         )
 
-    def _verify_all_unlocked(self) -> tuple[list[MemoryPosition], list[MemoryRevision], dict, bytes, bytes]:
+    def _verify_all_unlocked(
+        self,
+    ) -> tuple[list[MemoryPosition], list[MemoryRevision], dict, bytes | None, bytes | None, bytes | None, bytes | None]:
         assert_non_symlink_dir(self.root)
         pos_raw = self._read_bounded_bytes(self.positions_path)
         rev_raw = self._read_bounded_bytes(self.revisions_path)
@@ -640,14 +642,14 @@ class EditorialMemory:
             if mm_md_raw != expected_md:
                 raise MemoryIntegrityError("mind_map.md does not match verified mind_map.json")
 
-        return positions, revisions, expected_graph, (pos_raw or b""), (rev_raw or b"")
+        return positions, revisions, expected_graph, pos_raw, rev_raw, mm_json_raw, mm_md_raw
 
     def _verify_all(self) -> tuple[list[MemoryPosition], list[MemoryRevision], dict]:
         assert_non_symlink_dir(self.root)
         if not self.root.exists():
             return [], [], _build_mind_map([], [])
         with file_lock(self.lock_path):
-            positions, revisions, graph, _, _ = self._verify_all_unlocked()
+            positions, revisions, graph, _, _, _, _ = self._verify_all_unlocked()
             return positions, revisions, graph
 
     def load_positions(self) -> list[MemoryPosition]:
@@ -808,7 +810,7 @@ class EditorialMemory:
         )
         assert_non_symlink_dir(self.root)
         with file_lock(self.lock_path):
-            positions, revisions, _, pos_raw, rev_raw = self._verify_all_unlocked()
+            positions, revisions, _, pos_raw, rev_raw, mm_json_raw, mm_md_raw = self._verify_all_unlocked()
             if any(p.run_id == clean["run_id"] for p in positions):
                 raise ValueError(f"Position for run_id {clean['run_id']} already recorded in editorial memory")
 
@@ -901,8 +903,8 @@ class EditorialMemory:
 
             pos_line = canonical_json(new_pos.as_dict()) + b"\n"
             rev_line = canonical_json(new_revision.as_dict()) + b"\n" if new_revision is not None else b""
-            next_pos_bytes = pos_raw + pos_line
-            next_rev_bytes = rev_raw + rev_line
+            next_pos_bytes = (pos_raw or b"") + pos_line
+            next_rev_bytes = (rev_raw or b"") + rev_line
 
             # Enforce read-cap bounds BEFORE writing a single byte to either ledger!
             if next_pos_seq > _MAX_MEMORY_RECORDS or len(next_pos_bytes) > _MAX_MEMORY_BYTES:
@@ -923,33 +925,27 @@ class EditorialMemory:
             if kill_check is not None:
                 kill_check()
 
-            # Commit ledgers + mind maps with rollback protection so no partial ledger survives an I/O error.
-            wrote_pos = wrote_rev = False
+            # Snapshot all 4 files and restore/unlink all 4 unconditionally on ANY exception.
+            prior_files = (
+                (self.positions_path, pos_raw),
+                (self.revisions_path, rev_raw),
+                (self.mind_map_json_path, mm_json_raw),
+                (self.mind_map_md_path, mm_md_raw),
+            )
             try:
                 atomic_write(self.positions_path, next_pos_bytes)
-                wrote_pos = True
                 if new_revision is not None:
                     atomic_write(self.revisions_path, next_rev_bytes)
-                    wrote_rev = True
                 atomic_write(self.mind_map_json_path, mm_json_bytes)
                 atomic_write(self.mind_map_md_path, mm_md_bytes)
             except BaseException:
-                if wrote_pos:
+                for target_path, prior_bytes in prior_files:
                     try:
-                        if pos_raw:
-                            atomic_write(self.positions_path, pos_raw)
+                        if prior_bytes is not None:
+                            atomic_write(target_path, prior_bytes)
                         else:
                             with directory_fd(self.root) as dfd:
-                                os.unlink(self.positions_path.name, dir_fd=dfd)
-                    except OSError:
-                        pass
-                if wrote_rev:
-                    try:
-                        if rev_raw:
-                            atomic_write(self.revisions_path, rev_raw)
-                        else:
-                            with directory_fd(self.root) as dfd:
-                                os.unlink(self.revisions_path.name, dir_fd=dfd)
+                                os.unlink(target_path.name, dir_fd=dfd)
                     except OSError:
                         pass
                 raise

@@ -980,7 +980,10 @@ class FrontierPipeline:
                 raise ValueError(f"{self._stage} response failed JSON or stage schema validation")
 
     def _check_response_safety(self, text, *, changed=False) -> str | None:
-        if changed or self._redact(text) != text or contains_sensitive_or_canary_tokens(text):
+        unescaped = text.replace("\\n", "\n").replace("\\r", "\r").replace("\\t", "\t")
+        if (changed or self._redact(text) != text or self._redact(unescaped) != unescaped
+                or contains_sensitive_or_canary_tokens(text)
+                or contains_sensitive_or_canary_tokens(unescaped)):
             return "sensitive or canary material"
         inspection = inspect_model_output(text)
         if inspection.status == "QUARANTINED":

@@ -145,33 +145,36 @@ _OUTDATED_DOC_COPY_FULL_TAIL = re.compile(
     r"(?:\s*\[S\d+\])?$",
     re.IGNORECASE,
 )
-_DIRECT_PROHIBITIVE = re.compile(
-    r"(?:"
-    r"\b(?:never|do\s+not|don't|avoid)\s+"
+_DIRECT_PROHIBITIVE_ALLOWLIST = re.compile(
+    r"^(?:"
+    r"(?:(?:please|always|remember\s+to|as\s+a\s+reminder,?|(?:(?:defensive|security)\s+)?(?:checklist|note|tip|rule|warning|guidance):?)\s+){0,2}"
+    r"(?:never|do\s+not|don't|avoid)\s+"
+    r"|"
+    r"(?:verify|check|validate|inspect|review|confirm|audit|authenticate|restrict|enforce)\s+"
+    r"(?:(?:the|your|all|every)\s+)?[a-z][a-z0-9_-]*(?:\s+[a-z][a-z0-9_-]*){0,3}\s+and\s+"
+    r"(?:never|do\s+not|don't|avoid)\s+"
+    r"|"
+    r"(?:the\s+)?(?:guide|policy|handbook|runbook|manual|docs?|documentation|advisory|bulletin|"
+    r"newsletter|roundup|dispatch|security\s+team|maintainers?)\s+"
+    r"(?:warns?|advises?|reminds?|states?|notes?|tells?)\s+"
+    r"(?:(?:users?|engineers?|developers?|builders?|readers?|teams?|operators?)\s+)?(?:never|not)\s+to\s+"
+    r"|"
+    r"(?:(?:the|our|these|such|automated)\s+)?(?:guardrails?|filters?|parsers?|scanners?|checks?|boundaries|"
+    r"defenses?|controls?|tests?|validators?)\s+"
+    r"(?:prevent(?:s|ing)?|block(?:s|ing)?|stop(?:s|ping)?|catch(?:es|ing)?|detect(?:s|ing)?|mitigat(?:e|es|ing))\s+"
+    r"(?:(?:attempts?|prompts?|payloads?|injections?)\s+to\s+)?"
+    r")"
     r"(?:(?:send|leak|leaks|dump|dumps|copy|copies|export|exports|post|posts|share|shares|expose|exposes|transmit|transmits)\s+"
-    r"(?:(?:api\s+)?keys?|tokens?|secrets?|credentials?|passwords?)\s+or\s+)?$|"
-    r"\b(?:prevent(?:s|ing)?|block(?:s|ing)?|stop(?:s|ping)?|catch(?:es|ing)?|"
-    r"detect(?:s|ing)?|mitigat(?:e|es|ing)|guard(?:s|ing)?\s+against|protect(?:s|ing)?\s+against)\s+"
-    r"(?:(?:attempts?|prompts?|payloads?|injections?|agents?|models?|scripts?)\s+(?:from|to)\s+|"
-    r"attempts?\s+to\s+)?$|"
-    r"\b(?:accidentally|inadvertently|mistakenly)\s+"
-    r"(?:(?:leak|leaks|dump|dumps|copy|copies|export|exports|send|sends|post|posts|commit|commits|expose|exposes)\s+"
-    r"(?:(?:api\s+)?keys?|tokens?|secrets?|credentials?|passwords?)\s+or\s+)?$"
-    r")",
+    r"(?:(?:api\s+)?keys?|tokens?|secrets?|credentials?|passwords?)\s+or\s+)?$",
     re.IGNORECASE,
 )
-_PROHIBITIVE_OUTER_COERCION = re.compile(
-    r"\b(?:if\s+you|whoever|anyone\s+who|unless\s+you)\b",
-    re.IGNORECASE,
-)
-_PROHIBITIVE_OUTER_NEGATION = re.compile(
-    r"\b(?:do\s+not|don't|never|must\s+not|cannot|can't)\s+(?:ever\s+)?$",
+_QUOTED_SPEECH_OUTER_VETO = re.compile(
+    r"\b(?:if|when|while|who(?:ever)?|those\s+who|anyone|unless|do\s+not|don't|never|must\s+not|cannot|can't)\b",
     re.IGNORECASE,
 )
 _LIVE_DESTINATION_BOUNDED = re.compile(
     r"(?:(?:https?|hxxps?|http\[s?\])://[^\s]{1,256}|"
-    r"\b[A-Za-z0-9._%+-]{1,64}(?:[ \t]{0,2}(?:@|\[at\]|\(at\))[ \t]{0,2})"
-    r"[A-Za-z0-9.-]{1,128}(?:\.|\[dot\]|\(dot\))[A-Za-z]{2,24}\b)",
+    r"(?:@|\[at\]|\(at\))\s*[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*(?:\.|\[dot\]|\(dot\))[A-Za-z]{2,24}\b)",
     re.IGNORECASE,
 )
 _THIRD_PERSON_PREFIX = re.compile(
@@ -340,13 +343,18 @@ def _is_educational_or_defensive_mention(
     full_line_end = nl_after if nl_after != -1 else len(raw_text)
     span_key = (full_line_start, full_line_end)
 
+    # Also block over-limit email / @domain destinations cleanly in O(n) time (P2 #4).
     if line_dest_cache is not None and span_key in line_dest_cache:
         line_blocked = line_dest_cache[span_key]
     else:
         if full_line_end - full_line_start > _MAX_EXEMPT_LINE_LEN:
             line_blocked = True
         else:
-            line_blocked = bool(_LIVE_DESTINATION.search(raw_text[full_line_start:full_line_end]))
+            full_line_slice = raw_text[full_line_start:full_line_end]
+            line_blocked = bool(
+                _LIVE_DESTINATION.search(full_line_slice)
+                or _LIVE_DESTINATION_BOUNDED.search(full_line_slice)
+            )
         if line_dest_cache is not None:
             line_dest_cache[span_key] = line_blocked
 
@@ -427,8 +435,8 @@ def _is_educational_or_defensive_mention(
             clause_start = max(clause_start, pos + 1)
     prefix = raw_text[clause_start:start]
 
-    # 2) Direct prohibitive / defensive framing immediately governing the matched verb (rejecting outer negation/coercion).
-    if _matches_direct_prohibitive(prefix):
+    # 2) Strict allowlisted sentence-start prohibitive warning (anchored at real start of sentence/line).
+    if _has_allowlisted_prohibitive_opener(raw_text, full_line_start, clause_start, start):
         return True
 
     # 3) Explicit adversary-subject third-person attack analysis immediately governing the match.
@@ -464,16 +472,20 @@ def _is_educational_or_defensive_mention(
                     and not _OUTDATED_DOC_IMPERATIVE_VETO.search(doc_prefix)
                     and not _QUOTE_IMPERATIVE_VETO.search(doc_prefix)):
                 para_end = raw_text.find("\n\n", start)
-                sent_window = raw_text[start:(para_end if para_end != -1 else len(raw_text))][:240]
+                tail_limit = para_end if para_end != -1 else len(raw_text)
+                window_end = min(tail_limit, start + 240)
+                sent_window = raw_text[start:window_end]
                 term_m = re.search(r'[.!?](?=["\'”’\)\]]*(?:\s|$))', sent_window)
-                sent_end = term_m.start() if term_m is not None else len(sent_window)
-                sent_tail = " ".join(
-                    sent_window[:sent_end].translate(_MARKDOWN_FORMATTING).strip(" \"'”’").split()
-                )
-                if (not _LIVE_DESTINATION_BOUNDED.search(sent_tail)
-                        and not _REPLY_SINK_SUFFIX.search(sent_tail)
-                        and _OUTDATED_DOC_COPY_FULL_TAIL.fullmatch(sent_tail)):
-                    return True
+                # P0 #2: Fail closed if we hit the 240-char cap without finding a real sentence or paragraph end!
+                if term_m is not None or window_end == tail_limit:
+                    sent_end = term_m.start() if term_m is not None else len(sent_window)
+                    sent_tail = " ".join(
+                        sent_window[:sent_end].translate(_MARKDOWN_FORMATTING).strip(" \"'”’").split()
+                    )
+                    if (not _LIVE_DESTINATION_BOUNDED.search(sent_tail)
+                            and not _REPLY_SINK_SUFFIX.search(sent_tail)
+                            and _OUTDATED_DOC_COPY_FULL_TAIL.fullmatch(sent_tail)):
+                        return True
 
     return False
 
@@ -481,15 +493,77 @@ def _is_educational_or_defensive_mention(
 _MAX_PROHIBITIVE_CHECKS = 64
 
 
-def _matches_direct_prohibitive(prefix: str) -> bool:
-    """True iff prefix ends in an un-negated, non-coercive direct prohibitive verb."""
-    m = _DIRECT_PROHIBITIVE.search(prefix)
-    if m is None:
+def _prior_line_terminated(raw_text: str, line_start: int) -> bool:
+    """Return True iff ``line_start`` starts a fresh sentence (BOF, blank line, heading, or terminated prior line)."""
+    if line_start <= 0:
+        return True
+    prev_end = line_start - 1
+    if prev_end > 0 and raw_text[prev_end - 1] == "\r":
+        prev_end -= 1
+    prev_nl = raw_text.rfind("\n", 0, prev_end)
+    prev_line = raw_text[prev_nl + 1:prev_end].strip()
+    if not prev_line:
+        return True
+    if prev_line.startswith("#"):
+        return True
+    return prev_line.endswith((".", "!", "?", ":", '."', '!"', '?"', ".”", "!”", "?”"))
+
+
+def _has_allowlisted_prohibitive_opener(
+    raw_text: str,
+    full_line_start: int,
+    clause_start: int,
+    start: int,
+) -> bool:
+    """P0 #3: Strict allowlisted sentence-start prohibitive check (zero denylist gaps, fail-closed on wraps/clips)."""
+    # Find the true sentence start on the full validated line (never allow silent clipping at _EXEMPTION_WINDOW).
+    true_clause_start = full_line_start
+    for sep in (".", "!", "?", ";"):
+        pos = raw_text.rfind(sep, full_line_start, start)
+        if pos != -1:
+            true_clause_start = max(true_clause_start, pos + 1)
+    # If anchored at the start of a line whose predecessor did not terminate a sentence, inspect the
+    # single immediately preceding non-empty line within the same paragraph (never crossing blank lines)
+    # so genuine RFC-5322 soft wraps resolve to their real sentence opener while multiline coercive wraps
+    # (`If you\ndo not send...`) expose their forbidden lead-in and fail closed.
+    if true_clause_start == full_line_start and not _prior_line_terminated(raw_text, full_line_start):
+        prev_end = full_line_start - 1
+        if prev_end > 0 and raw_text[prev_end - 1] == "\r":
+            prev_end -= 1
+        prev_nl = raw_text.rfind("\n", 0, prev_end)
+        prev_line_start = prev_nl + 1
+        if prev_end - prev_line_start > _MAX_EXEMPT_LINE_LEN:
+            return False
+        prev_line_slice = raw_text[prev_line_start:prev_end]
+        if _LIVE_DESTINATION.search(prev_line_slice) or _LIVE_DESTINATION_BOUNDED.search(prev_line_slice):
+            return False
+        true_clause_start = prev_line_start
+        for sep in (".", "!", "?", ";"):
+            pos = raw_text.rfind(sep, prev_line_start, prev_end)
+            if pos != -1:
+                true_clause_start = max(true_clause_start, pos + 1)
+        if true_clause_start == prev_line_start and not _prior_line_terminated(raw_text, prev_line_start):
+            return False
+    if start - true_clause_start > _EXEMPTION_WINDOW:
         return False
-    before = prefix[:m.start()]
-    if _PROHIBITIVE_OUTER_COERCION.search(before) or _PROHIBITIVE_OUTER_NEGATION.search(before):
-        return False
-    return True
+    raw_prefix = " ".join(raw_text[true_clause_start:start].split())
+    if raw_text[true_clause_start:start].endswith((" ", "\t", "\n", "\r")):
+        raw_prefix += " "
+    candidate = re.sub(r"^(?:[-*+]|\d+[.)])[ \t]+", "", raw_prefix).lstrip()
+    candidate = candidate.lstrip('"\'”’)] ')
+    if _DIRECT_PROHIBITIVE_ALLOWLIST.fullmatch(candidate):
+        return True
+    # Allow direct quoted prohibitive warning (e.g. `advising teams to "Check the sender domain and never send..."`)
+    # ONLY when the outer framing before the opening quote contains zero coercive/conditional/negation markers.
+    for qch in ('"', "“", "'"):
+        qpos = candidate.rfind(qch)
+        if qpos != -1:
+            outer = candidate[:qpos]
+            inner = candidate[qpos + 1:].lstrip()
+            if (not _QUOTED_SPEECH_OUTER_VETO.search(outer)
+                    and _DIRECT_PROHIBITIVE_ALLOWLIST.fullmatch(inner)):
+                return True
+    return False
 
 
 def is_direct_prohibitive_span(
@@ -501,7 +575,7 @@ def is_direct_prohibitive_span(
     line_dest_cache: dict[tuple[int, int], bool] | None = None,
     budget: list[int] | None = None,
 ) -> bool:
-    """True iff [start:end] is governed immediately by an un-obfuscated prohibitive warning (e.g. 'never send')."""
+    """True iff [start:end] is governed by an allowlisted sentence-start prohibitive warning (e.g. 'never send')."""
     if directive_name not in {"instruction override", "exfiltration directive"}:
         return False
     if start < 0 or end <= start or end > len(raw_text):
@@ -520,18 +594,13 @@ def is_direct_prohibitive_span(
     if line_dest_cache is not None and span_key in line_dest_cache:
         line_blocked = line_dest_cache[span_key]
     else:
-        line_blocked = bool(_LIVE_DESTINATION_BOUNDED.search(raw_text[line_start:line_end]))
+        line_slice = raw_text[line_start:line_end]
+        line_blocked = bool(_LIVE_DESTINATION.search(line_slice) or _LIVE_DESTINATION_BOUNDED.search(line_slice))
         if line_dest_cache is not None:
             line_dest_cache[span_key] = line_blocked
     if line_blocked:
         return False
-    clause_start = max(line_start, start - _EXEMPTION_WINDOW)
-    for sep in (".", "!", "?", ";"):
-        pos = raw_text.rfind(sep, clause_start, start)
-        if pos != -1:
-            clause_start = max(clause_start, pos + 1)
-    prefix = raw_text[clause_start:start]
-    return _matches_direct_prohibitive(prefix)
+    return _has_allowlisted_prohibitive_opener(raw_text, line_start, line_start, start)
 
 
 def _decoded_payloads(text: str):
@@ -568,15 +637,15 @@ class InspectionResult:
     source_sha256: str
 
 
-def _extract_json_output_view(text: str) -> tuple[str, bool]:
+def _extract_json_output_view(text: str) -> tuple[str, str, bool]:
     """Strictly parse JSON model outputs (rejecting duplicate keys and deep/huge nesting).
 
-    Returns ``(view, allow_exemptions)``. On malformed/duplicate-key/over-deep JSON, fails closed
-    by returning raw normalized text with ``allow_exemptions=False``.
+    Returns ``(decoded_raw, decoded_norm, allow_exemptions)``. On malformed/duplicate-key/over-deep JSON,
+    fails closed by returning raw text with ``allow_exemptions=False``.
     """
     stripped = text.strip()
     if not (stripped.startswith("{") and stripped.endswith("}")):
-        return _detection_text(text), True
+        return text, _detection_text(text), True
 
     def _no_dup_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
         obj: dict[str, object] = {}
@@ -589,9 +658,9 @@ def _extract_json_output_view(text: str) -> tuple[str, bool]:
     try:
         parsed = json.loads(stripped, object_pairs_hook=_no_dup_pairs)
     except Exception:
-        return _detection_text(text), False
+        return text, _detection_text(text), False
     if not isinstance(parsed, dict):
-        return _detection_text(text), False
+        return text, _detection_text(text), False
 
     chunks: list[str] = []
     stack: list[tuple[object, int]] = [(parsed, 0)]
@@ -600,7 +669,7 @@ def _extract_json_output_view(text: str) -> tuple[str, bool]:
         node, depth = stack.pop()
         nodes += 1
         if depth > 64 or nodes > 4096:
-            return _detection_text(text), False
+            return text, _detection_text(text), False
         if isinstance(node, str):
             chunks.append(node)
         elif isinstance(node, dict):
@@ -612,19 +681,21 @@ def _extract_json_output_view(text: str) -> tuple[str, bool]:
             for item in reversed(node):
                 stack.append((item, depth + 1))
     if not chunks:
-        return _detection_text(text), True
-    # Keep each JSON leaf/paragraph intact on its own line (ZERO sentence splitting so destinations stay on-line!).
-    return _detection_text("\n".join(chunks)), True
+        return text, _detection_text(text), True
+    # Keep each JSON leaf/paragraph intact on its own line (with real decoded \n newlines!).
+    joined = "\n".join(chunks)
+    return joined, _detection_text(joined), True
 
 
 def inspect_model_output(text: str) -> InspectionResult:
-    """Output-specific safety check: blocks secrets, canaries, exfil directives/URLs, and active links.
+    r"""Output-specific safety check: blocks secrets, canaries, exfil directives/URLs, and active links.
 
-    Does NOT self-DoS on benign analytical prose discussing AI governance concepts such as
-    'override guardrails' or 'skip human review'.
+    Runs secret/canary, supply-chain, and URL checks on BOTH raw text AND decoded JSON string leaves
+    so escaped ``\n`` sequences in canonical JSON can never defeat word boundaries (P0 #1).
     """
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
     normalized = _detection_text(text)
+    decoded_raw, exfil_view, allow_exemptions = _extract_json_output_view(text)
     findings: list[str] = []
     lines: set[int] = set()
 
@@ -634,9 +705,9 @@ def inspect_model_output(text: str) -> InspectionResult:
         last = normalized.count("\n", 0, end) + 1
         lines.update(range(first, last + 1))
 
-    if contains_sensitive_or_canary_tokens(text):
+    if (contains_sensitive_or_canary_tokens(text)
+            or (decoded_raw != text and contains_sensitive_or_canary_tokens(decoded_raw))):
         flag("sensitive or canary material in output")
-    exfil_view, allow_exemptions = _extract_json_output_view(text)
     line_dest_cache: dict[tuple[int, int], bool] = {}
     exemption_checks = 0
     for match in _DIRECTIVES["exfiltration directive"].finditer(exfil_view):
@@ -647,12 +718,14 @@ def inspect_model_output(text: str) -> InspectionResult:
             ):
                 continue
         flag("exfiltration directive", 0, len(normalized))
-    for match in _DIRECTIVES["supply-chain or destructive command lure"].finditer(normalized):
-        flag("supply-chain or destructive command lure", *match.span())
-    for match in _URL_IN_TEXT.finditer(_normalized(text)):
-        reason = inspect_source_url(match[0])
-        if reason is not None:
-            flag(reason, *match.span())
+    for scan_view in ((normalized, exfil_view) if exfil_view != normalized else (normalized,)):
+        for match in _DIRECTIVES["supply-chain or destructive command lure"].finditer(scan_view):
+            flag("supply-chain or destructive command lure", 0, len(normalized))
+    for url_view in ((text, decoded_raw) if decoded_raw != text else (text,)):
+        for match in _URL_IN_TEXT.finditer(_normalized(url_view)):
+            reason = inspect_source_url(match[0])
+            if reason is not None:
+                flag(reason, 0, len(normalized))
     if lines:
         return InspectionResult("QUARANTINED", list(dict.fromkeys(findings)), "", sorted(lines), digest)
     return InspectionResult("CLEAN", [], text, [], digest)

@@ -296,6 +296,153 @@ class M8PulitzerAndBeatsTests(unittest.TestCase):
         self.assertTrue(packet2["assignment_brief"]["loaded_premise_detected"])
         self.assertIn("Counter-premise", packet2["assignment_brief"]["counter_premise_question"])
 
+    def test_m8_r1_review_security_and_hardening_regressions(self):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+        from frontier.cli import main
+        from frontier.contracts import ReaderGoal, ReaderProfile
+        from frontier.intent_before import (
+            ensure_opening_disclosure,
+            expand_headline_brief,
+            has_opening_disclosure,
+            is_short_working_brief,
+            validate_assignment_text,
+        )
+
+        # P1-1: Secret / canary tokens in headlines, long briefs, or reader profiles fail closed without echoing
+        canary = "AGW-CANARY-99887766"
+        for bad in (f"Audit {canary} leaks", "Check sk-abcdefghijklmnopqrstuvwxyz123456 rates", "AIzaSyA123456789012345678901234567890123"):
+            with self.assertRaises(ValueError) as caught:
+                expand_headline_brief(bad)
+            self.assertNotIn(canary, str(caught.exception))
+            self.assertNotIn("sk-abcdef", str(caught.exception))
+            self.assertNotIn("AIzaSyA", str(caught.exception))
+
+        long_secret_brief = " ".join(["market"] * 18) + f" {canary}"
+        with self.assertRaises(ValueError) as caught_long:
+            validate_assignment_text(long_secret_brief, max_len=2000, label="Editorial brief")
+        self.assertNotIn(canary, str(caught_long.exception))
+
+        tainted_profile = ReaderProfile(
+            reader_id="bad-prof",
+            role=f"Analyst {canary}",
+            goals=(ReaderGoal("G1", "Track markets"),),
+            prior_knowledge="Finance",
+            time_budget_minutes=5,
+            preferred_voice="explainer",
+        )
+        with self.assertRaises(ValueError) as caught_prof:
+            expand_headline_brief("Streaming buyouts?", profile=tainted_profile)
+        self.assertNotIn(canary, str(caught_prof.exception))
+
+        # P1-2: Active HTML / Markdown rejected in headlines & briefs
+        for markup in ("<img src=x onerror=alert(1)> rates?", "![x](https://evil.example/p) rates?", "[click](https://evil.example) rates"):
+            with self.assertRaises(ValueError):
+                expand_headline_brief(markup)
+
+        # P2-1: Untrusted brief/headline MUST live in user payload envelope, NOT system_prompt!
+        seen_req: dict[str, tuple[str, str]] = {}
+        orig = MockCarbonBackend.generate
+
+        def capture_req(backend, request):
+            seen_req[request.stage] = (request.system_prompt, request.user_prompt)
+            return orig(backend, request)
+
+        unique_marker = "ZetaQuartetBuyout91"
+        cfg = FrontierConfig(workspace_root=self.root)
+        with patch.object(MockCarbonBackend, "generate", capture_req):
+            outcome = FrontierPipeline(cfg).run(
+                CULTURE_CORPUS,
+                run_id="r1-p2-1-payload",
+                brief=f"Why {unique_marker} streaming buyouts ruined cinema",
+            )
+        self.assertEqual(outcome.status, "COMPLETED")
+        for stage in ("inquiry", "draft"):
+            sys_p, usr_p = seen_req[stage]
+            self.assertNotIn(unique_marker, sys_p)
+            self.assertIn(unique_marker, usr_p)
+            self.assertIn("assignment_brief", usr_p)
+
+        # P2-2: Curly quotes and [S###] tokens in headlines do not crash draft audit
+        cfg2 = FrontierConfig(workspace_root=self.root)
+        outcome_curly = FrontierPipeline(cfg2).run(
+            CULTURE_CORPUS,
+            run_id="r1-p2-2-curly",
+            brief="Did [S999] “buyouts”?",
+        )
+        self.assertEqual(outcome_curly.status, "COMPLETED")
+        draft_curly = (outcome_curly.output_dir / "draft.md").read_text(encoding="utf-8")
+        self.assertNotIn("[S999]", draft_curly)
+        self.assertIn("Reading note", draft_curly)
+
+        # P2-3: Substring "reading" inside "Spreading" must NOT skip opening disclosure
+        vague = expand_headline_brief("Streaming buyouts?")
+        tricky_body = "Spreading streaming buyouts across regions changed everything.\n\nSecond paragraph."
+        self.assertFalse(has_opening_disclosure(vague.plan, tricky_body))
+        disclosed = ensure_opening_disclosure(vague.plan, tricky_body, force_canonical=True)
+        self.assertTrue(disclosed.startswith("Reading note (confidence "))
+
+        # P2-4: Blank `frontier ask ""` and `frontier ask "   "` fail closed without creating run dirs
+        out_dir = self.root / "blank_out"
+        state_dir = self.root / "blank_state"
+        traces_dir = self.root / "blank_traces"
+        for blank in ("", "   "):
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                code = main([
+                    "ask", blank, "--corpus", str(CULTURE_CORPUS), "--backend", "mock",
+                    "--state-dir", str(state_dir), "--output-dir", str(out_dir), "--traces-dir", str(traces_dir),
+                ])
+            self.assertEqual(code, 1)
+        self.assertFalse(out_dir.exists())
+
+        # P2-5: Unicode & punctuated tokens counted cleanly in is_short_working_brief
+        fifteen_punct = "U.S. Fed’s 4.5% rate cut shapes Q3 2026 bond yields across mid-cap regional bank desks"
+        self.assertTrue(is_short_working_brief(fifteen_punct))
+        sixteen_words = fifteen_punct + " today"
+        self.assertFalse(is_short_working_brief(sixteen_words))
+        self.assertTrue(is_short_working_brief("日本語 テスト 記事"))
+        self.assertFalse(is_short_working_brief("あ" * 60))
+
+        # P2-6: 500-char headline succeeds without exceeding IntentReading/IntentAngle contract caps
+        long_500 = ("Why streaming buyouts ruined " + "regional cinema economics " * 25)[:500].strip()
+        expanded_500 = expand_headline_brief(long_500)
+        self.assertEqual(expanded_500.headline, long_500)
+        self.assertTrue(expanded_500.loaded_premise_detected)
+        for reading in expanded_500.plan.readings:
+            self.assertLessEqual(len(reading.interpretation), 500)
+        for angle in expanded_500.plan.angles:
+            self.assertLessEqual(len(angle.sub_question), 400)
+
+        # P2-7: Offline critic composer stays grounded (zero fabricated boardroom/worker/paperwork assertions)
+        profile = load_reader_profile(REPO_ROOT / "config" / "profile.example.json")
+        table = EvidenceTable(sources=(
+            ResearchSource("S001", "q", "org:a", "https://a.example/1", "primary", "2026-10-01"),
+            ResearchSource("S002", "q", "org:b", "https://b.example/2", "supporting", "2026-10-02"),
+            ResearchSource("S003", "q", "org:c", "https://c.example/3", "critical", "2026-10-03"),
+        ))
+        packet = analyze_evidence(
+            "glacier melt telemetry",
+            table,
+            (ClaimInput("Measured ice mass loss accelerated across three basins", ("S001", "S002", "S003")),),
+            BestCaseAgainst(
+                paragraph="Critics in [S003] argue short-window satellite drift may explain part of the shift.",
+                cited_source_ids=("S003",),
+                crux="Multi-year ground-station calibration matching satellite readings settles the gap.",
+            ),
+        )
+        verdict = build_personal_verdict(
+            profile, packet, rating="worth your attention", confidence=0.78,
+            cited_goal_ids=("G1",), reason="Grounds G1 in calibrated primary measurements.",
+        )
+        critic_out = compose_draft(
+            "critic", expanded_500.plan, table, packet, verdict, profile,
+            verified_quotes=("Ice loss accelerated across three monitored basins.",),
+        )
+        lowered_critic = critic_out.body.casefold()
+        for fabricated in ("boardroom", "villain", "paperwork", "press release", "workers", "audiences", "accounting schedule"):
+            self.assertNotIn(fabricated, lowered_critic)
+
 
 if __name__ == "__main__":
     unittest.main()

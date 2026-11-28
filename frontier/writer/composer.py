@@ -169,8 +169,11 @@ def _critic_body(
     support_id = next((s.source_id for s in table.sources if s.role == "supporting"), primary_id)
     first_claim = analysis.claim_grades[0]
     origin_count = len({s.origin_id for s in table.sources})
-    quote_one = f' The filing states the shift without adornment: "{quotes[0]}" [{primary_id}].' if quotes else ""
-    quote_two = f' A second ledger catches the downstream bill: "{quotes[1]}" [{support_id}].' if len(quotes) >= 2 else ""
+    quote_one = f' The primary cited source puts the point plainly: "{quotes[0]}" [{primary_id}].' if quotes else ""
+    quote_two = (
+        f' A second independent source records the accompanying detail: "{quotes[1]}" [{support_id}].'
+        if len(quotes) >= 2 else ""
+    )
     disclosure = ""
     if plan.requires_opening_disclosure:
         alts = "; ".join(alt.interpretation for alt in plan.alternatives)
@@ -180,27 +183,27 @@ def _critic_body(
         )
 
     p1 = (
-        f"Begin inside the paperwork surrounding {plan.topic}, because the quiet contract language says more "
-        f"than the public announcement [{primary_id}].{disclosure} Across {origin_count} independent origins "
-        f"focused on {plan.chosen_reading.interpretation}, the record converges at {first_claim.evidence_grade} "
-        f"strength on one plain contradiction: {first_claim.claim}.{quote_one} Between the press release and "
-        f"the accounting schedule sits the real distribution of risk."
+        f"Start with what the dated sources on {plan.topic} actually record rather than the surrounding "
+        f"commentary [{primary_id}].{disclosure} Across {origin_count} independent origins focused on "
+        f"{plan.chosen_reading.interpretation}, the evidence converges at {first_claim.evidence_grade} "
+        f"strength on one plain finding: {first_claim.claim}.{quote_one} Letting the observed detail land "
+        f"without adornment clarifies what is actually in dispute."
     )
     p2 = (
-        f"Follow the procedural detail two lines deeper and the incentives explain themselves [{support_id}]. "
-        f"The party writing the upfront terms captures predictable quarterly optics while downstream operators, "
-        f"workers, and ordinary audiences absorb the vanished long tail.{quote_two} Nobody in the boardroom "
-        f"needs a villain speech when every signer simply prices the line item resting on their own desk."
+        f"Comparing the cited sources side by side shows where the stated rationale and the documented "
+        f"record diverge [{support_id}].{quote_two} The evidence reviewed here supports a bounded inference "
+        f"at {analysis.strongest_evidence_grade} strength without stretching past what the cited sources "
+        f"directly establish. Keeping verified facts distinct from unmeasured claims preserves clear stakes."
     )
     p3 = (
         f"Still, the opposing defense deserves its sharpest hearing rather than caricature. "
-        f"{analysis.best_case_against.paragraph} That case rests on a real trade-off, and one checkable "
+        f"{analysis.best_case_against.paragraph} That objection rests on a real trade-off, and one checkable "
         f"threshold separates the two sides: {analysis.best_case_against.crux}"
     )
     p4 = (
         f"For a {profile.role} budgeting {profile.time_budget_minutes} minutes, the personal verdict lands on "
-        f"{verdict.rating} at {verdict.confidence:.2f} confidence. {verdict.reason} Until the audited receipts "
-        f"below overturn that ledger, the tidy upfront promise remains a quiet ceiling."
+        f"{verdict.rating} at {verdict.confidence:.2f} confidence. {verdict.reason} Until new primary evidence "
+        f"overturns the cited sources below, this bounded judgment stands on the record."
     )
     return "\n\n".join((p1, p2, p3, p4))
 

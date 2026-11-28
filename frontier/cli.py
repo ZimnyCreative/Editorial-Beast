@@ -231,6 +231,8 @@ def _run(args):
             "frontier: warning: --enable-search-grounding is suppressed on untrusted corpus prompts",
             file=sys.stderr,
         )
+    if args.command == "ask" and not (args.headline or "").strip():
+        raise ValueError("frontier ask requires a non-empty working headline")
     if (config.backend == "replay") != (args.replay_file is not None):
         raise ValueError("Use --replay-file with --backend replay")
     if args.record_file is not None and config.backend != "gemini-api":

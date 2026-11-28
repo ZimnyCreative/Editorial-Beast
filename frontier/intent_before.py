@@ -11,10 +11,17 @@ from frontier.contracts import (
     ReaderGoal,
     ReaderProfile,
 )
-from frontier.safety.audit import AuditTrail
-from frontier.safety.guardrails import inspect_untrusted_text
+from frontier.safety.audit import AuditTrail, redact_secrets
+from frontier.safety.guardrails import contains_sensitive_or_canary_tokens, inspect_untrusted_text
 
-_WORD_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9'-]*")
+_WORD_RE = re.compile(r"[^\W_]+(?:['’.-][^\W_]+)*")
+_ACTIVE_MARKDOWN = re.compile(r"(?is)<[^>]*>|!?\[[^\]]*\]\s*\(|!\[|^\s*\[[^\]]+\]:", re.M)
+_DISCLOSURE_QUOTES = re.compile(r"[\"'“”‘’«»„‟‹›]")
+_CITATION_TOKEN = re.compile(r"\[(S\d{3,})\]")
+_DISCLOSURE_MARKERS = re.compile(
+    r"\b(?:reading|interpreting|framing|focuses on|taken here as|assumed reading)\b",
+    re.IGNORECASE,
+)
 _AMBIGUOUS_TERMS = frozenset({
     "apple", "mercury", "python", "java", "ruby", "rust", "go", "swift",
     "meta", "alpha", "delta", "bank", "crane", "pitch", "spring", "strike",
@@ -114,11 +121,54 @@ def infer_beat_from_text(text: str, *, min_hits: int = 2) -> str:
     return best_beat
 
 
+def _clip(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return text[: max(1, limit - 3)].rstrip() + "..."
+
+
+def _contains_secret_or_canary(text: str) -> bool:
+    return contains_sensitive_or_canary_tokens(text) or redact_secrets(text) != text
+
+
+def validate_assignment_text(text: str, *, max_len: int = 500, label: str = "Assignment headline") -> str:
+    """Fail-closed validation for user-supplied headlines and briefs (no echoing of blocked secrets)."""
+    cleaned = " ".join((text or "").strip().split())
+    if not cleaned or len(cleaned) > max_len:
+        raise ValueError(f"{label} must be 1–{max_len} non-empty characters")
+    if re.search(r"[\x00-\x1f\x7f]", cleaned):
+        raise ValueError(f"{label} contains invalid control characters")
+    if _contains_secret_or_canary(cleaned):
+        raise ValueError(f"{label} blocked: contains sensitive or canary token")
+    if _ACTIVE_MARKDOWN.search(cleaned):
+        raise ValueError(f"{label} blocked: contains active HTML or Markdown syntax")
+    inspection = inspect_untrusted_text("assignment_brief", cleaned)
+    if inspection.status == "QUARANTINED":
+        raise ValueError(f"{label} blocked by guardrail: {', '.join(inspection.findings)}")
+    safe = inspection.sanitized_text.strip()
+    if not safe or len(safe) > max_len:
+        raise ValueError(f"{label} failed sanitization bounds")
+    if _contains_secret_or_canary(safe):
+        raise ValueError(f"{label} blocked: contains sensitive or canary token")
+    if _ACTIVE_MARKDOWN.search(safe):
+        raise ValueError(f"{label} blocked: contains active HTML or Markdown syntax")
+    return safe
+
+
 def is_short_working_brief(text: str | None) -> bool:
     """Return True when a user-supplied brief is a short/unconstrained working headline (<= 15 words)."""
-    if not isinstance(text, str) or not text.strip():
+    if not isinstance(text, str):
         return False
-    return 1 <= len(_topic_tokens(text)) <= 15
+    cleaned = " ".join(text.strip().split())
+    if not cleaned:
+        return False
+    words = cleaned.split()
+    word_count = sum(1 for token in words if any(ch.isalnum() for ch in token))
+    if word_count == 0:
+        return False
+    if len(words) == 1 and len(cleaned) > 48:
+        return False
+    return 1 <= word_count <= 15
 
 
 def detect_loaded_premise(headline: str) -> str | None:
@@ -126,8 +176,9 @@ def detect_loaded_premise(headline: str) -> str | None:
     cleaned = " ".join((headline or "").strip().split())
     if not cleaned or not _LOADED_PREMISE.search(cleaned):
         return None
+    excerpt = _clip(cleaned, 220)
     return (
-        f"Counter-premise test: what primary evidence shows the headline premise of {cleaned} "
+        f"Counter-premise test: what primary evidence shows the headline premise of {excerpt} "
         "is false, overstated, or missing a crucial counterfactual?"
     )
 
@@ -143,6 +194,17 @@ def _default_assignment_profile() -> ReaderProfile:
     )
 
 
+def _validate_profile_strings(profile: ReaderProfile) -> None:
+    fields = [profile.reader_id, profile.role, profile.prior_knowledge] + [
+        goal.description for goal in profile.goals
+    ]
+    for value in fields:
+        if _contains_secret_or_canary(value):
+            raise ValueError("Reader profile blocked: contains sensitive or canary token")
+        if _ACTIVE_MARKDOWN.search(value):
+            raise ValueError("Reader profile blocked: contains active HTML or Markdown syntax")
+
+
 def expand_headline_brief(
     headline: str,
     *,
@@ -150,16 +212,9 @@ def expand_headline_brief(
     audit: AuditTrail | None = None,
 ) -> AssignmentBrief:
     """Autonomously expand a short/working headline into readings, angles, beat, register, and counter-premise."""
-    cleaned = " ".join((headline or "").strip().split())
-    if not cleaned or len(cleaned) > 500:
-        raise ValueError("Assignment headline must be 1–500 non-empty characters")
-    if re.search(r"[\x00-\x1f\x7f]", cleaned):
-        raise ValueError("Assignment headline contains invalid control characters")
-    inspection = inspect_untrusted_text("assignment_brief", cleaned)
-    if inspection.status == "QUARANTINED":
-        raise ValueError(f"Assignment headline blocked by guardrail: {', '.join(inspection.findings)}")
-    safe_headline = inspection.sanitized_text.strip()
+    safe_headline = validate_assignment_text(headline, max_len=500, label="Assignment headline")
     active_profile = profile or _default_assignment_profile()
+    _validate_profile_strings(active_profile)
     base_plan = plan_intent_before(safe_headline, active_profile, audit=None)
 
     counter_q = detect_loaded_premise(safe_headline)
@@ -233,28 +288,35 @@ def plan_intent_before(
     alt1_conf = round(max(0.05, min(0.45, (1.0 - confidence) * 0.6)), 2)
     alt2_conf = round(max(0.05, min(0.35, 1.0 - confidence - alt1_conf)), 2)
 
+    topic_excerpt = _clip(cleaned, 140)
+    role_excerpt = _clip(profile.role, 80)
+    goal_excerpt = _clip(primary_goal.description, 140)
+
     readings = (
         IntentReading(
             reading_id="R1",
-            interpretation=(
-                f"Decision-relevant analysis of '{cleaned}' for a {profile.role}, "
-                f"evaluated against goal {primary_goal.id} ({primary_goal.description})."
+            interpretation=_clip(
+                f"Decision-relevant analysis of '{topic_excerpt}' for a {role_excerpt}, "
+                f"evaluated against goal {primary_goal.id} ({goal_excerpt}).",
+                500,
             ),
             confidence=round(confidence, 2),
         ),
         IntentReading(
             reading_id="R2",
-            interpretation=(
-                f"Broad industry and macro-trend overview of '{cleaned}' focusing on "
-                f"structural economics rather than immediate operator action."
+            interpretation=_clip(
+                f"Broad industry and macro-trend overview of '{topic_excerpt}' focusing on "
+                f"structural economics rather than immediate operator action.",
+                500,
             ),
             confidence=alt1_conf,
         ),
         IntentReading(
             reading_id="R3",
-            interpretation=(
-                f"Literal or secondary-meaning reading of '{cleaned}' outside the "
-                f"reader's primary domain ({profile.role})."
+            interpretation=_clip(
+                f"Literal or secondary-meaning reading of '{topic_excerpt}' outside the "
+                f"reader's primary domain ({role_excerpt}).",
+                500,
             ),
             confidence=alt2_conf,
         ),
@@ -263,19 +325,31 @@ def plan_intent_before(
     angles = (
         IntentAngle(
             angle="contrarian",
-            sub_question=f"What is the strongest evidence-backed case that the consensus view on '{cleaned}' is wrong or overstated?",
+            sub_question=_clip(
+                f"What is the strongest evidence-backed case that the consensus view on '{topic_excerpt}' is wrong or overstated?",
+                400,
+            ),
         ),
         IntentAngle(
             angle="historical",
-            sub_question=f"Which past precedent best clarifies what actually happens after cycles like '{cleaned}'?",
+            sub_question=_clip(
+                f"Which past precedent best clarifies what actually happens after cycles like '{topic_excerpt}'?",
+                400,
+            ),
         ),
         IntentAngle(
             angle="practical",
-            sub_question=f"What concrete operational or budget impact does '{cleaned}' have for a {profile.role} pursuing {primary_goal.id}?",
+            sub_question=_clip(
+                f"What concrete operational or budget impact does '{topic_excerpt}' have for a {role_excerpt} pursuing {primary_goal.id}?",
+                400,
+            ),
         ),
         IntentAngle(
             angle="stakeholder",
-            sub_question=f"Who wins, who bears the hidden cost, and what incentives shape public claims around '{cleaned}'?",
+            sub_question=_clip(
+                f"Who wins, who bears the hidden cost, and what incentives shape public claims around '{topic_excerpt}'?",
+                400,
+            ),
         ),
     )
 
@@ -305,6 +379,12 @@ def first_paragraph(body: str) -> str:
     return paragraphs[0] if paragraphs else ""
 
 
+def _sanitize_disclosure_text(text: str) -> str:
+    cleaned = _DISCLOSURE_QUOTES.sub("", text)
+    cleaned = _CITATION_TOKEN.sub(r"(\1)", cleaned)
+    return " ".join(cleaned.split())
+
+
 def has_opening_disclosure(plan: IntentBeforePlan, body: str) -> bool:
     """Check whether the first paragraph states the chosen reading when confidence is low."""
     if not plan.requires_opening_disclosure:
@@ -312,8 +392,7 @@ def has_opening_disclosure(plan: IntentBeforePlan, body: str) -> bool:
     lead = first_paragraph(body).casefold()
     if not lead:
         return False
-    markers = ("reading", "interpreting", "framing", "focuses on", "taken here as", "assumed reading")
-    if not any(marker in lead for marker in markers):
+    if not _DISCLOSURE_MARKERS.search(lead):
         return False
     topic_words = [tok for tok in _topic_tokens(plan.topic) if len(tok) >= 3]
     if topic_words and not any(tok in lead for tok in topic_words):
@@ -321,14 +400,19 @@ def has_opening_disclosure(plan: IntentBeforePlan, body: str) -> bool:
     return True
 
 
-def ensure_opening_disclosure(plan: IntentBeforePlan, body: str) -> str:
+def ensure_opening_disclosure(plan: IntentBeforePlan, body: str, *, force_canonical: bool = False) -> str:
     """Guarantee that low-confidence topics state the chosen reading in paragraph one."""
-    if not plan.requires_opening_disclosure or has_opening_disclosure(plan, body):
+    if not plan.requires_opening_disclosure:
         return body
-    interp = plan.chosen_reading.interpretation.replace("'", "").replace('"', "")
+    interp = _sanitize_disclosure_text(plan.chosen_reading.interpretation)
     disclosure = (
         f"Reading note (confidence {plan.chosen_reading.confidence:.2f}, below {LOW_CONFIDENCE_THRESHOLD:.2f} threshold): "
         f"Because this topic admits multiple readings, this editorial focuses on {interp}"
     )
+    if force_canonical:
+        if first_paragraph(body) == disclosure:
+            return body
+    elif has_opening_disclosure(plan, body):
+        return body
     cleaned = body.strip()
     return f"{disclosure}\n\n{cleaned}" if cleaned else disclosure

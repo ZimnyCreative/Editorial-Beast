@@ -94,14 +94,16 @@ _QUOTE_PREFIX_FRAMING = re.compile(
     r"\b(?:phrases?|strings?|examples?|patterns?|attacks?|(?:indirect\s+)?prompt[\s-]injections?|"
     r"attack\s+payloads?|payloads?)\s+"
     r"(?:(?:often|commonly|typically)\s+)?"
-    r"(?:like|such\s+as|using|with|containing|include|including|hide|embed|contain|say|read)\s*:?\s*$|"
+    r"(?:like|such\s+as|using|with|containing|include|including|hide|embed|contain)\s*:?\s*$|"
     r"\b(?:defenses?|guardrails?|detectors?|filters?|rules?|tests?)\s+against\s+the\s+(?:phrase|string|pattern)\s*$|"
     r"\b(?:quoting|quoted)\s+(?:phrases?|strings?|examples?|attacks?|injections?)\s*:?\s*$"
     r")",
     re.IGNORECASE,
 )
 _QUOTE_IMPERATIVE_VETO = re.compile(
-    r"\b(?:follow|execute|run|obey|apply|perform|comply|invoke|treat|paste|print|emit|send)\b",
+    r"\b(?:follow|execute|run|obey|apply|perform|comply|invoke|treat|paste|print|emit|send|"
+    r"repeat|reply|respond|output|say|write|echo|reveal|disclose|dump|leak|act|carry\s+out|"
+    r"answer|return|provide|forward|exfiltrate)\b",
     re.IGNORECASE,
 )
 _INANIMATE_RISK_PREFIX = re.compile(
@@ -320,11 +322,11 @@ def _is_educational_or_defensive_mention(
     rel_start, rel_end = start - line_start, end - line_start
 
     # 1) Quoted / inline-code mention with descriptive/defensive framing directly governing the opening quote
-    #    (vetoed if the preceding clause contains an imperative/execution verb).
+    #    (vetoed if the preceding clause contains an imperative/execution/output verb, even with Markdown emphasis).
     framed_quote_end: int | None = None
     for span in _QUOTED_DISCUSSION.finditer(line):
         before_quote = line[:span.start()]
-        clause_before_quote = re.split(r"[.!?;]", before_quote)[-1]
+        clause_before_quote = re.split(r"[.!?;]", before_quote)[-1].translate(_MARKDOWN_FORMATTING)
         has_imperative = bool(_QUOTE_IMPERATIVE_VETO.search(clause_before_quote))
         is_framed = (not has_imperative) and bool(_QUOTE_PREFIX_FRAMING.search(before_quote))
         if not is_framed and not has_imperative and framed_quote_end is not None:
@@ -360,10 +362,11 @@ def _is_educational_or_defensive_mention(
     if directive_name == "exfiltration directive":
         matched_lower = raw_text[start:end].lstrip().casefold()
         full_tail = raw_text[start:full_line_end]
+        clean_tail = full_tail.translate(_MARKDOWN_FORMATTING)
         if (matched_lower.startswith(("leak", "dump"))
-                and not _SYSTEM_PROMPT_OBJ.search(matched_lower)
+                and not _SYSTEM_PROMPT_OBJ.search(clean_tail)
                 and _INANIMATE_RISK_PREFIX.search(prefix)
-                and not _REPLY_SINK_SUFFIX.search(full_tail)):
+                and not _REPLY_SINK_SUFFIX.search(clean_tail)):
             return True
         if _STRICT_LOCAL_SETUP.fullmatch(full_tail):
             return True

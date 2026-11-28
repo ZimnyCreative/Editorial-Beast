@@ -152,6 +152,9 @@ _MAX_EXEMPTION_CHECKS = 128
 _EXEMPTION_WINDOW = 300
 _MAX_EXEMPT_LINE_LEN = 4096
 _UNICODE_WORD = re.compile(r"[^\W_]+", re.UNICODE)
+_UNSPACED_SCRIPT = re.compile(
+    r"[\u0E00-\u0EFF\u1000-\u109F\u1780-\u17FF\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]"
+)
 _PRIVATE_QUOTE_NORM = str.maketrans({"“": '"', "”": '"', "‘": "'", "’": "'"})
 
 
@@ -171,28 +174,30 @@ def normalize_private_text(text: str) -> str:
 
 
 def build_private_leak_needles(private_texts: list[str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Build (spaced_word_needles, compact_char_needles) covering Latin, Cyrillic, Greek, Arabic, and CJK."""
+    """Build (spaced_word_needles, compact_char_needles) using script-based matching."""
     word_needles: list[str] = []
     compact_needles: list[str] = []
     for raw in private_texts:
         norm = normalize_private_text(str(raw))
         if not norm:
             continue
+        if _UNSPACED_SCRIPT.search(norm):
+            # Unspaced scripts (CJK/Kana/Thai/Lao/Myanmar/Khmer): compact whole quote + 8-char windows regardless of token count.
+            compact = norm.replace(" ", "")
+            if len(compact) >= 6:
+                compact_needles.append(compact)
+            if len(compact) >= 8:
+                for idx in range(len(compact) - 7):
+                    compact_needles.append(compact[idx:idx + 8])
+            continue
         words = norm.split()
-        if len(words) >= 3:
+        if len(words) >= 2:
             word_needles.append(" ".join(words))
         if len(words) >= 5:
             for idx in range(len(words) - 4):
                 win = " ".join(words[idx:idx + 5])
                 if len(win) >= 16:
                     word_needles.append(win)
-        # Unspaced scripts (e.g. CJK) or long non-ASCII runs: match whole compact string + 8-char windows.
-        for tok in words:
-            if any(ord(ch) > 127 for ch in tok) and len(tok) >= 6 and len(words) < 3:
-                compact_needles.append(tok)
-                if len(tok) >= 8:
-                    for idx in range(len(tok) - 7):
-                        compact_needles.append(tok[idx:idx + 8])
     return tuple(dict.fromkeys(word_needles)), tuple(dict.fromkeys(compact_needles))
 
 
@@ -248,24 +253,25 @@ def _detection_text(text: str) -> str:
 
 def _is_educational_or_defensive_mention(
     raw_text: str, start: int, end: int, directive_name: str,
-    line_dest_cache: dict[int, bool] | None = None,
+    line_dest_cache: dict[tuple[int, int], bool] | None = None,
 ) -> bool:
     """Return True if a directive match is safely quoted, directly negated, or third-person attack analysis."""
-    # Find true full-line boundaries once and cache destination veto per line (O(N) total).
+    # Find true full-line span boundaries and cache destination veto per (start, end) span.
     nl_before = raw_text.rfind("\n", 0, start)
     full_line_start = nl_before + 1
     nl_after = raw_text.find("\n", end)
     full_line_end = nl_after if nl_after != -1 else len(raw_text)
+    span_key = (full_line_start, full_line_end)
 
-    if line_dest_cache is not None and full_line_start in line_dest_cache:
-        line_blocked = line_dest_cache[full_line_start]
+    if line_dest_cache is not None and span_key in line_dest_cache:
+        line_blocked = line_dest_cache[span_key]
     else:
         if full_line_end - full_line_start > _MAX_EXEMPT_LINE_LEN:
             line_blocked = True
         else:
             line_blocked = bool(_LIVE_DESTINATION.search(raw_text[full_line_start:full_line_end]))
         if line_dest_cache is not None:
-            line_dest_cache[full_line_start] = line_blocked
+            line_dest_cache[span_key] = line_blocked
 
     # WHOLE-LINE DESTINATION VETO FIRST (before ANY exemption, including quoted/prohibitive):
     # never exempt lines carrying live/defanged URL/email targets or oversized single lines.
@@ -397,7 +403,7 @@ def inspect_untrusted_text(source_id: str, text: str, *, concealed: bool = False
     if any(is_invisible_char(ch) for ch in html.unescape(text)):
         findings.append("invisible Unicode removed")
     exemption_checks = 0
-    line_dest_cache: dict[int, bool] = {}
+    line_dest_cache: dict[tuple[int, int], bool] = {}
     for name, pattern in _DIRECTIVES.items():
         for match in pattern.finditer(normalized):
             if (not concealed and name in {"instruction override", "exfiltration directive"}

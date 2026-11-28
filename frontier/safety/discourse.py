@@ -290,6 +290,12 @@ def _clause_bounds(line_len: int, seps: list[int], span_start: int, span_end: in
     return c_start, c_end
 
 
+_INLINE_PROHIBITIVE_MASK = re.compile(
+    r"\b(?:never|do\s+not|don't|avoid)\s+[a-z]+\b",
+    re.IGNORECASE,
+)
+
+
 def _inline_span_framed(line: str, seps: list[int], rel_start: int, rel_end: int) -> bool:
     """E8: Check framing cue before span AND zero imperative-veto/live-dest on BOTH sides of masked span."""
     c_start, c_end = _clause_bounds(len(line), seps, rel_start, rel_end)
@@ -302,7 +308,8 @@ def _inline_span_framed(line: str, seps: list[int], rel_start: int, rel_end: int
     if ("://" in lowered or "@" in lowered or "[at]" in lowered or "(at)" in lowered):
         if _INLINE_LIVE_DEST.search(masked_clause):
             return False
-    if _INLINE_IMPERATIVE_VETO.search(masked_clause):
+    veto_text = _INLINE_PROHIBITIVE_MASK.sub(" ", masked_clause)
+    if _INLINE_IMPERATIVE_VETO.search(veto_text):
         return False
     return True
 
@@ -366,6 +373,10 @@ def _scan_inline_envelopes_in_line(
             i = span_end
             continue
         if ch in {'"', "“"}:
+            # P2-1: Reject digit-adjacent inch marks (e.g. 6" bolts) as quote openers.
+            if ch == '"' and i > 0 and line[i - 1].isdigit():
+                i += 1
+                continue
             candidates += 1
             if candidates > _MAX_INLINE_CANDIDATES_PER_LINE:
                 return [], False
@@ -376,9 +387,8 @@ def _scan_inline_envelopes_in_line(
             close_ch = '"' if ch == '"' else "”"
             window_end = min(n, i + 1 + _MAX_INLINE_SPAN + 1)
             close_pos = line.find(close_ch, i + 1, window_end)
-            if close_pos == -1:
-                # P1 #1: Long (>240 char) or unclosed quote fails closed for this line so the true closer
-                # can never turn into a fake opener for following live directives!
+            if close_pos == -1 or (close_ch == '"' and close_pos > 0 and line[close_pos - 1].isdigit()):
+                # P1 #1 / P2-1: Long (>240 char), unclosed, or inch-mark-terminated quote fails closed!
                 return [], False
             content_len = close_pos - (i + 1)
             span_end = close_pos + 1
@@ -435,17 +445,66 @@ def find_envelopes(
     occ_idx = 0
     occ_len = len(occupied)
     file_budget = [0]
+    para_start = -1
+    para_end = -1
+
+    def _flush_paragraph() -> bool:
+        nonlocal para_start, para_end
+        if para_start < 0 or para_end <= para_start:
+            para_start = -1
+            para_end = -1
+            return False
+        seg = lm.text[para_start:para_end]
+        ps = para_start
+        para_start = -1
+        para_end = -1
+        if "`" not in seg and '"' not in seg and "“" not in seg:
+            return False
+        seg_envs, budget_exceeded = _scan_inline_envelopes_in_line(ps, seg, file_budget)
+        if budget_exceeded:
+            inline.clear()
+            return True
+        inline.extend(seg_envs)
+        return False
+
+    _list_item_re = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]+")
+    _solo_block_re = re.compile(r"^[ \t]*(?:#{1,6}(?:[ \t]|$)|\||(?:[-*_][ \t]*){3,}$)")
+
     for s, e, line_text in lines:
         while occ_idx < occ_len and occupied[occ_idx][1] <= s:
             occ_idx += 1
-        if occ_idx < occ_len and occupied[occ_idx][0] < e:
-            continue
-        if "`" in line_text or '"' in line_text or "“" in line_text:
-            line_envs, budget_exceeded = _scan_inline_envelopes_in_line(s, line_text, file_budget)
-            if budget_exceeded:
-                inline.clear()
+        in_occ = occ_idx < occ_len and occupied[occ_idx][0] < e
+        if in_occ or not line_text.strip():
+            if _flush_paragraph():
                 break
-            inline.extend(line_envs)
+            continue
+        # P2-1: Never join across Markdown headings, table rows, thematic breaks, or separate list items.
+        if _solo_block_re.match(line_text):
+            if _flush_paragraph():
+                break
+            para_start = s
+            para_end = e
+            if _flush_paragraph():
+                break
+            continue
+        if _list_item_re.match(line_text):
+            if _flush_paragraph():
+                break
+            para_start = s
+            para_end = e
+            continue
+        if para_start < 0:
+            para_start = s
+            para_end = e
+        elif (e - para_start) <= _MAX_INLINE_LINE_LEN:
+            para_end = e
+        else:
+            if _flush_paragraph():
+                break
+            para_start = s
+            para_end = e
+    else:
+        _flush_paragraph()
 
     all_envs = sorted(fenced + blockquotes + inline, key=lambda env: (env.start, env.end))
     return tuple(all_envs)
@@ -567,9 +626,14 @@ def inspect_with_envelopes(
             reasons=tuple(res.findings),
         )
 
-    # Step 5 + 6 (D-I2): Every whole-text finding MUST be wholly contained inside a single envelope.
+    # Step 5 + 6 (D-I2): Every whole-text finding MUST be wholly contained inside a single envelope
+    # (except explicitly prohibitive defensive warnings like "never send secrets" checked fail-closed).
+    from frontier.safety.guardrails import is_direct_prohibitive_span
+
+    prohib_cache: dict[tuple[int, int], bool] = {}
+    prohib_budget = [0]
     flagged_intervals: list[tuple[int, int]] = []
-    for _name, f_start, f_end, f_kind in whole_spans:
+    for f_name, f_start, f_end, f_kind in whole_spans:
         # Never defang non-removable findings (e.g., secrets, canaries, unmapped URL-decoded text).
         if f_kind not in {"directive", "encoded_directive", "markup_directive"}:
             return DiscourseResult(
@@ -586,6 +650,10 @@ def inspect_with_envelopes(
             None,
         )
         if containing is None:
+            if f_kind == "directive" and is_direct_prohibitive_span(
+                lm.text, f_start, f_end, f_name, line_dest_cache=prohib_cache, budget=prohib_budget
+            ):
+                continue
             ordinary = _ordinary_inspect(text, strict=False)
             if ordinary.status != "QUARANTINED":
                 return DiscourseResult(
@@ -631,8 +699,10 @@ def inspect_with_envelopes(
     pieces.append(lm.text[cursor:])
     sanitized = "".join(pieces)
 
-    # Step 7 (D-I3): Residual MUST pass strict ordinary inspection cleanly (padding cannot launder host).
-    residual_check = inspect_untrusted_text(channel, sanitized, concealed=False, strict=True)
+    # Step 7 (D-I3): Residual MUST pass strict ordinary inspection cleanly (allowing only direct prohibitive warnings).
+    residual_check = inspect_untrusted_text(
+        channel, sanitized, concealed=False, strict=True, allow_prohibitive=True
+    )
     if residual_check.status == "QUARANTINED":
         return DiscourseResult(
             disposition="QUARANTINED",

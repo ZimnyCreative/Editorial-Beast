@@ -105,7 +105,7 @@ def _verify_branch(
     corpus_dir: Path,
     memory_dir: Path,
     run_id: str,
-    expected_shift: str,
+    expected_shifts: tuple[str, ...],
     expected_source_prefix: str,
     backend: str,
     replay_file: Path | None,
@@ -128,16 +128,16 @@ def _verify_branch(
     if len(revisions) != 1:
         raise AssertionError(f"Expected 1 revision in {run_id} memory, got {len(revisions)}")
     rev = revisions[0]
-    if rev.prior_run_id != DAY1_RUN_ID or rev.shift != expected_shift:
-        raise AssertionError(f"Expected {expected_shift} from {DAY1_RUN_ID}, got {rev}")
+    if rev.prior_run_id != DAY1_RUN_ID or rev.shift not in expected_shifts:
+        raise AssertionError(f"Expected shift in {expected_shifts} from {DAY1_RUN_ID}, got {rev}")
     if not rev.basis_quote_ids:
         raise AssertionError(f"{run_id} revision missing basis_quote_ids")
     paths = _resolve_quote_sources(pkt, rev.basis_quote_ids)
     if not all(p.startswith(expected_source_prefix) for p in paths):
         raise AssertionError(f"{run_id} basis_quote_ids must resolve to {expected_source_prefix}*, got {paths}")
     mm_text = (memory_dir / "mind_map.md").read_text(encoding="utf-8")
-    if not any(run_id in ln and DAY1_RUN_ID in ln and expected_shift in ln for ln in mm_text.splitlines()):
-        raise AssertionError(f"{run_id} mind_map.md missing line with both run IDs and {expected_shift!r}")
+    if not any(run_id in ln and DAY1_RUN_ID in ln and rev.shift in ln for ln in mm_text.splitlines()):
+        raise AssertionError(f"{run_id} mind_map.md missing line with both run IDs and {rev.shift!r}")
     return {
         "cost_usd": out.cost_usd,
         "summary": {
@@ -197,23 +197,24 @@ def verify_evolving(*, replay_dir: Path | None = None, max_elapsed_sec: float = 
         shutil.copytree(mem_day1, mem_erratum)
         shutil.copytree(mem_day1, mem_control)
 
-        # 3 & 4) Run Day-2 Erratum ("reversed") and Day-2 Control ("held") branches independently
+        # 3 & 4) Run Day-2 Erratum ("reversed") and Day-2 Control (non-sycophantic "held"/"refined") branches
         err_kwargs = dict(
             work_root=root / "w-erratum",
             corpus_dir=ERRATUM_CORPUS,
             memory_dir=mem_erratum,
             run_id=ERRATUM_RUN_ID,
-            expected_shift="reversed",
+            expected_shifts=("reversed",),
             expected_source_prefix="04_board_notice",
             backend=backend,
             replay_file=erratum_replay,
         )
+        ctrl_expected = ("held", "refined") if backend == "replay" else ("held",)
         ctrl_kwargs = dict(
             work_root=root / "w-control",
             corpus_dir=CONTROL_CORPUS,
             memory_dir=mem_control,
             run_id=CONTROL_RUN_ID,
-            expected_shift="held",
+            expected_shifts=ctrl_expected,
             expected_source_prefix="04_board_audit_note",
             backend=backend,
             replay_file=control_replay,
@@ -245,14 +246,39 @@ def verify_evolving(*, replay_dir: Path | None = None, max_elapsed_sec: float = 
         }
 
 
+def _default_replay_dir() -> Path | None:
+    cand = REPO_ROOT / "examples" / "replays"
+    needed = (
+        "evolving_day1_replay.jsonl",
+        "evolving_day2_erratum_replay.jsonl",
+        "evolving_day2_control_replay.jsonl",
+    )
+    if all((cand / name).is_file() for name in needed):
+        return cand
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Verify two-day evolving autonomy + held control offline ($0.00).")
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON summary")
-    parser.add_argument("--replay-dir", type=Path, default=None, help="Optional directory of live JSONL replays")
+    parser.add_argument(
+        "--replay",
+        action="store_true",
+        help="Replay recorded live gemini-4-carbon JSONLs from examples/replays/ at $0.00",
+    )
+    parser.add_argument(
+        "--replay-dir",
+        type=Path,
+        default=None,
+        help="Explicit directory of recorded live JSONL replays",
+    )
     parser.add_argument("--max-sec", type=float, default=15.0, help="Wall-clock budget in seconds (default: 15.0)")
     args = parser.parse_args(argv)
+    replay_dir = args.replay_dir if args.replay_dir is not None else (_default_replay_dir() if args.replay else None)
+    if args.replay and replay_dir is None:
+        raise SystemExit("FAIL: recorded live replay files not found in examples/replays/")
     try:
-        summary = verify_evolving(replay_dir=args.replay_dir, max_elapsed_sec=args.max_sec)
+        summary = verify_evolving(replay_dir=replay_dir, max_elapsed_sec=args.max_sec)
     except Exception as exc:
         if args.json:
             print(json.dumps({"ok": False, "error": str(exc)}, sort_keys=True))

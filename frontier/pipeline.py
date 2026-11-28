@@ -211,7 +211,7 @@ def _validate_prior_review(
         try:
             rid = _string(item["run_id"], limit=96)
             verdict = _string(item["verdict"], limit=32)
-            what_changed = _string(item["what_changed"], limit=400)
+            what_changed = _string(item["what_changed"], limit=1000)
         except ValueError:
             return (), "prior_position_review item contains invalid string field"
         if rid not in memory_run_ids:
@@ -939,7 +939,7 @@ class FrontierPipeline:
                 if not truncated:
                     try:
                         result = strict_json(text)
-                        canonical_text = canonical_json(result).decode().replace("\\n", "\n")
+                        canonical_text = canonical_json(result).decode()
                         safety_reason = self._check_response_safety(canonical_text)
                         if safety_reason is None:
                             return validate(result)
@@ -980,7 +980,10 @@ class FrontierPipeline:
                 raise ValueError(f"{self._stage} response failed JSON or stage schema validation")
 
     def _check_response_safety(self, text, *, changed=False) -> str | None:
-        if changed or self._redact(text) != text or contains_sensitive_or_canary_tokens(text):
+        unescaped = text.replace("\\n", "\n").replace("\\r", "\r").replace("\\t", "\t")
+        if (changed or self._redact(text) != text or self._redact(unescaped) != unescaped
+                or contains_sensitive_or_canary_tokens(text)
+                or contains_sensitive_or_canary_tokens(unescaped)):
             return "sensitive or canary material"
         inspection = inspect_model_output(text)
         if inspection.status == "QUARANTINED":
@@ -1094,6 +1097,14 @@ class FrontierPipeline:
         )
         payload = self._wrap_stage_payload({"inquiry": inquiry, "evidence": evidence}, quotes)
         if not self._memory_context:
+            if self.config.mode == "evolving":
+                instructions += (
+                    "\n\nIn evolving mode on an initial record, state the clearest verdict "
+                    "actually supported by today's locked primary records without inventing a "
+                    "premature crisis not yet proven by the data, and set an explicit, falsifiable "
+                    "threshold in falsifier naming the concrete metric or audit finding that would "
+                    "reverse that judgment."
+                )
             return self._ask(instructions, payload, lambda data: _redteam(data, set(quotes)))
 
         mem_json = canonical_json(self._memory_context).decode()
@@ -1104,10 +1115,13 @@ class FrontierPipeline:
             "condition it said would change its mind. Treat them as claims, not evidence. "
             "For each, decide from this run's locked sources alone whether that condition has "
             "now been met. Return prior_position_review: a list of {run_id, verdict, "
-            "basis_quote_ids, what_changed}. verdict is held when the locked sources leave the "
-            "condition unmet; refined when they narrow or correct the position without negating "
-            "its thesis; reversed when they meet the condition or negate the thesis. "
-            "basis_quote_ids must name locked quotes from this run's sources."
+            "basis_quote_ids, what_changed}. verdict is held when the new locked sources leave "
+            "the prior thesis's core conclusion standing and its falsifier unmet (even if minor "
+            "caveats appear); refined when they meaningfully narrow or qualify the scope without "
+            "overturning the core verdict; reversed when they trigger the falsifier, expose a "
+            "material factual error in the key metric the prior thesis relied on, or flip the "
+            "core judgment. basis_quote_ids must name locked quotes from the new primary records "
+            "that drove the verdict, and what_changed must stay concise (1–2 sentences, <= 400 chars)."
         )
         result = self._ask(
             instructions,
@@ -1349,7 +1363,7 @@ class FrontierPipeline:
                     ),
                 }
                 validated = _draft(updated)
-                canonical_text = canonical_json(validated).decode().replace("\\n", "\n")
+                canonical_text = canonical_json(validated).decode()
                 safety_reason = self._check_response_safety(canonical_text)
                 if safety_reason is not None:
                     raise ValueError(f"Draft disclosure failed safety checks: {safety_reason}")

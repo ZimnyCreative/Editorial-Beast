@@ -174,13 +174,52 @@ class Milestone12JudgePackagingTests(unittest.TestCase):
             self.assertEqual(sb["metrics"]["evolving"]["erratum_shift"], "reversed")
             self.assertEqual(sb["metrics"]["evolving"]["control_shift"], "refined")
 
-            # Verify authentic Day-1 replay falsifier text (not hardcoded placeholder) and line-width wrap.
+            # Verify authentic Day-1 replay falsifier (incl. 3.8% threshold), Scene 6 mind_map edge, and <=82 wrap.
+            scene3 = sb["scenes"][2]
             scene4 = sb["scenes"][3]
+            scene6 = sb["scenes"][5]
             scene4_body = "\n".join(scene4["body_lines"])
+            scene6_body = "\n".join(scene6["body_lines"])
             self.assertIn("Elena Morales", scene4_body)
+            self.assertIn("3.8%", scene4_body)
+            self.assertIn("mind_map.md", scene6_body)
+            self.assertIn("evolve-01-library-day1", scene6_body)
+            self.assertIn("evolve-02-library-erratum", scene6_body)
+            self.assertIn("Verified", "\n".join(scene3["body_lines"]))
             for s in sb["scenes"]:
                 for ln in s["body_lines"]:
                     self.assertLessEqual(len(ln), 82, f"Scene {s['index']} line exceeds 82 chars: {ln!r}")
+
+            # Execute the exact Day-1 -> cp -r -> Day-2 Erratum replay commands shown on Scenes 2 & 5!
+            scene2_text = "\n".join(sb["scenes"][1]["body_lines"])
+            scene5_text = "\n".join(sb["scenes"][4]["body_lines"])
+            self.assertIn("--run-id evolve-01-library-day1", scene2_text)
+            self.assertIn("cp -r /tmp/eb-mem-day1 /tmp/eb-mem-erratum", scene5_text)
+            self.assertIn("--run-id evolve-02-library-erratum", scene5_text)
+
+            def _extract_cmd(block: str) -> str:
+                joined = block.replace("\\\n", " ")
+                for line in joined.splitlines():
+                    stripped = line.strip()
+                    if stripped.startswith("$ python3 -m frontier ask"):
+                        return stripped[2:]
+                raise AssertionError(f"Missing frontier ask command in:\n{block}")
+
+            with tempfile.TemporaryDirectory(prefix="eb-m12-card-replay-") as rtmp:
+                rroot = Path(rtmp)
+                day1_mem = rroot / "mem-day1"
+                err_mem = rroot / "mem-erratum"
+                out_root = rroot / "out"
+                traces_root = rroot / "traces"
+                state_root = rroot / "state"
+                cmd1 = _extract_cmd(scene2_text).replace("/tmp/eb-mem-day1", str(day1_mem))
+                cmd2 = _extract_cmd(scene5_text).replace("/tmp/eb-mem-erratum", str(err_mem))
+                extra = f" --output-dir {out_root} --traces-dir {traces_root} --state-dir {state_root}"
+                subprocess.run(cmd1 + extra, cwd=str(REPO_ROOT), shell=True, check=True, capture_output=True, timeout=30)
+                subprocess.run(["cp", "-r", str(day1_mem), str(err_mem)], check=True, timeout=10)
+                subprocess.run(cmd2 + extra, cwd=str(REPO_ROOT), shell=True, check=True, capture_output=True, timeout=30)
+                revs = (err_mem / "revisions.jsonl").read_text(encoding="utf-8")
+                self.assertIn('"reversed"', revs)
 
             # Verify P1-4 expansion=none & P2-5 relative textfile/concat paths.
             plan_text = (out_dir / "ffmpeg_plan.sh").read_text(encoding="utf-8")

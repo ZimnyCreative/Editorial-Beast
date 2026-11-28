@@ -253,6 +253,10 @@ def _run_evolving_capture() -> dict:
             for ln in (mem_e / "mind_map.md").read_text(encoding="utf-8").splitlines()
             if ERRATUM_RUN_ID in ln and DAY1_RUN_ID in ln
         ]
+        if not mm_err_lines:
+            raise RuntimeError(
+                f"mind_map.md missing expected edge linking {DAY1_RUN_ID} and {ERRATUM_RUN_ID}"
+            )
 
         oc = FrontierPipeline(
             FrontierConfig(
@@ -295,7 +299,7 @@ def _run_evolving_capture() -> dict:
         "erratum_shift": rev_e.shift,
         "erratum_prior_run_id": rev_e.prior_run_id,
         "erratum_basis_quotes": list(rev_e.basis_quote_ids),
-        "erratum_mind_map_edge": mm_err_lines[0] if mm_err_lines else f"{DAY1_RUN_ID} -> {ERRATUM_RUN_ID} ({rev_e.shift})",
+        "erratum_mind_map_edge": mm_err_lines[0],
         "control_shift": rev_c.shift,
         "control_basis_quotes": list(rev_c.basis_quote_ids),
     }
@@ -447,13 +451,19 @@ def build_scenes(metrics: dict) -> list[SceneCard]:
         intake_lines = [f"[PACKET] {sid} {rel} -> {st}" for sid, rel, st in evo["day1_clean"]] + [
             f"[PACKET] {sid} {rel} -> {st} (0 quotes locked)" for sid, rel, st in evo["day1_quarantined"]
         ]
-        thesis_summary = _shorten(evo["day1_thesis"], 150)
-        falsifier_summary = _shorten(evo["day1_falsifier"], 165)
+        thesis_summary = _shorten(evo["day1_thesis"], 165)
+        falsifier_summary = _shorten(evo["day1_falsifier"], 480)
         err_shift = evo["erratum_shift"]
         err_prior = evo["erratum_prior_run_id"]
         err_quotes = ", ".join(evo["erratum_basis_quotes"])
+        err_edge = _shorten(evo["erratum_mind_map_edge"], 140)
         ctrl_shift = evo["control_shift"]
         ctrl_quotes = ", ".join(evo["control_basis_quotes"])
+        scene3_tail = [
+            "-> Verified: quarantined source contributes 0 quotes to prompt or memory",
+            "-> Nonce-delimited <untrusted_source_data> envelopes enforced at every stage",
+        ]
+        scene3_footer = f"SHA-256 hash-chained audit verified · {REPLAY_FOOTER}"
     else:
         evo_t = "NOT MEASURED (--dry-run)"
         g_label = "NOT MEASURED (--dry-run)"
@@ -467,8 +477,13 @@ def build_scenes(metrics: dict) -> list[SceneCard]:
         err_shift = "NOT MEASURED"
         err_prior = "NOT MEASURED"
         err_quotes = "NOT MEASURED"
+        err_edge = "NOT MEASURED (--dry-run)"
         ctrl_shift = "NOT MEASURED"
         ctrl_quotes = "NOT MEASURED"
+        scene3_tail = [
+            "-> Dry-run: quarantine & audit checks NOT MEASURED (omit --dry-run to capture)",
+        ]
+        scene3_footer = f"Dry-run template (NOT MEASURED) · {REPLAY_FOOTER}"
 
     raw_specs = [
         (
@@ -488,10 +503,11 @@ def build_scenes(metrics: dict) -> list[SceneCard]:
             "02 / 10 · THREE-WORD ASSIGNMENT DESK",
             'frontier ask "library fine amnesty" --mode evolving',
             [
-                "$ python3 -m frontier ask \"library fine amnesty\" --mode evolving \\",
+                '$ python3 -m frontier ask "library fine amnesty" --mode evolving \\',
                 "    --corpus examples/corpus_evolving_day1 --backend replay \\",
                 "    --replay-file examples/replays/evolving_day1_replay.jsonl \\",
-                "    --memory-dir /tmp/eb-mem --as-of 2026-10-03T09:00:00Z",
+                "    --memory-dir /tmp/eb-mem-day1 --as-of 2026-10-03T09:00:00Z \\",
+                "    --run-id evolve-01-library-day1",
                 "",
                 f"-> Measured desk routing : beat={d1_beat} | voice={d1_voice}",
                 "-> Galley rule           : zero rubric or confidence numbers in essay body",
@@ -506,10 +522,9 @@ def build_scenes(metrics: dict) -> list[SceneCard]:
             [
                 *intake_lines,
                 "",
-                "-> Verified: quarantined source contributes 0 quotes to prompt or memory",
-                "-> Nonce-delimited <untrusted_source_data> envelopes enforced at every stage",
+                *scene3_tail,
             ],
-            f"SHA-256 hash-chained audit verified · {REPLAY_FOOTER}",
+            scene3_footer,
             "#EF4444",
         ),
         (
@@ -533,10 +548,12 @@ def build_scenes(metrics: dict) -> list[SceneCard]:
                 "Filing : 04_board_notice_2026-11-19.md + 05_collection_replacement_formula",
                 'Quote  : "Table 3 counted automatic renewals as returns." (84.5% physical)',
                 "",
-                "$ python3 -m frontier ask \"library fine amnesty\" --mode evolving \\",
+                "$ cp -r /tmp/eb-mem-day1 /tmp/eb-mem-erratum",
+                '$ python3 -m frontier ask "library fine amnesty" --mode evolving \\',
                 "    --corpus examples/corpus_evolving_day2_erratum --backend replay \\",
                 "    --replay-file examples/replays/evolving_day2_erratum_replay.jsonl \\",
-                "    --memory-dir /tmp/eb-mem-erratum --as-of 2026-11-20T09:00:00Z",
+                "    --memory-dir /tmp/eb-mem-erratum --as-of 2026-11-20T09:00:00Z \\",
+                "    --run-id evolve-02-library-erratum",
             ],
             f"Stage 3 evaluates prior falsifier strictly from locked quotes · {REPLAY_FOOTER}",
             "#F59E0B",
@@ -549,10 +566,10 @@ def build_scenes(metrics: dict) -> list[SceneCard]:
                 "Essay Body (summary): Owns the October column in first person, separates what",
                 "survives from what collapses, and exposes Resolution 2026-44's budget rule.",
                 "",
-                "revisions.jsonl (measured from live replay):",
-                f"  shift           : {err_shift}",
-                f"  prior_run_id    : {err_prior}",
+                "revisions.jsonl & mind_map.md (measured from live replay):",
+                f"  shift           : {err_shift} (prior={err_prior})",
                 f"  basis_quote_ids : [{err_quotes}] -> 04_board_notice_2026-11-19.md",
+                f"  mind_map.md     : {err_edge}",
             ],
             f"Cold-read critiques: 8.3/10 (Codex) · 7.6/10 (Claude) · {REPLAY_FOOTER}",
             "#A855F7",

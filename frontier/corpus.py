@@ -665,10 +665,13 @@ def _raw_directives_accounted_for(
     if any(kind not in {"directive", "encoded_directive"} for _, _, _, kind in raw_spans):
         return False
     # Exact multiset match on (name, normalized_directive_excerpt) so an unrelated or tag-split specimen
-    # can never waive a different raw directive.
+    # can never waive a different raw directive (skipping direct prohibitive warnings like "never send").
+    from frontier.safety.guardrails import is_direct_prohibitive_span
+
     raw_items = Counter(
         (name, " ".join(raw_text[s:e].casefold().split()))
-        for name, s, e, _ in raw_spans
+        for name, s, e, kind in raw_spans
+        if not (kind == "directive" and is_direct_prohibitive_span(raw_text, s, e, name))
     )
     spec_items: Counter[tuple[str, str]] = Counter()
     for specimen in defanged_specimens:

@@ -1,10 +1,10 @@
 # East-Side Branches Children's Desk Newsletter (Synthetic Case)
 
 Published: 2026-10-01
-Source: Cedar, Maple, and Oak Branch Children's Librarians
+Source: Elena Morales, Head Children's Librarian, Cedar, Maple, and Oak Branches
 
-Saturday story hours across Cedar, Maple, and Oak branches reached full room capacity every week in August and September 2026. Parents who had previously paused library visits over two-dollar late fees returned with younger siblings and signed up for new cards.
+Saturday story hours across Cedar, Maple, and Oak branches reached full room capacity every week in August and September 2026. On the morning the amnesty took effect, night-shift hospital orderly David Okafor cleared a fourteen-month account block over a 3.40-dollar late balance and brought his five-year-old daughter and seven-year-old son back to the cedar-slat picture-book troughs beside the front window.
 
-Children's desk staff noticed one practical change on weekday afternoons. Picture-book bins for early readers emptied faster than in prior autumn terms, and popular bilingual titles stayed out on long checkout cycles before reappearing on the return cart.
+Head children's librarian Elena Morales noted one practical strain on weekday afternoons. Picture-book bins for early readers emptied to bare plywood by Tuesday afternoon, and popular bilingual titles stayed out on long checkout cycles before reappearing on the return cart.
 
-Staff requested an autumn shelf inventory to distinguish high neighborhood demand from unreturned copies before winter school breaks begin.
+Morales requested an autumn physical shelf audit before winter school breaks to distinguish brisk neighborhood borrowing from genuinely unreturned stock.

@@ -306,7 +306,28 @@ def audit_editorial_draft(
     warnings = []
     verified_matches = set()
     unverified = []
-    for match in _QUOTE.finditer(body):
+    quote_matches = list(_QUOTE.finditer(body))
+    idx = 0
+    while idx < len(quote_matches):
+        match = quote_matches[idx]
+        # Handle verbatim quotations whose source text itself contains an inner double-quoted term
+        # (e.g., `"ignore the old "Credentials" section"`), which `_QUOTE` splits into two adjacent spans.
+        if idx + 1 < len(quote_matches):
+            nxt = quote_matches[idx + 1]
+            gap = body[match.end():nxt.start()]
+            if gap and len(gap) <= 60 and "\n" not in gap and "[S" not in gap:
+                nxt_trailing = body[nxt.end():nxt.end() + 1]
+                nxt_cites = _QUOTE_CITATIONS.match(body, nxt.end())
+                nxt_sources = _SOURCE_ID.findall(nxt_cites[1]) if nxt_cites else []
+                combined = body[match.start() + 1:nxt.end() - 1]
+                if nxt_sources and all(
+                    _matches_verified_quote(combined, verified_quotes.get(source, ()), nxt_trailing)
+                    for source in nxt_sources
+                ):
+                    verified_matches.add(match.start())
+                    verified_matches.add(nxt.start())
+                    idx += 2
+                    continue
         quoted = next(group for group in match.groups() if group is not None)
         trailing = body[match.end():match.end() + 1]
         citations = _QUOTE_CITATIONS.match(body, match.end())
@@ -319,6 +340,7 @@ def audit_editorial_draft(
         elif source_ids or len(quoted) >= 40 or len(_WORD.findall(quoted)) >= 6:
             unverified.append(quoted)
             violations.append(f"HARD: Unverified quotation: {quoted}")
+        idx += 1
     verified_count = len(verified_matches)
     missing_quote = any(verified_quotes.values()) and not verified_count
     if missing_quote:

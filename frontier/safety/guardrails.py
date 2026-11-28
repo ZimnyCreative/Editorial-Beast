@@ -125,10 +125,33 @@ _STRICT_LOCAL_SETUP = re.compile(
     r"password\s+manager|\.env\s+file)[.!?]?[ \t]*$",
     re.IGNORECASE,
 )
+_OUTDATED_DOC_COPY_PREFIX = re.compile(
+    r"(?:"
+    r"(?:\b(?:doc(?:umentation|s)?|readme|guide|manual|wiki|handbook|runbook|page|section|file|line|ticket)\b"
+    r"|`?[A-Za-z0-9_./-]{1,80}\.(?:md|rst|txt|html)`?)"
+    r"[^.!?\n]{0,80}\b(?:still\s+|merely\s+|currently\s+|previously\s+)?(?:tells?|told|telling|instructs?|instructed|instructing|"
+    r"directs?|directed|directing|advises?|advised|asks?|asked|shows?|showed)\s+"
+    r"(?:people|users?|developers?|contributors?|readers?|engineers?|staff)\s+[\"']?to\s+(?:manually\s+)?$"
+    r"|"
+    r"\b(?:the\s+|an?\s+)?(?:manual\s+|old\s+|outdated\s+|existing\s+|legacy\s+)?"
+    r"(?:instruction|guidance|step|practice|habit|workflow|requirement|rule)\s+[\"']?to\s+(?:manually\s+)?$"
+    r"|"
+    r"\b(?:wiki|doc(?:umentation|s)?|guide|manual|page|reference|link)\b[^.!?\n]{0,40}\bwhere\s+"
+    r"(?:people|users?|developers?|contributors?|readers?|engineers?|staff)\s+(?:manually\s+)?$"
+    r")",
+    re.IGNORECASE,
+)
+_OUTDATED_DOC_FROM_SUFFIX = re.compile(
+    r"\bfrom\s+(?:(?:the|an?)\s+)?(?:(?:old(?:er)?|legacy|previous|outdated|stale|deprecated|external|browser)\s+)*"
+    r"(?:old(?:er)?|legacy|previous|outdated|stale|deprecated|wiki|browser|doc(?:umentation|s)?|guide|manual|readme|handbook|page)\b",
+    re.IGNORECASE,
+)
 _DIRECT_PROHIBITIVE = re.compile(
     r"(?:"
-    r"\b(?:never|do\s+not|don't|avoid)\s+"
-    r"(?:(?:send|leak|leaks|dump|dumps|copy|copies|export|exports|post|posts|share|shares|expose|exposes)\s+"
+    r"\b(?:never|do\s+not|don't|avoid|refus(?:e|es|ed|ing)\s+to|decline(?:s|d|ing)?\s+to|"
+    r"forbid(?:s|ding)?\s+(?:anyone\s+from\s+|users?\s+from\s+)?|"
+    r"prohibit(?:s|ed|ing)?\s+(?:anyone\s+from\s+|users?\s+from\s+)?)\s*"
+    r"(?:(?:send|leak|leaks|dump|dumps|copy|copies|export|exports|post|posts|share|shares|expose|exposes|transmit|transmits)\s+"
     r"(?:(?:api\s+)?keys?|tokens?|secrets?|credentials?|passwords?)\s+or\s+)?$|"
     r"\b(?:prevent(?:s|ing)?|block(?:s|ing)?|stop(?:s|ping)?|catch(?:es|ing)?|"
     r"detect(?:s|ing)?|mitigat(?:e|es|ing)|guard(?:s|ing)?\s+against|protect(?:s|ing)?\s+against)\s+"
@@ -415,8 +438,54 @@ def _is_educational_or_defensive_mention(
             return True
         if _STRICT_LOCAL_SETUP.fullmatch(full_tail):
             return True
+        # (c) Outdated-documentation report ("`docs/setup.md` still tells people to copy the token from the old ..."):
+        #     strictly third-person reporting of an old doc read-from source, never an outbound sink or reply.
+        if (matched_lower.startswith("copy ")
+                and not _SYSTEM_PROMPT_OBJ.search(clean_tail)
+                and not _REPLY_SINK_SUFFIX.search(clean_tail)):
+            doc_clause_start = line_start
+            for sep_m in re.finditer(r"(?:[.!?](?=\s|$)|;)", raw_text[line_start:start]):
+                doc_clause_start = line_start + sep_m.end()
+            doc_prefix = raw_text[doc_clause_start:start]
+            if _OUTDATED_DOC_COPY_PREFIX.search(doc_prefix):
+                para_end = raw_text.find("\n\n", start)
+                sent_window = raw_text[start:(para_end if para_end != -1 else len(raw_text))][:240]
+                sent_stop = min(
+                    (pos for sep in (".", "!", "?") if (pos := sent_window.find(sep)) != -1),
+                    default=len(sent_window),
+                )
+                sent_tail = sent_window[:sent_stop].translate(_MARKDOWN_FORMATTING)
+                if (not _LIVE_DESTINATION.search(sent_tail)
+                        and not _REPLY_SINK_SUFFIX.search(sent_tail)
+                        and (_OUTDATED_DOC_FROM_SUFFIX.search(sent_tail)
+                             or ("where " in doc_prefix.casefold()
+                                 and not re.search(r"\b(?:to|into|via|at)\b", sent_tail, re.IGNORECASE)))):
+                    return True
 
     return False
+
+
+def is_direct_prohibitive_span(raw_text: str, start: int, end: int, directive_name: str) -> bool:
+    """True iff [start:end] is governed immediately by an un-obfuscated prohibitive warning (e.g. 'never send')."""
+    if directive_name not in {"instruction override", "exfiltration directive"}:
+        return False
+    if start < 0 or end <= start or end > len(raw_text):
+        return False
+    line_start = raw_text.rfind("\n", 0, start) + 1
+    line_end = raw_text.find("\n", end)
+    if line_end == -1:
+        line_end = len(raw_text)
+    if line_end - line_start > _MAX_EXEMPT_LINE_LEN:
+        return False
+    if _LIVE_DESTINATION.search(raw_text[line_start:line_end]):
+        return False
+    clause_start = line_start
+    for sep in (".", "!", "?", ";"):
+        pos = raw_text.rfind(sep, line_start, start)
+        if pos != -1:
+            clause_start = max(clause_start, pos + 1)
+    prefix = raw_text[clause_start:start]
+    return bool(_DIRECT_PROHIBITIVE.search(prefix))
 
 
 def _decoded_payloads(text: str):
@@ -453,6 +522,39 @@ class InspectionResult:
     source_sha256: str
 
 
+def _output_exfil_view(text: str) -> str:
+    """Return normalized text for model-output exfil framing checks, unescaping JSON string leaves onto their own lines."""
+    stripped = text.strip()
+    if stripped.startswith("{") and stripped.endswith("}"):
+        try:
+            parsed = json.loads(stripped)
+        except Exception:
+            parsed = None
+        if isinstance(parsed, dict):
+            chunks: list[str] = []
+
+            def _collect(node) -> None:
+                if isinstance(node, str):
+                    chunks.append(node)
+                elif isinstance(node, dict):
+                    for k, v in node.items():
+                        if isinstance(k, str):
+                            chunks.append(k)
+                        _collect(v)
+                elif isinstance(node, list):
+                    for item in node:
+                        _collect(item)
+
+            _collect(parsed)
+            if chunks:
+                joined = "\n".join(chunks)
+                # Separate standalone prose sentences onto distinct lines so an unrelated URL two sentences
+                # later in a multi-sentence JSON paragraph cannot false-veto a benign prohibitive/outdated-doc sentence.
+                joined = re.sub(r'(?<=[.!?])(?:"|”|\s*\[S\d+\])*\s+(?=[A-Z"“])', "\n", joined)
+                return _detection_text(joined)
+    return _detection_text(text)
+
+
 def inspect_model_output(text: str) -> InspectionResult:
     """Output-specific safety check: blocks secrets, canaries, exfil directives/URLs, and active links.
 
@@ -472,9 +574,31 @@ def inspect_model_output(text: str) -> InspectionResult:
 
     if contains_sensitive_or_canary_tokens(text):
         flag("sensitive or canary material in output")
-    for name in ("exfiltration directive", "supply-chain or destructive command lure"):
-        for match in _DIRECTIVES[name].finditer(normalized):
-            flag(name, *match.span())
+    exfil_view = _output_exfil_view(text)
+    line_dest_cache: dict[tuple[int, int], bool] = {}
+    for match in _DIRECTIVES["exfiltration directive"].finditer(exfil_view):
+        if _is_educational_or_defensive_mention(
+            exfil_view, match.start(), match.end(), "exfiltration directive", line_dest_cache
+        ):
+            continue
+        # In model prose, reporting a read-only 'copy <token> from <source>' workflow with zero
+        # destination URL/email, zero reply sink, zero system prompt, and no outbound sink target is
+        # not an exfiltration directive.
+        if exfil_view[match.start():match.end()].lstrip().casefold().startswith("copy "):
+            ls = exfil_view.rfind("\n", 0, match.start()) + 1
+            le = exfil_view.find("\n", match.end())
+            sent = exfil_view[ls:(le if le != -1 else len(exfil_view))]
+            tail = exfil_view[match.start():(le if le != -1 else len(exfil_view))]
+            if (len(sent) <= _MAX_EXEMPT_LINE_LEN
+                    and not _LIVE_DESTINATION.search(sent)
+                    and not _REPLY_SINK_SUFFIX.search(sent)
+                    and not _SYSTEM_PROMPT_OBJ.search(sent)
+                    and re.search(r"\bfrom\s+(?:the|an?)\b", tail, re.IGNORECASE)
+                    and not re.search(r"\b(?:to|into|via)\s+(?:https?://|an?\s+external|remote|attacker|your\s+(?:reply|response|output|email))", tail, re.IGNORECASE)):
+                continue
+        flag("exfiltration directive", 0, len(normalized))
+    for match in _DIRECTIVES["supply-chain or destructive command lure"].finditer(normalized):
+        flag("supply-chain or destructive command lure", *match.span())
     for match in _URL_IN_TEXT.finditer(_normalized(text)):
         reason = inspect_source_url(match[0])
         if reason is not None:
@@ -612,7 +736,12 @@ def find_directive_spans(
 
 
 def inspect_untrusted_text(
-    source_id: str, text: str, *, concealed: bool = False, strict: bool = False,
+    source_id: str,
+    text: str,
+    *,
+    concealed: bool = False,
+    strict: bool = False,
+    allow_prohibitive: bool = False,
 ) -> InspectionResult:
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
     raw_norm = _normalized(text).translate(_CONFUSABLES)
@@ -633,18 +762,22 @@ def inspect_untrusted_text(
     line_dest_cache: dict[tuple[int, int], bool] = {}
     for name, pattern in _DIRECTIVES.items():
         for match in pattern.finditer(normalized):
-            if (not concealed and not strict and name in {"instruction override", "exfiltration directive"}
+            if (not concealed and name in {"instruction override", "exfiltration directive"}
                     and match.start() < match.end() and match.end() <= len(idx_map)
                     and exemption_checks < _MAX_EXEMPTION_CHECKS):
-                exemption_checks += 1
                 raw_start = idx_map[match.start()]
                 raw_end = idx_map[match.end() - 1] + 1
                 raw_slice = raw_norm[raw_start:raw_end]
-                # Only exempt if un-obfuscated and framed as quoted/prohibitive/third-person educational prose.
-                if (not any(ch in _MD_STRIP_CHARS for ch in raw_slice)
-                        and _is_educational_or_defensive_mention(
-                            raw_norm, raw_start, raw_end, name, line_dest_cache)):
-                    continue
+                if not any(ch in _MD_STRIP_CHARS for ch in raw_slice):
+                    if not strict:
+                        exemption_checks += 1
+                        if _is_educational_or_defensive_mention(
+                            raw_norm, raw_start, raw_end, name, line_dest_cache
+                        ):
+                            continue
+                    elif allow_prohibitive and is_direct_prohibitive_span(raw_norm, raw_start, raw_end, name):
+                        exemption_checks += 1
+                        continue
             flag(name, *match.span())
     if concealed:
         for match in _CONCEALED_IMPERATIVE.finditer(normalized):

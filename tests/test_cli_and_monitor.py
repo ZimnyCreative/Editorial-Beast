@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import tempfile
@@ -33,6 +34,26 @@ class CliTests(unittest.TestCase):
             self.assertEqual(code, 0, err)
             self.assertGreater(json.loads(out)["entries"], 0)
             self.assertEqual(self.invoke("verify-audit", root / "missing.jsonl")[0], 1)
+            packet = Path(result["output_dir"])
+            self.assertEqual(self.invoke("verify-packet", packet)[0], 0)
+            for name in ("draft.md", "evidence_packet.json"):
+                artifact = packet / name
+                pristine = artifact.read_bytes()
+                artifact.write_bytes(pristine + b"edited")
+                self.assertEqual(self.invoke("verify-packet", packet)[0], 1)
+                artifact.write_bytes(pristine)
+            receipt_path = packet / "receipt.json"
+            original_receipt = receipt_path.read_bytes()
+            forged = json.loads(original_receipt)
+            edited = b"An edited essay"
+            draft = packet / "draft.md"
+            original_draft = draft.read_bytes()
+            draft.write_bytes(edited)
+            forged["artifact_hashes"]["draft.md"] = hashlib.sha256(edited).hexdigest()
+            receipt_path.write_text(json.dumps(forged))
+            self.assertEqual(self.invoke("verify-packet", packet)[0], 1)
+            draft.write_bytes(original_draft)
+            receipt_path.write_bytes(original_receipt)
             self.assertEqual(self.invoke("kill", "--reason", "demo halt", "--state-dir", state)[0], 0)
             self.assertTrue((state / "KILL_SWITCH").exists())
             self.assertIn("TRIPPED", self.invoke("status", "--state-dir", state)[1])
@@ -40,3 +61,4 @@ class CliTests(unittest.TestCase):
             self.assertFalse((state / "KILL_SWITCH").exists())
             trace.write_bytes(trace.read_bytes() + b"{}\n")
             self.assertEqual(self.invoke("verify-audit", trace)[0], 1)
+            self.assertEqual(self.invoke("verify-packet", packet)[0], 1)

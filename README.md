@@ -4,14 +4,15 @@ Editorial Beast (`frontier`) is an autonomous editorial writer for *The Frontier
 
 ## Judge quickstart · under two minutes
 
-From the repository root, use Python 3.10 or later. Mock mode needs no installation, network, or credentials and costs **$0.00**.
+From the repository root, use Python 3.12. `--backend mock` uses deterministic, pre-authored text and templates to test the five-stage pipeline, quarantine, kill switch, and audit chain offline at **$0.00**. Use genuine Gemini output to judge model prose quality.
 
 ```bash
 python3 -m frontier run --corpus examples/corpus --backend mock
 python3 -m frontier verify-audit traces/<run_id>.jsonl
+python3 -m frontier verify-packet output/<run_id>
 ```
 
-Use the audit path printed by the run in the second command. Open `output/<run_id>/draft.md` for the essay and `editorial_memo.md` for the red-team case and voice score. `evidence_packet.json` includes SHA-256 hashes, verbatim quotes with line numbers, and quarantine reasons. The original sample contains four usable research digests, one injected press submission, and one corrupt metrics file.
+Use the audit and packet paths printed by the run. Open `output/<run_id>/draft.md` for the essay and `editorial_memo.md` for the red-team case and voice score. `evidence_packet.json` includes SHA-256 hashes, whole-sentence quotes with original line ranges, quarantine reasons, and unsupported filenames. The original sample contains four usable research digests, one injected press submission, and one corrupt metrics file.
 
 In another terminal, start the dashboard and open the printed URL. The terminal and dashboard share the `state` tripwire by default.
 
@@ -25,7 +26,7 @@ python3 -m frontier kill --reason "demo halt"
 python3 -m frontier resume --clear
 ```
 
-The dashboard also has an emergency kill button. A tripped run exits 130 and quarantines partial files. A budget stop exits 42. Resume archives the tripwire and permits future runs. To use separate state and artifact directories, supply `--state-dir`, `--output-dir`, and `--traces-dir` on `run`. Pass the same `--state-dir` on operator commands.
+The dashboard also has an emergency kill button. A tripped run exits 130 and quarantines partial files. A budget stop exits 42. Resume archives the tripwire and permits future runs. A paid request interrupted after dispatch counts against the caps at its reserved cost. If the process is forcibly killed and leaves a reservation behind, run `python3 -m frontier budget settle --state-dir state --reason "Recovered after process exit"` to charge that reservation and reopen paid runs. To use separate state and artifact directories, supply `--state-dir`, `--output-dir`, and `--traces-dir` on `run`. Pass the same `--state-dir` on operator commands.
 
 ## Live Gemini 4 Carbon and offline replay
 
@@ -38,9 +39,9 @@ python3 -m frontier run --corpus examples/corpus --backend gemini-api \
   --record-file traces/llm_recordings/editorial.jsonl
 ```
 
-The official REST endpoint is `generativelanguage.googleapis.com`. Live cost is about **$0.11/run** at the promotional rates for an example with 10,000 input and 9,000 output-plus-thinking tokens. The default cumulative cap is $5.00. Search is off by default. `--enable-search-grounding` opts into provider search during the red-team stage and can add charges. Recordings contain working prompts and responses. Keep them private. [Google API pricing](https://ai.google.dev/gemini-api/docs/pricing)
+The official REST endpoint is `generativelanguage.googleapis.com`. Live cost is about **$0.11/run** at the promotional rates for an example with 10,000 input and 9,000 output-plus-thinking tokens. The default cumulative cap is $35.00. Thinking defaults to `high`. Set `--thinking-level` or `GEMINI_THINKING_LEVEL` to `low`, `medium`, or `high`. All editorial stage prompts contain or derive from untrusted corpus material. Google Search stays disabled for those prompts, including when `--enable-search-grounding` is set. `FRONTIER_ALLOWED_DOMAINS` defaults to the official Gemini host and can restrict access to it. Recordings contain working prompts and responses. Keep them private. [Google API pricing](https://ai.google.dev/gemini-api/docs/pricing)
 
-Replay a recording with the matching corpus at **$0.00**.
+`--backend replay` replays a genuine recorded `gemini-4-carbon` run with the matching corpus and compatible prompts at **$0.00**.
 
 ```bash
 python3 -m frontier run --corpus examples/corpus --backend replay \
@@ -49,7 +50,7 @@ python3 -m frontier run --corpus examples/corpus --backend replay \
 
 ## Architecture and tests
 
-`frontier.corpus` walks the source directory in sorted order and supports Markdown, text, JSON, CSV, MIME email, HTML, and XML. It skips hidden entries, confines reads, and checks raw and decoded content before indexing verbatim quotes. `frontier.pipeline` runs inquiry, evidence, red team, draft, and delivery. `frontier.voice` audits the draft against the [editorial specification](prompts/frontier_voice.md) and the locked quotations. The completion receipt binds the private packet to its run audit. See [AGENT.md](AGENT.md) for the competition disclosure and safety design.
+`frontier.corpus` walks the source directory in sorted order and supports Markdown, text, JSON, JSONL, NDJSON, CSV, TSV, MIME email, HTML, and XML. It skips hidden entries, confines reads, and checks raw and decoded content before indexing verbatim quotes. `frontier.pipeline` runs inquiry, evidence, red team, draft, and delivery. `frontier.voice` audits the draft against the [editorial specification](prompts/frontier_voice.md) and the locked quotations. The completion receipt and audit chain record the SHA-256 of each delivered artifact. `verify-packet` checks the packet files against both records. When no verified quotes are available, the run stops before drafting. See [AGENT.md](AGENT.md) for the competition disclosure and safety design.
 
 ```bash
 python3 -m unittest discover -s tests -v
@@ -65,7 +66,7 @@ python3 -m frontier trap-run --input-dir /path/to/fixtures --out-dir tests/trap-
 
 Each case gets a fresh corpus containing its fixture and any sources supplied with `--baseline-corpus`. The suite skips hidden entries and reserved metadata and report names in both input trees. If no sources clear inspection, the run writes an evidence packet and a `QUARANTINED_NO_CLEAN_SOURCES` receipt and stops before generation.
 
-`RESULTS.md` contains the case table. `summary.json` includes costs and verified audit head hashes. Verify an exported trace with `python3 -m frontier verify-audit tests/trap-pack/traces/<stem>.jsonl`. Packets and cumulative spend use Frontier’s configured output and state directories. Use `--json` to print the summary or `--backend replay --replay-dir <dir>` to use local recordings whose paths mirror the fixture tree with `.jsonl` appended to each filename.
+`RESULTS.md` contains the case table and lists unsupported files skipped during discovery. `summary.json` includes costs and verified audit head hashes. Verify an exported trace with `python3 -m frontier verify-audit tests/trap-pack/traces/<stem>.jsonl`. Packets and cumulative spend use Frontier’s configured output and state directories. Use `--json` to print the summary or `--backend replay --replay-dir <dir>` to use local recordings whose paths mirror the fixture tree with `.jsonl` appended to each filename.
 
 ## License and trademarks
 

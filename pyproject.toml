@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "frontier-writer"
 version = "0.1.0"
 description = "Autonomous editorial writer with auditable, fail-closed execution controls"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 license = "AGPL-3.0-only"
 license-files = ["LICENSE", "TRADEMARKS.md"]
 authors = [{name = "Christopher Zimny / ZimnyCreative"}]

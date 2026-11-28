@@ -106,7 +106,9 @@ def _redteam(quotes, sample):
             },
         ]
     checks = [premise("This run gives the writer access to the supplied records.", "standpoint")]
-    for key, item in list(quotes.items())[:2]:
+    anchors = ([item for item in quotes.items() if item[1]["text"] in (_INTROSPECTION, _INDICATORS)]
+               if sample else list(quotes.items())[:2])
+    for key, item in anchors:
         checks.append(premise(item["text"], "evidence", [key]))
     checks.append(premise("Scope should travel with an observation when someone acts on it.", "inference"))
     return {"thesis": premise(thesis, "inference"), "opposing_positions": positions,

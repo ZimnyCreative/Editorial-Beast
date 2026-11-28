@@ -92,13 +92,19 @@ class UsageRecord:
 
     @classmethod
     def from_gemini(cls, metadata: dict, *, model: str, stage: str, search_queries: int = 0):
-        if not isinstance(metadata, dict) or "promptTokenCount" not in metadata:
+        if not isinstance(metadata, dict):
             raise ValueError("Gemini response lacks prompt usage metadata")
-        prompt = _count(metadata["promptTokenCount"])
-        output = _count(metadata.get("candidatesTokenCount", 0))
-        thinking = _count(metadata.get("thoughtsTokenCount", 0))
-        cached = _count(metadata.get("cachedContentTokenCount", 0))
-        total = metadata.get("totalTokenCount", prompt + output + thinking)
+        def count(name, default=0):
+            value = metadata.get(name)
+            return default if value is None else _count(value)
+
+        prompt = count("promptTokenCount")
+        output = count("candidatesTokenCount")
+        thinking = count("thoughtsTokenCount")
+        cached = count("cachedContentTokenCount")
+        if metadata.get("promptTokenCount") is None:
+            cached = 0
+        total = count("totalTokenCount", prompt + output + thinking)
         return cls(prompt, output, thinking, cached, total, 0, model, "gemini-api", stage,
                    search_queries=search_queries)
 
@@ -116,6 +122,7 @@ class BudgetController:
         self._use_model_schedule = use_model_schedule
         self._ledger = AuditTrail(Path(state_dir) / "spend_ledger.jsonl", "spend-ledger")
         self._lock_path = Path(state_dir) / ".budget.lock"
+        self._request_lock_path = Path(state_dir) / ".paid-request.lock"
         self._lock = threading.Lock()
         self._offline_pending: dict[str, dict] = {}
         self._offline_calls = 0
@@ -143,16 +150,22 @@ class BudgetController:
                     if not isinstance(ticket, str) or ticket in pending:
                         raise ValueError("Invalid reservation")
                     pending[ticket] = data
-                elif record["event"] == "paid_usage":
-                    if ticket is not None:
+                elif record["event"] in {"paid_usage", "release", "settle"}:
+                    event = record["event"]
+                    if ticket is not None or event != "paid_usage":
                         reservation = pending.pop(ticket)
                         if reservation["owner"] != owner or reservation["stage"] != data["stage"]:
                             raise ValueError("Reservation and usage mismatch")
+                    if event == "release" and (cost or count):
+                        raise ValueError("Invalid release")
+                    if event == "settle" and (cost != _money(reservation["cost_usd"])
+                                              or count != reservation["total_tokens"]):
+                        raise ValueError("Invalid settlement")
                     total += cost
                     if current_run:
                         run += cost
                         tokens += count
-                        calls += 1
+                        calls += int(event != "release" or data.get("dispatched") is True)
                 else:
                     raise ValueError("Invalid spend ledger record")
         except (KeyError, TypeError, ValueError, OverflowError):
@@ -210,6 +223,40 @@ class BudgetController:
             else:
                 self._offline_pending[ticket] = data
         return ticket
+
+    def paid_request_lock(self):
+        return file_lock(self._request_lock_path, blocking=False)
+
+    def _close(self, data, *, settle, reason, dispatched=False, audit=None):
+        event = "settle" if settle else "release"
+        closed = dict(data, reason=reason)
+        if not settle:
+            closed.update(cost_usd=0.0, total_tokens=0, dispatched=dispatched)
+        self._ledger.append(data["stage"], event, "budget", closed)
+        if audit is not None:
+            audit.append(data["stage"], f"budget_{event}", "budget", closed)
+        return closed
+
+    def close_reservation(self, ticket, *, settle, reason, dispatched=False, audit=None):
+        """Close one paid attempt. Repeating a close after usage was recorded is safe."""
+        with self._lock, file_lock(self._lock_path):
+            pending = self._state()[-1]
+            if ticket not in pending:
+                return None
+            data = pending[ticket]
+            if data["owner"] != self.run_id:
+                raise RuntimeError("Reservation belongs to a different run")
+            return self._close(data, settle=settle, reason=reason,
+                               dispatched=dispatched, audit=audit)
+
+    def settle_orphaned(self, reason: str) -> int:
+        """Recover after a process exits, while excluding active runs and paid calls."""
+        with (file_lock(self._lock_path.with_name(".run.lock"), blocking=False),
+              self.paid_request_lock(), self._lock, file_lock(self._lock_path)):
+            pending = self._state()[-1]
+            for data in pending.values():
+                self._close(data, settle=True, reason=reason)
+            return len(pending)
 
     def record_usage(self, usage: UsageRecord, audit: AuditTrail | None = None,
                      *, reservation: str | None = None) -> UsageRecord:

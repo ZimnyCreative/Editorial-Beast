@@ -1,6 +1,7 @@
 """Structural views of untrusted documents. No active content is evaluated."""
 
 import csv
+import html
 import io
 import json
 import re
@@ -11,8 +12,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from xml.etree import ElementTree
 
-from frontier._files import strict_json
-from frontier.safety.guardrails import inspect_data_integrity, inspect_mail_headers
+from frontier.safety.guardrails import inspect_data_integrity, inspect_mail_headers, parse_corpus_json
 
 
 @dataclass
@@ -22,12 +22,20 @@ class Channel:
     url: bool = False
 
 
+@dataclass(frozen=True)
+class VisibleLine:
+    text: str
+    line_start: int
+    line_end: int
+
+
 @dataclass
 class DocumentView:
     text: str = ""
     channels: list[Channel] = field(default_factory=list)
     findings: list[str] = field(default_factory=list)
     anomalies: list[str] = field(default_factory=list)
+    lines: list[VisibleLine] | None = None
 
 
 _VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
@@ -107,7 +115,7 @@ def _matches(element: _Element, selector: str) -> bool:
 
 class _HTMLDocument(HTMLParser):
     def __init__(self):
-        super().__init__(convert_charrefs=True)
+        super().__init__(convert_charrefs=False)
         self.view = DocumentView()
         self.stack = [_Element("")]
         self.stylesheets: list[str] = []
@@ -124,7 +132,9 @@ class _HTMLDocument(HTMLParser):
                 if name == "style":
                     self._inspect_css(value)
                 elif name == "srcdoc":
-                    self.view.channels.extend(_html_view(value).channels)
+                    nested = _html_view(value)
+                    self.view.channels.extend(nested.channels)
+                    self.view.findings.extend(nested.findings)
                 elif name == "srcset":
                     for item in value.split(","):
                         if fields := item.split():
@@ -148,12 +158,23 @@ class _HTMLDocument(HTMLParser):
 
     def handle_comment(self, data):
         self.view.channels.append(Channel("HTML comment", data))
+        if data.strip():
+            self.view.findings.append("concealed HTML comment")
 
     def handle_data(self, data):
-        self.stack[-1].children.append(data)
+        self._add_text(data)
         if self.stack[-1].tag == "style":
             self.stylesheets.append(data)
             self._inspect_css(data)
+
+    def _add_text(self, text):
+        self.stack[-1].children.append((text, self.getpos()[0]))
+
+    def handle_entityref(self, name):
+        self._add_text(html.unescape(f"&{name};"))
+
+    def handle_charref(self, name):
+        self._add_text(html.unescape(f"&#{name};"))
 
     def _inspect_css(self, css):
         for comment in _CSS_COMMENT.finditer(css):
@@ -181,30 +202,68 @@ class _HTMLDocument(HTMLParser):
                       or _hidden_style(style))
             child_style = {key: value for key, value in style.items()
                            if key in {"color", "background", "background-color", "visibility"}}
-            pieces = [child if isinstance(child, str) else render(child, child_style, parent_hidden or hidden)
+            pieces = [([child] if isinstance(child, tuple) else
+                       render(child, child_style, parent_hidden or hidden))
                       for child in element.children]
-            text = "".join(pieces)
-            # Check both adjacency within words and tags that separate words.
+            segments = [segment for piece in pieces for segment in piece]
+            text = "".join(value for value, _ in segments)
+            concealed = hidden and (not parent_hidden or element.tag in _INERT)
             channel = (f"HTML {element.tag} content" if element.tag in _INERT else
-                       "HTML hidden text" if hidden or parent_hidden else "HTML visible text")
-            if not element.tag or (hidden and (not parent_hidden or element.tag in _INERT)):
+                       "HTML hidden text" if concealed else "HTML visible text")
+            if not element.tag or concealed:
                 self.view.channels.append(Channel(channel, text))
                 if any(isinstance(child, _Element) for child in element.children) and len(pieces) > 1:
-                    self.view.channels.append(Channel(channel, " ".join(pieces)))
+                    self.view.channels.append(Channel(
+                        channel, " ".join("".join(value for value, _ in piece) for piece in pieces),
+                    ))
+            if concealed and text.strip():
+                self.view.findings.append(f"concealed {channel}")
             if hidden and not parent_hidden:
-                return "\n"
-            return f"\n{text}\n" if element.tag in _BLOCK else text
+                return [("\n\n", None)] if element.tag in _BLOCK | _INERT else []
+            if element.tag in _BLOCK:
+                return [("\n\n", None), *segments, ("\n\n", None)]
+            return segments
 
-        self.view.text = "\n".join(line for part in render(self.stack[0], {}).splitlines()
-                                   if (line := " ".join(part.split())))
+        self.view.lines = _visible_lines(render(self.stack[0], {}))
+        self.view.text = "\n".join(line.text for line in self.view.lines).strip()
         return self.view
+
+
+def _visible_lines(segments):
+    lines = []
+    pieces = []
+    numbers = []
+    for text, start in segments:
+        for offset, part in enumerate(text.split("\n")):
+            if offset:
+                lines.append(VisibleLine("".join(pieces), min(numbers, default=0),
+                                         max(numbers, default=0)))
+                pieces.clear()
+                numbers.clear()
+            if part:
+                pieces.append(part)
+                if start is not None and part.strip():
+                    numbers.append(start + offset)
+    if pieces:
+        lines.append(VisibleLine("".join(pieces), min(numbers, default=0),
+                                 max(numbers, default=0)))
+    return lines
 
 
 def _html_view(text: str) -> DocumentView:
     parser = _HTMLDocument()
-    parser.feed(text)
-    parser.close()
-    return parser.finish()
+    try:
+        parser.feed(text)
+        if parser.cdata_elem and parser.rawdata:
+            parser.handle_data(parser.rawdata)
+            parser.rawdata = ""
+        elif parser.rawdata.startswith("<!--"):
+            parser.handle_comment(parser.rawdata[4:])
+            parser.rawdata = ""
+        parser.close()
+        return parser.finish()
+    except Exception as error:
+        raise ValueError("Malformed HTML source") from error
 
 
 def _json_channels(value, findings):
@@ -270,7 +329,7 @@ def _mail_view(raw: bytes) -> DocumentView:
                     view.channels.extend(nested.channels)
                     view.findings.extend(nested.findings)
                     view.anomalies.extend(nested.anomalies)
-                    if extension in {".json", ".csv"}:
+                    if extension in {".json", ".jsonl", ".ndjson", ".csv", ".tsv"}:
                         view.anomalies.extend(inspect_data_integrity("attachment", text.encode("utf-8"),
                                                                     f"part{extension}").anomalies)
                     if (content_type in {"text/plain", "text/html"} and not filename
@@ -288,14 +347,18 @@ def document_view(extension: str, raw: bytes, text: str) -> DocumentView:
         return _html_view(text)
     if extension == ".eml":
         return _mail_view(raw)
-    if extension == ".json":
-        data = strict_json(text)
+    if extension in {".json", ".jsonl", ".ndjson"}:
         findings: list[str] = []
-        channels = list(_json_channels(data, findings))
-        channels.append(Channel("decoded JSON", json.dumps(data, ensure_ascii=False)))
-        return DocumentView(text, channels, findings)
-    if extension == ".csv":
-        rows = csv.reader(io.StringIO(text, newline=""), strict=True)
+        anomalies: list[str] = []
+        duplicates = []
+        records = [text] if extension == ".json" else text.splitlines()
+        data = [parse_corpus_json(record, anomalies, duplicates) for record in records]
+        channels = list(_json_channels(data + duplicates, findings))
+        channels.append(Channel("decoded JSON", json.dumps(data + duplicates, ensure_ascii=False)))
+        return DocumentView(text, channels, findings, anomalies)
+    if extension in {".csv", ".tsv"}:
+        delimiter = "\t" if extension == ".tsv" else ","
+        rows = csv.reader(io.StringIO(text, newline=""), strict=True, delimiter=delimiter)
         channels = []
         for row in rows:
             channels.extend(Channel("CSV cell", cell) for cell in row)
@@ -312,7 +375,12 @@ def document_view(extension: str, raw: bytes, text: str) -> DocumentView:
                             for key, value in node.attrib.items())
         channels.append(Channel("XML text", "".join(root.itertext())))
         return DocumentView(" ".join(root.itertext()), channels)
-    channels = _html_view(text).channels if "<" in text else []
     if extension == ".md":
-        channels.extend(Channel("Markdown link", match[1], True) for match in _MARKDOWN_URL.finditer(text))
-    return DocumentView(text, channels)
+        view = _html_view(text) if "<" in text or "&" in text else DocumentView(
+            text, lines=_visible_lines([(text, 1)]),
+        )
+        view.channels.extend(Channel("Markdown link", match[1], True)
+                             for match in _MARKDOWN_URL.finditer(text))
+        return view
+    channels = _html_view(text).channels if "<" in text else []
+    return DocumentView(text, channels, lines=_visible_lines([(text, 1)]))

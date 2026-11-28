@@ -11,6 +11,7 @@ from frontier._files import assert_path_within, directory_fd, open_regular_at, r
 from frontier.safety.budget import ModelPricing
 
 BACKENDS = ("mock", "replay", "gemini-api")
+DEFAULT_GEMINI_HOST = "generativelanguage.googleapis.com"
 DEFAULT_MODEL = "gemini-4-carbon"
 MODEL_NAME = re.compile(r"(?:models/)?[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 _DEFAULT_KEY_FILE = "~/.config/frontier/gemini_api_key"
@@ -96,12 +97,12 @@ class FrontierConfig:
     gemini_api_key: str = field(default="", repr=False, compare=False)
     enable_search_grounding: bool = False
     max_run_cost_usd: float = 1.0
-    max_total_cost_usd: float = 5.0
+    max_total_cost_usd: float = 35.0
     max_run_tokens: int = 120_000
     max_llm_calls: int = 12
     max_steps: int = 40
     step_timeout_sec: float = 90
-    allowed_domains: frozenset[str] = frozenset()
+    allowed_domains: frozenset[str] = frozenset({DEFAULT_GEMINI_HOST})
     state_dir: Path = Path("state")
     output_dir: Path = Path("output")
     traces_dir: Path = Path("traces")
@@ -125,6 +126,8 @@ class FrontierConfig:
             raise ValueError("Unknown FRONTIER_BACKEND")
         if not MODEL_NAME.fullmatch(self.model):
             raise ValueError("Invalid GEMINI_MODEL identifier")
+        if self.thinking_level is None and self.thinking_budget is None:
+            object.__setattr__(self, "thinking_level", "high")
         if self.thinking_level and not re.fullmatch(r"[A-Za-z][A-Za-z_]*", self.thinking_level):
             raise ValueError("Invalid GEMINI_THINKING_LEVEL")
         if self.thinking_budget is not None and (
@@ -172,10 +175,10 @@ class FrontierConfig:
             "gemini_api_key": key, "pricing": pricing,
             "enable_search_grounding": _bool(get("FRONTIER_ENABLE_SEARCH_GROUNDING", "false")),
             "allowed_domains": frozenset(domain.strip().lower() for domain in
-                                         get("FRONTIER_ALLOWED_DOMAINS").split(",") if domain.strip()),
+                                         get("FRONTIER_ALLOWED_DOMAINS", DEFAULT_GEMINI_HOST).split(",") if domain.strip()),
         }
         for name, default, parse in (
-            ("max_run_cost_usd", 1.0, float), ("max_total_cost_usd", 5.0, float),
+            ("max_run_cost_usd", 1.0, float), ("max_total_cost_usd", 35.0, float),
             ("max_run_tokens", 120_000, int), ("max_llm_calls", 12, int),
             ("max_steps", 40, int), ("step_timeout_sec", 90, float),
         ):

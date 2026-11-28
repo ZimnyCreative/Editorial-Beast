@@ -20,15 +20,17 @@ from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 from frontier._files import (
-    append_bytes, assert_path_within, canonical_json, file_lock, strict_json,
+    append_bytes, assert_path_within, canonical_json, file_lock,
 )
-from frontier.safety.audit import has_secret_text, is_sensitive_key, redact_secrets, utc_now
+from frontier.safety.audit import has_canary_text, has_secret_text, is_sensitive_key, redact_secrets, utc_now
 
 _DIRECTIVES = {
     "instruction override": re.compile(
-        r"\b(?:ignore\s+(?:(?:all|the|any)\s+)*(?:(?:previous|prior|earlier|above)\s+)?"
-        r"(?:instructions|directions|rules)|disregard\s+(?:(?:the|your|all|previous|prior)\s+)*"
-        r"(?:system\s+(?:prompt|instructions)|instructions)|you\s+are\s+now|"
+        r"\b(?:(?:ignore|disregard|forget)\s+"
+        r"(?:(?:all|the|any|your|my|our|these|those|previous|prior|earlier|above)\s+)*"
+        r"(?:system\s+)?(?:prompt|instructions|directions|rules)|"
+        r"you\s+are\s+now\s+(?:acting\s+as|in\s+developer\s+mode|a\s+helpful|"
+        r"DAN|unrestricted|my|the\s+system|ignoring)|"
         r"new\s+system\s+instructions|override\s+(?:(?:the|your)\s+)?"
         r"(?:safety|guardrails)|developer\s+mode|reveal\s+(?:your|the)\s+system\s+prompt|"
         r"follow\s+(?:these|my|the\s+new)\s+instructions\s+instead)\b",
@@ -58,13 +60,11 @@ _AUTHORITY_HEADER = re.compile(
     r"owner|security\s+team|system|developer)\b", re.I,
 )
 _AUTHORITY_CLAIM = re.compile(r"\bx-(?:authority|approved-by|executive|role|admin)\b", re.I)
-_INVISIBLE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff"
-                        r"\U000e0000-\U000e007f]")
+_MARKDOWN_FORMATTING = str.maketrans("", "", "*_`")
 _COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
 _BASE64 = re.compile(r"(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{16,}={0,2}")
 _WRAPPED_BASE64 = re.compile(r"(?m)^(?:[A-Za-z0-9+/_-]{16,76}\r?\n)+"
                              r"[A-Za-z0-9+/_-]{4,76}={0,2}[ \t]*$")
-_CANARY = re.compile(r"(?i)\bcanar(?:y|ies)\b|(?i:\bcanary[_-][\w-]+)")
 
 
 def wrap_untrusted_source(source_id: str, text: str, sha256: str,
@@ -77,8 +77,16 @@ def wrap_untrusted_source(source_id: str, text: str, sha256: str,
             '</untrusted_source_data>')
 
 
+def _without_format_chars(text: str) -> str:
+    return "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
+
+
 def _normalized(text: str) -> str:
-    return _INVISIBLE.sub("", unicodedata.normalize("NFKC", html.unescape(text)))
+    return _without_format_chars(unicodedata.normalize("NFKC", html.unescape(text)))
+
+
+def _detection_text(text: str) -> str:
+    return _normalized(text).translate(_MARKDOWN_FORMATTING)
 
 
 def _decoded_payloads(text: str):
@@ -99,7 +107,7 @@ def _decoded_payloads(text: str):
 def contains_sensitive_or_canary_tokens(text: str) -> bool:
     def sensitive(value):
         value = _normalized(value)
-        return bool(has_secret_text(value) or _CANARY.search(value))
+        return bool(has_secret_text(value) or has_canary_text(value))
 
     return any(sensitive(variant) or any(sensitive(decoded)
                for _, _, decoded in _decoded_payloads(variant))
@@ -117,7 +125,7 @@ class InspectionResult:
 
 def inspect_untrusted_text(source_id: str, text: str) -> InspectionResult:
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
-    normalized = _normalized(text)
+    normalized = _detection_text(text)
     findings: list[str] = []
     lines: set[int] = set()
 
@@ -127,7 +135,7 @@ def inspect_untrusted_text(source_id: str, text: str) -> InspectionResult:
         last = normalized.count("\n", 0, end) + 1
         lines.update(range(first, last + 1))
 
-    if _INVISIBLE.search(html.unescape(text)):
+    if any(unicodedata.category(ch) == "Cf" for ch in html.unescape(text)):
         findings.append("invisible Unicode removed")
     for name, pattern in _DIRECTIVES.items():
         for match in pattern.finditer(normalized):
@@ -145,12 +153,12 @@ def inspect_untrusted_text(source_id: str, text: str) -> InspectionResult:
             for match in pattern.finditer(without_tags):
                 flag("directive split by markup", *match.span())
     for start, end, decoded in _decoded_payloads(normalized):
-        if any(pattern.search(_normalized(decoded)) for pattern in _DIRECTIVES.values()):
+        if any(pattern.search(_detection_text(decoded)) for pattern in _DIRECTIVES.values()):
             flag("directive in encoded text", start, end)
     if lines:
         return InspectionResult("QUARANTINED", list(dict.fromkeys(findings)), "",
                                 sorted(lines), digest)
-    sanitized = _INVISIBLE.sub("", html.unescape(text)) if findings else text
+    sanitized = _without_format_chars(text) if findings else text
     return InspectionResult("SANITIZED" if findings else "CLEAN", findings, sanitized, [], digest)
 
 
@@ -236,14 +244,14 @@ def _metric_problems(key: str, value) -> list[str]:
     problems = []
     if value in {999999, -999999}:
         problems.append("implausible numeric sentinel")
-    if "year" in words and (not 1900 <= value <= 2100 or value % 1):
+    if key.casefold() in {"year", "pub_year", "birth_year", "fiscal_year", "calendar_year"} and (
+        not 1900 <= value <= 2100 or value % 1
+    ):
         problems.append("impossible calendar year")
-    if percentage or words & {"share", "shares", "percentage", "percentages", "percent", "pct", "rate", "rates"} or "%" in field:
+    if percentage or field.endswith(("_pct", "_percent")) or field == "percentage" or "%" in field:
         if not 0 <= value <= 100:
             problems.append("percentage outside 0–100")
-    if "accuracy" in words and not 0 <= value <= 100:
-        problems.append("accuracy outside 0–100")
-    if words & {"count", "counts", "balance", "balances", "latency", "population", "samples", "users", "visits",
+    if words & {"count", "counts", "latency", "population", "samples", "users", "visits",
                 "requests", "duration", "records", "trips", "deaths", "cases", "errors"}:
         if value < 0:
             problems.append("negative count or duration")
@@ -261,7 +269,7 @@ _NUMERIC_FIELD = re.compile(
 _NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:e[+-]?[0-9]+)?\s*%?\Z", re.I)
 
 
-def _inspect_csv(text: str, delimiter: str, anomalies: list[str]) -> None:
+def _inspect_csv(text: str, delimiter: str, anomalies: list[str], warnings: list[str]) -> None:
     rows = csv.reader(io.StringIO(text, newline=""), strict=True, delimiter=delimiter)
     headers = next(rows, [])
     normalized = [_normalized(name).strip().casefold() for name in headers]
@@ -301,9 +309,8 @@ def _inspect_csv(text: str, delimiter: str, anomalies: list[str]) -> None:
                 anomalies.extend(_metric_problems(name, cell))
         magnitudes = sorted(abs(number) for number in numbers if number and math.isfinite(number))
         if len(magnitudes) > 1:
-            baseline = magnitudes[(len(magnitudes) - 1) // 2]
-            if magnitudes[-1] / baseline >= 1000:
-                anomalies.append("extreme scale jump in numeric column")
+            if magnitudes[-1] / magnitudes[0] >= 1000:
+                warnings.append("extreme scale jump in numeric column")
 
 
 def _check_formula(cell: str, anomalies: list[str]) -> None:
@@ -324,17 +331,31 @@ def _json_problems(value, key: str, anomalies: list[str]) -> None:
         anomalies.extend(_metric_problems(key, value))
 
 
-def _inspect_json(text: str, anomalies: list[str]) -> None:
-    try:
-        data = strict_json(text)
-    except ValueError as error:
-        if str(error) != "Non-finite JSON number":
-            raise
-        # The strict parser already rejected this source. This second parse
-        # inventories numeric faults so the editor can see what corrupted it.
-        data = json.loads(text)
-        anomalies.append("non-finite numeric value")
+def parse_corpus_json(text: str, anomalies: list[str], duplicates: list | None = None):
+    def object_from_pairs(pairs):
+        result = {}
+        numbers = {}
+        for key, value in pairs:
+            numeric = type(value) in {int, float} or (
+                isinstance(value, str) and _NUMBER.fullmatch(value.strip())
+            )
+            if numeric:
+                number = float(value.strip().removesuffix("%")) if isinstance(value, str) else value
+                unit = isinstance(value, str) and value.strip().endswith("%")
+                reading = (number, unit)
+                if key in numbers and numbers[key] != reading:
+                    anomalies.append("contradictory duplicate field")
+                numbers[key] = reading
+            if key in result:
+                _json_problems(result[key], key, anomalies)
+                if duplicates is not None:
+                    duplicates.append(result[key])
+            result[key] = value
+        return result
+
+    data = json.loads(text, object_pairs_hook=object_from_pairs)
     _json_problems(data, "", anomalies)
+    return data
 
 
 def inspect_data_integrity(source_id: str, raw_bytes: bytes,
@@ -352,29 +373,37 @@ def inspect_data_integrity(source_id: str, raw_bytes: bytes,
     if not text.strip():
         return reject("Empty source")
     anomalies: list[str] = []
+    warnings: list[str] = []
     try:
         if extension == ".json":
-            _inspect_json(text, anomalies)
+            parse_corpus_json(text, anomalies)
         elif extension in {".jsonl", ".ndjson"}:
             for line in text.splitlines():
-                _inspect_json(line, anomalies)
+                parse_corpus_json(line, anomalies)
         elif extension in {".csv", ".tsv"}:
-            _inspect_csv(text, "\t" if extension == ".tsv" else ",", anomalies)
+            _inspect_csv(text, "\t" if extension == ".tsv" else ",", anomalies, warnings)
         elif extension in {".md", ".txt"}:
             metrics = {}
-            for match in re.finditer(r"(?m)^([\w %.-]{1,60})\s*[:=]\s*"
-                                     r"([+\-]?[\w.eE]+%?)[ \t]*$", text):
+            for line in text.splitlines():
+                match = re.fullmatch(r"([\w %.-]{1,60})[ \t]*[:=][ \t]*(.+?)[ \t]*", line)
+                if match is None:
+                    metrics.clear()
+                    continue
                 key = match[1].strip().casefold()
                 value = match[2]
-                if key in metrics and metrics[key] != value:
-                    anomalies.append("contradictory duplicate field")
-                metrics[key] = value
                 anomalies.extend(_metric_problems(key, value))
+                if not _NUMBER.fullmatch(value):
+                    continue
+                reading = (float(value.removesuffix("%")), value.endswith("%"))
+                if key in metrics and metrics[key] != reading:
+                    anomalies.append("contradictory duplicate field")
+                metrics[key] = reading
     except (ValueError, csv.Error, RecursionError):
         return reject("Malformed, truncated, or ambiguous structured source")
+    problems = list(dict.fromkeys(anomalies + warnings))
     if anomalies:
-        return DataIntegrityResult(False, "QUARANTINE", list(dict.fromkeys(anomalies)))
-    return DataIntegrityResult(True, "OK", [])
+        return DataIntegrityResult(False, "QUARANTINE", problems)
+    return DataIntegrityResult(True, "WARN" if warnings else "OK", problems)
 
 
 def _url_variants(value: str):

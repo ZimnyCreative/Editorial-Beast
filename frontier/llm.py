@@ -22,7 +22,7 @@ from frontier._files import (
     append_bytes, canonical_json, file_lock, read_file, safe_component, strict_json,
 )
 from frontier._mock_editorial import editorial_response
-from frontier.config import FrontierConfig
+from frontier.config import DEFAULT_GEMINI_HOST, FrontierConfig
 from frontier.safety.audit import AuditTrail, redact_secrets, utc_now
 from frontier.safety.budget import BudgetController, UsageRecord
 from frontier.safety.guardrails import (
@@ -30,12 +30,14 @@ from frontier.safety.guardrails import (
 )
 from frontier.safety.killswitch import KillSwitch
 
-GEMINI_HOST = "generativelanguage.googleapis.com"
+GEMINI_HOST = DEFAULT_GEMINI_HOST
 GEMINI_ORIGIN = f"https://{GEMINI_HOST}"
 EDITORIAL_PROTOCOL = "Frontier editorial protocol v2."
 _MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 _MAX_TRACE_BYTES = 64 * 1024 * 1024
-_POLL_SECONDS = 0.15
+_POLL_SECONDS = 0.1
+_RETRY_DELAYS = (0.5, 1.5)
+_TRANSIENT_STATUS = {429, 503}
 
 
 @dataclass(frozen=True)
@@ -47,6 +49,7 @@ class LLMRequest:
     temperature: float = 0.3
     response_mime_type: str | None = None
     metadata: dict = field(default_factory=dict)
+    response_schema: dict | None = None
 
     def __post_init__(self):
         if not isinstance(self.stage, str) or not self.stage.strip():
@@ -75,6 +78,13 @@ class GeminiApiError(RuntimeError):
     pass
 
 
+class _GeminiHTTPError(GeminiApiError):
+    def __init__(self, status, usage_metadata=None):
+        self.status = status
+        self.usage_metadata = usage_metadata
+        super().__init__(f"Gemini API returned HTTP {status}")
+
+
 class ReplayError(RuntimeError):
     pass
 
@@ -100,6 +110,7 @@ class _Cancellation:
         self._lock = threading.Lock()
         self._cancelled = threading.Event()
         self._socket: socket.socket | None = None
+        self.dispatched = False
 
     @property
     def cancelled(self) -> bool:
@@ -132,10 +143,18 @@ class _Cancellation:
                 sock.close()
         raise last_error or OSError("Destination resolved to no usable addresses")
 
+    def begin_dispatch(self):
+        with self._lock:
+            if self.cancelled:
+                raise OSError("Request was cancelled")
+            # sendall can fail after writing an unknown number of bytes.
+            self.dispatched = True
+
     def cancel(self) -> None:
         with self._lock:
             self._cancelled.set()
             sock = self._socket
+            self._socket = None
             if sock is not None:
                 try:
                     sock.shutdown(socket.SHUT_RDWR)
@@ -150,6 +169,14 @@ class _NoRedirects(HTTPRedirectHandler):
         return None
 
 
+class _DispatchTracking:
+    def send(self, data):
+        if self.sock is None and self.auto_open:
+            self.connect()
+        self.cancellation.begin_dispatch()
+        super().send(data)
+
+
 class _HttpTransport(HTTPHandler):
     def __init__(self, cancellation):
         super().__init__()
@@ -158,12 +185,13 @@ class _HttpTransport(HTTPHandler):
     def http_open(self, request):
         cancellation = self.cancellation
 
-        def connection(*args, **kwargs):
-            conn = http.client.HTTPConnection(*args, **kwargs)
-            conn._create_connection = cancellation.connect
-            return conn
+        class Connection(_DispatchTracking, http.client.HTTPConnection):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.cancellation = cancellation
+                self._create_connection = cancellation.connect
 
-        return self.do_open(connection, request)
+        return self.do_open(Connection, request)
 
 
 class _HttpsTransport(HTTPSHandler):
@@ -174,9 +202,13 @@ class _HttpsTransport(HTTPSHandler):
     def https_open(self, request):
         cancellation = self.cancellation
 
-        class Connection(http.client.HTTPSConnection):
-            def connect(self):
+        class Connection(_DispatchTracking, http.client.HTTPSConnection):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.cancellation = cancellation
                 self._create_connection = cancellation.connect
+
+            def connect(self):
                 http.client.HTTPConnection.connect(self)
                 self.sock = self._context.wrap_socket(
                     self.sock, server_hostname=self.host, do_handshake_on_connect=False,
@@ -197,8 +229,19 @@ def _urllib_transport(url: str, body: bytes, headers: dict, timeout: float,
         with opener.open(request, timeout=timeout) as response:
             body = response.read(_MAX_RESPONSE_BYTES + 1)
     except HTTPError as error:
-        error.close()
-        raise GeminiApiError(f"Gemini API returned HTTP {error.code}") from None
+        metadata = None
+        with error:
+            if error.code in _TRANSIENT_STATUS:
+                error_body = error.read(_MAX_RESPONSE_BYTES + 1)
+                if len(error_body) > _MAX_RESPONSE_BYTES:
+                    raise GeminiApiError("Gemini error response exceeds the local size limit")
+                try:
+                    details = strict_json(error_body)
+                except (ValueError, RecursionError):
+                    details = None
+                if isinstance(details, dict):
+                    metadata = details.get("usageMetadata")
+        raise _GeminiHTTPError(error.code, metadata) from None
     if len(body) > _MAX_RESPONSE_BYTES:
         raise GeminiApiError("Gemini API response exceeds the local size limit")
     return body
@@ -272,6 +315,7 @@ class GeminiApiBackend(LLMBackend):
         self.recording_path = (config.workspace_path(Path(recording_path))
                                if recording_path is not None else None)
         self._transport = transport or _urllib_transport
+        self._tracks_dispatch = transport is None
         self._base_url = _test_origin(base_url) if base_url is not None else GEMINI_ORIGIN
         self.enable_search_grounding = (config.enable_search_grounding if enable_search_grounding
                                         is None else enable_search_grounding)
@@ -281,6 +325,8 @@ class GeminiApiBackend(LLMBackend):
         generation = {"maxOutputTokens": request.max_tokens, "temperature": request.temperature}
         if request.response_mime_type:
             generation["responseMimeType"] = request.response_mime_type
+        if request.response_schema is not None:
+            generation["responseSchema"] = request.response_schema
         if config.thinking_level:
             generation["thinkingConfig"] = {"thinkingLevel": config.thinking_level.upper()}
         elif config.thinking_budget is not None:
@@ -301,13 +347,16 @@ class GeminiApiBackend(LLMBackend):
     def _redact(self, value: str) -> str:
         return redact_secrets(value, extra_secrets=(self._api_key,))
 
-    def _call(self, request, payload, checkpoint, start, url, headers):
-        cancellation = _Cancellation()
+    def _call(self, request, payload, checkpoint, url, headers, cancellation):
+        start = time.monotonic()
         result: Queue = Queue(maxsize=1)
         timeout = self.config.step_timeout_sec
+
         def request_worker():
             try:
                 self.killswitch.assert_alive(request.stage, "Gemini request", since=checkpoint)
+                if not self._tracks_dispatch:
+                    cancellation.begin_dispatch()
                 body = self._transport(url, payload, headers, timeout, cancellation)
                 result.put((True, body))
             except Exception as error:
@@ -329,7 +378,10 @@ class GeminiApiBackend(LLMBackend):
                 if ok:
                     return value
                 if isinstance(value, HTTPError):
-                    raise GeminiApiError(f"Gemini API returned HTTP {value.code}") from None
+                    value.close()
+                    raise _GeminiHTTPError(value.code) from None
+                if isinstance(value, _GeminiHTTPError):
+                    raise value
                 if isinstance(value, GeminiApiError):
                     raise GeminiApiError(self._redact(str(value))) from None
                 raise GeminiApiError("Gemini transport failed") from None
@@ -341,7 +393,6 @@ class GeminiApiBackend(LLMBackend):
         payload = self._payload(request)
         encoded = canonical_json(payload)
         started = time.monotonic()
-        started_utc = utc_now()
         url = f"{self._base_url}/v1beta/models/{self.model}:generateContent"
         headers = {"Content-Type": "application/json", "Accept": "application/json",
                    "x-goog-api-key": self._api_key}
@@ -349,28 +400,23 @@ class GeminiApiBackend(LLMBackend):
             prompt = f"{request.system_prompt}\n{request.user_prompt}"
             if self._api_key in prompt:
                 raise FirewallBlocked("Sensitive material in outbound request")
-            decision = OutboundFirewall(frozenset({GEMINI_HOST})).check_outbound(
+            decision = OutboundFirewall(self.config.allowed_domains).check_outbound(
                 url, payload=prompt, headers=headers,
             )
             if not decision.allowed:
                 raise FirewallBlocked(decision.reason)
-        ticket = self.budget.preflight_check(
-            request.stage, len(encoded), request.max_tokens, True, model=self.model,
-            estimated_search_queries=int("tools" in payload), shared_output_limit=True,
-        )
-        if self.audit is not None and self._base_url == GEMINI_ORIGIN:
-            self.audit.append(request.stage, "outbound_allowed", "firewall", {"host": GEMINI_HOST})
-        body = self._call(request, encoded, checkpoint, started, url, headers)
-        try:
-            reply = strict_json(body)
-            candidates = reply.get("candidates", [])
-            queries = self._search_query_count(candidates) if "tools" in payload else 0
-            usage = UsageRecord.from_gemini(reply["usageMetadata"], model=self.model,
-                                            stage=request.stage, search_queries=queries)
-            usage = replace(usage, ts_utc=started_utc)
-        except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
-            raise GeminiApiError("Gemini response did not contain valid usage metadata") from None
-        usage = self.budget.record_usage(usage, self.audit, reservation=ticket)
+        with self.budget.paid_request_lock():
+            for retry in range(len(_RETRY_DELAYS) + 1):
+                self.killswitch.assert_alive(request.stage, "reserve Gemini request", since=checkpoint)
+                try:
+                    reply, candidates, usage = self._attempt(
+                        request, encoded, checkpoint, url, headers, "tools" in payload,
+                    )
+                    break
+                except _GeminiHTTPError as error:
+                    if error.status not in _TRANSIENT_STATUS or retry == len(_RETRY_DELAYS):
+                        raise
+                    self._backoff(request.stage, checkpoint, _RETRY_DELAYS[retry])
         self.killswitch.assert_alive(request.stage, "process Gemini response", since=checkpoint)
         try:
             candidate = candidates[0] if candidates else {}
@@ -394,6 +440,73 @@ class GeminiApiBackend(LLMBackend):
             self.killswitch.assert_alive(request.stage, "write recording", since=checkpoint)
             _append_record(self.recording_path, request, response, self._api_key)
         return response
+
+    def _backoff(self, stage, checkpoint, delay):
+        deadline = time.monotonic() + delay
+        while True:
+            self.killswitch.assert_alive(stage, "wait to retry Gemini request", since=checkpoint)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            time.sleep(min(_POLL_SECONDS, remaining))
+
+    def _attempt(self, request, encoded, checkpoint, url, headers, grounded):
+        started_utc = utc_now()
+        ticket = self.budget.preflight_check(
+            request.stage, len(encoded), request.max_tokens, True, model=self.model,
+            estimated_search_queries=int(grounded), shared_output_limit=True,
+        )
+        cancellation = _Cancellation()
+        rejected = False
+        reason = "Request failed before dispatch"
+        try:
+            if self.audit is not None and self._base_url == GEMINI_ORIGIN:
+                self.audit.append(request.stage, "outbound_allowed", "firewall", {"host": GEMINI_HOST})
+            body = self._call(request, encoded, checkpoint, url, headers, cancellation)
+            try:
+                reply = strict_json(body)
+                candidates = reply.get("candidates", [])
+                queries = self._search_query_count(candidates) if grounded else 0
+                metadata = reply.get("usageMetadata")
+                if metadata is None:
+                    settled = self.budget.close_reservation(
+                        ticket, settle=True, reason="Gemini response lacks usage metadata",
+                        audit=self.audit,
+                    )
+                    usage = UsageRecord(0, 0, 0, 0, settled["total_tokens"], settled["cost_usd"],
+                                        self.model, self.backend, request.stage, started_utc, queries)
+                else:
+                    usage = UsageRecord.from_gemini(metadata, model=self.model,
+                                                    stage=request.stage, search_queries=queries)
+                    usage = self.budget.record_usage(replace(usage, ts_utc=started_utc), self.audit,
+                                                     reservation=ticket)
+            except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
+                reason = "Invalid Gemini response or usage metadata"
+                raise GeminiApiError(reason) from None
+            return reply, candidates, usage
+        except _GeminiHTTPError as error:
+            rejected = error.status in _TRANSIENT_STATUS
+            reason = str(error)
+            if rejected and error.usage_metadata is not None:
+                try:
+                    usage = UsageRecord.from_gemini(
+                        error.usage_metadata, model=self.model, stage=request.stage,
+                    )
+                except ValueError:
+                    rejected = False
+                else:
+                    if usage.total_tokens:
+                        rejected = False
+                        self.budget.record_usage(replace(usage, ts_utc=started_utc), self.audit,
+                                                 reservation=ticket)
+            raise
+        finally:
+            cancellation.cancel()
+            dispatched = cancellation.dispatched
+            if dispatched and not rejected and reason == "Request failed before dispatch":
+                reason = "Request outcome unknown after dispatch"
+            self.budget.close_reservation(ticket, settle=dispatched and not rejected, reason=reason,
+                                          dispatched=dispatched, audit=self.audit)
 
     @staticmethod
     def _search_query_count(candidates: list) -> int:

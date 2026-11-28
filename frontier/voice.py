@@ -2,10 +2,13 @@
 
 import html
 import re
+from collections.abc import Mapping, Set
 from dataclasses import dataclass
 
 _WORD = re.compile(r"\b\w+(?:[’'-]\w+)*\b")
-_QUOTE = re.compile(r'"([^"]+)"|“([^”]+)”|‘(.+?)’(?!\w)', re.S)
+_QUOTE = re.compile(r"""“([^”]+)”|"([^"]+)"|‘(.+?)’(?!\w)|(?<!\w)'([^\n]+?)'(?!\w)""", re.S)
+_QUOTE_CITATIONS = re.compile(r"[.,]?[ \t]*((?:\[S\d{3,}\][ \t]*)+)")
+_SOURCE_ID = re.compile(r"\[(S\d{3,})\]")
 _BLOCK = re.compile(r"^\s*(?:[-+*]\s|\d+[.)]\s|>\s|\||```|~~~)")
 _BANNED = (
     r"\b(?:delv(?:e[sd]?|ing)|tapestr(?:y|ies)|testament|landscapes?|realms?|pivotal|"
@@ -46,28 +49,30 @@ def prose_issues(body: str) -> list[str]:
     return issues
 
 
-def audit_editorial_draft(draft_md: str, verified_quotes: list[str]) -> VoiceAuditResult:
+def audit_editorial_draft(draft_md: str,
+                          verified_quotes: Mapping[str, Set[str]]) -> VoiceAuditResult:
     draft_md = html.unescape(draft_md).replace(r'\"', '"')
     body = _FOOTER.split(draft_md, maxsplit=1)[0]
     violations = []
     warnings = []
-    verified_count = 0
+    verified_matches = set()
     unverified = []
-    for match in _QUOTE.finditer(draft_md):
+    for match in _QUOTE.finditer(body):
         quoted = next(group for group in match.groups() if group is not None)
-        if any(quoted in verified for verified in verified_quotes):
-            verified_count += 1
-        elif len(quoted) >= 24:
+        citations = _QUOTE_CITATIONS.match(body, match.end())
+        source_ids = _SOURCE_ID.findall(citations[1]) if citations else []
+        if source_ids and all(quoted in verified_quotes.get(source, ()) for source in source_ids):
+            verified_matches.add(match.start())
+        elif source_ids or len(quoted) >= 12 or len(_WORD.findall(quoted)) >= 3:
             unverified.append(quoted)
             violations.append(f"HARD: Unverified quotation: {quoted}")
+    verified_count = len(verified_matches)
+    missing_quote = any(verified_quotes.values()) and not verified_count
+    if missing_quote:
+        violations.append("HARD: Include at least one verified whole-sentence quotation with its source citation.")
 
     prose = "\n".join(line for line in body.splitlines() if not line.lstrip().startswith("#"))
-    # Quoting an evidenced phrase does not make its wording the author's tic.
-    author_text = _QUOTE.sub(
-        lambda match: " " if any(next(group for group in match.groups() if group is not None)
-                                 in verified for verified in verified_quotes) else match[0],
-        body,
-    )
+    author_text = _QUOTE.sub(lambda match: " " if match.start() in verified_matches else match[0], body)
     slop = [match[0] for match in _CLICHES.finditer(author_text)]
     violations.extend(f"Slop: {text}" for text in dict.fromkeys(slop))
     paragraphs = [part.strip() for part in re.split(r"\n\s*\n", prose)
@@ -125,5 +130,6 @@ def audit_editorial_draft(draft_md: str, verified_quotes: list[str]) -> VoiceAud
         "overcorrection_balance": balance,
     }
     score = sum(dimensions.values())
-    return VoiceAuditResult(score, 50, score >= 35 and not unverified, dimensions, violations,
+    return VoiceAuditResult(score, 50, score >= 35 and not unverified and not missing_quote,
+                            dimensions, violations,
                             warnings, verified_count, unverified)

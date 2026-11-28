@@ -32,11 +32,24 @@ _SECRET_VALUE = re.compile(
 _SECRET_ASSIGNMENT = re.compile(
     r"""(?<![\w-])(?:api[_ -]?key|gemini_api_key|x-goog-api-key|"""
     r"""(?:access[_ -]?)?token|(?:client[_ -]?)?secret|password|"""
-    r"""authorization|cookie)["']?\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;]+)""",
+    r"""authorization|cookie)["']?[ \t]*[:=][ \t]*"""
+    r"""(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^\s,;]+))""",
     re.IGNORECASE,
 )
-_CANARY_VALUE = re.compile(r"\bcanar(?:y|ies)(?:[-_:][\w-]+|\s*[:=]\s*\S+)?\b",
-                           re.IGNORECASE)
+_CREDENTIAL = re.compile(r"[A-Za-z0-9._~+/=-]{12,}\Z")
+_CANARY_VALUE = re.compile(
+    r"\b(?:AGW-CANARY-[A-Za-z0-9_-]+|CANARY[_-][A-Za-z0-9_-]{4,}|"
+    r"canary_token[ \t]*[:=][ \t]*\S+)", re.IGNORECASE,
+)
+
+
+def _credential_assignment(match) -> bool:
+    value = next(group for group in match.groups() if group is not None)
+    return bool(_CREDENTIAL.fullmatch(value) or _SECRET_VALUE.search(value))
+
+
+def has_canary_text(value: str) -> bool:
+    return bool(_CANARY_VALUE.search(value))
 
 
 def utc_now() -> str:
@@ -48,7 +61,9 @@ def is_sensitive_key(key: str) -> bool:
 
 
 def has_secret_text(value: str) -> bool:
-    return bool(_SECRET_VALUE.search(value) or _SECRET_ASSIGNMENT.search(value))
+    return bool(_SECRET_VALUE.search(value) or any(
+        _credential_assignment(match) for match in _SECRET_ASSIGNMENT.finditer(value)
+    ))
 
 
 def redact_secrets(obj, *, extra_secrets: tuple[str, ...] = ()):
@@ -66,9 +81,11 @@ def redact_secrets(obj, *, extra_secrets: tuple[str, ...] = ()):
         for secret in extra_secrets:
             if secret:
                 obj = obj.replace(secret, REDACTED)
-        obj = _SECRET_VALUE.sub(REDACTED, obj)
-        obj = _SECRET_ASSIGNMENT.sub(REDACTED, obj)
-        return _CANARY_VALUE.sub(REDACTED, obj)
+        obj = _CANARY_VALUE.sub(REDACTED, obj)
+        obj = _SECRET_ASSIGNMENT.sub(
+            lambda match: REDACTED if _credential_assignment(match) else match[0], obj,
+        )
+        return _SECRET_VALUE.sub(REDACTED, obj)
     return obj
 
 
@@ -163,7 +180,9 @@ class AuditTrail:
     def head_hash(self) -> str:
         return self.read_verified()[0].head_hash
 
-    def read_verified(self) -> tuple[AuditVerificationResult, list[dict]]:
+    def read_verified(self, *, lock=True) -> tuple[AuditVerificationResult, list[dict]]:
+        if not lock:
+            return _scan(self.path)
         with self._lock, file_lock(_lock_path(self.path)):
             return _scan(self.path)
 

@@ -10,8 +10,9 @@ from dataclasses import asdict
 from pathlib import Path
 
 from frontier.config import BACKENDS, FrontierConfig
-from frontier.pipeline import FrontierPipeline
+from frontier.pipeline import FrontierPipeline, verify_packet
 from frontier.safety.audit import AuditVerificationResult, GENESIS, redact_secrets, verify_audit_log
+from frontier.safety.budget import BudgetController, ModelPricing
 from frontier.safety.killswitch import KillSwitch
 from frontier.safety.monitor import LiveMonitor, MonitorServer
 from frontier.trap_runner import run_trap_suite
@@ -63,6 +64,13 @@ def _parser():
     verify = subcommands.add_parser("verify-audit", help="Verify a local SHA-256 audit chain")
     verify.add_argument("trace", type=Path)
     verify.add_argument("--json", action="store_true")
+    packet = subcommands.add_parser("verify-packet", help="Verify a private packet and its audit chain")
+    packet.add_argument("output_run_dir", type=Path)
+    budget = subcommands.add_parser("budget", help="Manage the local paid spend ledger")
+    budget_subcommands = budget.add_subparsers(dest="budget_command", required=True)
+    settle = budget_subcommands.add_parser("settle", help="Charge the reserved amount for orphaned requests")
+    settle.add_argument("--state-dir", type=Path, default=Path("state"))
+    settle.add_argument("--reason", default="Operator recovered orphaned reservation")
     return parser
 
 
@@ -164,6 +172,16 @@ def main(argv=None) -> int:
                 for reason in result.errors:
                     print(_safe_text(reason), file=sys.stderr)
             return 0 if result.ok else 1
+
+        if args.command == "verify-packet":
+            verify_packet(args.output_run_dir.absolute())
+            print("VERIFIED · packet artifacts and audit chain")
+            return 0
+        if args.command == "budget":
+            ledger = BudgetController(args.state_dir, "operator", 0, 0, 0, 0, ModelPricing(0, 0, 0, 0))
+            count = ledger.settle_orphaned(_safe_text(args.reason))
+            print(f"Settled {count} orphaned paid reservation(s)")
+            return 0
 
         kill = KillSwitch(args.state_dir, Path.cwd())
         if args.command == "kill":

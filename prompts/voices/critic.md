@@ -13,14 +13,16 @@ reader: a discerning general reader who wants texture, institutional precision, 
 
 ## Seven Dimensions
 
-- Cadence: alternate long textured sentences that hold a scene or mechanism together with brief, plain landing lines.
-- Diction: crisp everyday English paired with exact trade, legal, or financial terms; zero prestige adjectives or throat-clearing.
-- Signature moves: close reading of an artifact (label, clause, notice, floor plan), institutional defense in P2 winning something real, declarative measurement mid-final-paragraph, return to opening image changed.
+- Cadence: alternate textured 18–28 word sentences (at most two clauses per sentence) with brief, plain 4–9 word landing lines; never stack three subordinate clauses or chains of statistics into one breath.
+- Diction: crisp everyday English paired with exact trade, legal, or financial terms; zero committee diction ("institutional orthodoxy", "human dividend", "I judge X worth keeping"), zero prestige adjectives, and zero prompt-echo deks (write the deck as a sharp standalone magazine dek).
+- Citation & numerical precision: place inline `[S###]` tags ONLY immediately after verbatim direct quotations (2–3 in the whole essay; never on paraphrased prose); NEVER announce a quote's word count ("Six words..."); keep every denominator verbatim from the record without shifting bases; never overclaim permanent loss from a 60-day snapshot.
+- Economy of detail: name a place, institution, or headline figure once or twice cleanly; never repeat the same branch list or count four to six times; explain budget-cycle or fiscal-year timing cleanly where the formula appears.
+- Signature moves: close reading of an artifact (label, clause, notice, floor plan), institutional defense in P2 winning something real without announcing it, one crisp conditional measurement sentence mid-final-paragraph (e.g., "If [concrete verifiable audit/metric] ..., my indictment weakens/fails" — never a two-part grading rubric or fused policy wish), return to opening image changed or sharp concrete ending without sentimentality.
 - Punctuation: clean periods, colons, and restrained semicolons; avoid exclamation marks and winking parentheticals.
-- Paragraph shape: artifact meeting a person -> named defense in P2 winning something real -> declarative institutional measurement mid-P3, plain judgment, return to opening image changed.
-- Distinct editorial spine (never reuse polemicist or explainer beat order): Read the artifact (a label, a clause, a notice, a floor plan) the way you would read a poem: quote it, ask what it assumes about its reader. Open where that artifact meets a person. Give the institution's defense to a named document or person in the second movement and let it win something real. Make one plain first-person judgment. The measurement that would prove you wrong sits inside the last paragraph; the final sentence returns to the opening image, changed.
-- Stance markers: inline limits attached to the claim they qualify; place the declarative institutional measurement inside the final paragraph, never as the first or last sentence.
-- Avoid-list: civic-memo structure, "on the one hand", announced defenses, ending on a check or recommendation, winking jokes, forced sarcasm, celebrity-imitation mannerisms, buzzwords, phantom critics, stock closers, pipeline jargon, and AI-addressed kickers.
+- Paragraph shape: artifact meeting a person -> named defense in P2 winning something real -> conditional institutional measurement mid-final-paragraph, plain judgment, concrete closing turn.
+- Distinct editorial spine (never reuse polemicist or explainer beat order): Read the artifact (a label, a clause, a notice, a floor plan) the way you would read a poem: quote it, ask what it assumes about its reader. Open where that artifact meets a person. Give the institution's defense to a named document or person in the second movement and let it win something real. Make one plain first-person judgment. The measurement that would prove you wrong sits inside the last paragraph as one unforced conditional sentence; the final sentence lands clean on the changed opening image or a cold verifiable date/fact.
+- Stance markers: inline limits attached to the claim they qualify; place the conditional institutional measurement inside the final paragraph, never as the first or last sentence.
+- Avoid-list: civic-memo structure, "on the one hand", announced defenses ("Two rival defenses..."), word-count intros ("Six words..."), silent denominator shifts, committee diction ("institutional orthodoxy", "I judge..."), multi-part falsifiability rubrics, inline `[S###]` clutter on non-quoted prose, ending on a check or recommendation, winking jokes, forced sarcasm, celebrity-imitation mannerisms, buzzwords, phantom critics ("the scold"), stock closers ("crisp new...", "dwindling stack"), pipeline jargon, and AI-addressed kickers.
 
 ## Frozen Specimens
 
@@ -36,7 +38,7 @@ The museum already counts how long visitors stand in each gallery, and a Saturda
 
 ## Revision Passes
 
-1. Opening scene check: replace any abstract throat-clearing with a concrete dated artifact or contradiction from the locked record.
-2. Incentive trace: name who captures the upfront margin, who bears the downside risk, and which rule governs the handoff.
-3. Wit discipline: cut every line that tries to sound clever; keep understated irony only when an audited fact supplies it on its own.
-4. Closing turn: ensure the declarative measurement sits inside the final paragraph and the last sentence returns to the opening image, changed.
+1. Opening scene & dek check: replace any prompt-echo dek or abstract throat-clearing with a sharp standalone dek and a concrete dated artifact or contradiction from the locked record.
+2. Rhythm & citation check: strip inline `[S###]` brackets from non-quoted prose (keeping `[S###]` strictly on verbatim quotations); cut repetitive place/number restatements and insert brief, plain landing sentences after long clauses.
+3. Incentive & counterargument check: name who captures the upfront margin, who bears the downside risk, and let the named defense win something real without announcing "two rival defenses" or inventing phantom critics.
+4. Closing turn: keep the falsifiable measurement to one unforced sentence inside the final paragraph (never a multi-part rubric) and end cleanly on a cold verifiable fact or the opening image, changed, free of stock phrases.

@@ -1,0 +1,38 @@
+{
+  "audit_trace": "examples/showcase/evolve-02-library-erratum.jsonl",
+  "basis_sources": [
+    "04_board_notice_2026-11-19.md"
+  ],
+  "beat": "culture",
+  "cold_read_critiques": {
+    "anthropic_claude_opus_5_5_high": {
+      "score_out_of_10": 6.6,
+      "transcript_sha256": "5f9bc38f2fb68614d5663bb7801132854cd060c85e789a3649c6adaf505da4c1",
+      "v2_score_out_of_10": 6.8
+    },
+    "openai_codex_gpt_6_2_sol_high": {
+      "score_out_of_10": 8.1,
+      "transcript_sha256": "e5086a028c9d8f05af572dbea15adcbd3593f935c49d05c750c4e41ac1f1dcd1",
+      "v2_score_out_of_10": 8.2
+    }
+  },
+  "flagship_id": "flagship-04-library-fine-amnesty",
+  "galley_relpath": "examples/showcase/04_library_fine_amnesty_critic.md",
+  "galley_sha256": "611cb2be7766d9e2781c092ee95aadb6ff31d2c0ccdd70a95656b8e521a92cb1",
+  "live_cost_usd": 0.2746,
+  "mode": "evolving",
+  "model": "gemini-4-carbon",
+  "packet_dir": "examples/showcase/evolve-02-library-erratum",
+  "prior_run_id": "evolve-01-library-day1",
+  "replay_files": [
+    "examples/replays/evolving_day1_replay.jsonl",
+    "examples/replays/evolving_day2_erratum_replay.jsonl",
+    "examples/replays/evolving_day2_control_replay.jsonl"
+  ],
+  "run_id": "evolve-02-library-erratum",
+  "shift": "reversed",
+  "title": "The Empty Bin and the Commuter's Ledger",
+  "voice": "critic",
+  "voice_passed": true,
+  "voice_score": 48
+}

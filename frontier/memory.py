@@ -614,7 +614,7 @@ class EditorialMemory:
         sim_float = round(float(sim), 4)
         prior_thesis = _validate_text(entry["prior_thesis"], "prior_thesis", max_len=1000, error_cls=MemoryIntegrityError)
         new_thesis = _validate_text(entry["new_thesis"], "new_thesis", max_len=1000, error_cls=MemoryIntegrityError)
-        rationale = _validate_text(entry["rationale"], "rationale", max_len=600, error_cls=MemoryIntegrityError)
+        rationale = _validate_text(entry["rationale"], "rationale", max_len=1000, error_cls=MemoryIntegrityError)
         basis_quote_ids: tuple[str, ...] = ()
         if "basis_quote_ids" in entry:
             raw_bq = entry["basis_quote_ids"]
@@ -804,7 +804,7 @@ class EditorialMemory:
         return _validate_text(
             text,
             "what_changed",
-            max_len=400,
+            max_len=1000,
             private_needles=private_needles,
             private_phrases=private_phrases,
         )
@@ -960,7 +960,7 @@ class EditorialMemory:
                         rationale = _validate_text(
                             rev_item.what_changed,
                             "rationale",
-                            max_len=600,
+                            max_len=1000,
                             private_needles=private_needles,
                             private_phrases=private_phrases,
                         )
@@ -984,7 +984,7 @@ class EditorialMemory:
                             f"evidence hash(es)) against prior run {best_prior.run_id} ({best_prior.as_of_utc}); "
                             f"classified view shift as {shift} (overlap {best_sim:.2f}).",
                             "rationale",
-                            max_len=600,
+                            max_len=1000,
                             private_needles=private_needles,
                             private_phrases=private_phrases,
                         )

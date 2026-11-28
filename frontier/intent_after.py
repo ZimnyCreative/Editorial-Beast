@@ -315,42 +315,80 @@ class GeminiDecisionClient:
         if not decision.allowed:
             raise _FirewallBlocked(decision.reason)
 
+        parsed = _urlsplit(self.endpoint_url)
+        host = (parsed.hostname or "").lower()
+        is_paid = not (parsed.scheme == "http" and host in {"127.0.0.1", "localhost"})
+
+        from contextlib import nullcontext as _nullcontext
+        from frontier.safety.budget import UsageRecord as _UsageRecord
+
         ticket = None
-        if self._budget is not None:
-            est_tokens = (len(encoded) + 2) // 3
-            ticket = self._budget.preflight_check("intent_after", est_tokens, 64, False)
-        try:
-            handlers = [_ProxyHandler({}), _DecisionNoRedirects()]
-            if self.endpoint_url.startswith("https://"):
-                handlers.append(_HTTPSHandler(context=_ssl.create_default_context()))
-            opener = _build_opener(*handlers)
-            req = _Request(self.endpoint_url, data=encoded, headers=headers, method="POST")
+        dispatched = False
+        recorded = False
+        reason = "Request failed before dispatch"
+        est_tokens = (len(encoded) + 2) // 3
+        lock_ctx = (
+            self._budget.paid_request_lock()
+            if (self._budget is not None and is_paid) else _nullcontext()
+        )
+        with lock_ctx:
+            if self._budget is not None:
+                ticket = self._budget.preflight_check(
+                    "intent_after", est_tokens, 64, is_paid, model=self.model, audit=self._audit,
+                )
             try:
-                with opener.open(req, timeout=self.timeout_sec) as resp:
-                    raw = resp.read(512 * 1024 + 1)
-            except _HTTPError as error:
-                error.close()
-                raise RuntimeError(f"Gemini Decisions API returned HTTP {error.code}") from None
-            if len(raw) > 512 * 1024:
-                raise RuntimeError("Gemini Decisions response exceeded local size limit")
-            if self._killswitch is not None:
-                self._killswitch.assert_alive("intent_after", "gemini decision response", since=checkpoint)
-            data = _strict_json(raw)
-            if not isinstance(data, dict):
-                raise ValueError("Invalid Gemini Decisions JSON response")
-            raw_choice = data.get("selectedOptionId", data.get("decision", data.get("score")))
-            if isinstance(raw_choice, bool) or isinstance(raw_choice, float):
-                raise ValueError(f"Invalid score type returned by Gemini Decisions API: {type(raw_choice).__name__}")
-            if isinstance(raw_choice, int):
-                score_val = raw_choice
-            elif isinstance(raw_choice, str) and raw_choice.strip().isdigit():
-                score_val = int(raw_choice.strip())
-            else:
-                raise ValueError(f"Invalid score returned by Gemini Decisions API: {raw_choice!r}")
-            if not 0 <= score_val <= 5:
-                raise ValueError(f"Score out of bounds 0..5: {score_val}")
-            rationale = str(data.get("rationale") or data.get("reason") or f"gemini-decision-1 selected {score_val}/5")
-            return score_val, rationale
-        finally:
-            if self._budget is not None and ticket is not None:
-                self._budget.release_offline_reservation(ticket)
+                handlers = [_ProxyHandler({}), _DecisionNoRedirects()]
+                if self.endpoint_url.startswith("https://"):
+                    handlers.append(_HTTPSHandler(context=_ssl.create_default_context()))
+                opener = _build_opener(*handlers)
+                req = _Request(self.endpoint_url, data=encoded, headers=headers, method="POST")
+                dispatched = True
+                try:
+                    with opener.open(req, timeout=self.timeout_sec) as resp:
+                        raw = resp.read(512 * 1024 + 1)
+                except _HTTPError as error:
+                    reason = f"Gemini Decisions API returned HTTP {error.code}"
+                    error.close()
+                    raise RuntimeError(reason) from None
+                if len(raw) > 512 * 1024:
+                    reason = "Gemini Decisions response exceeded local size limit"
+                    raise RuntimeError(reason)
+                if self._killswitch is not None:
+                    self._killswitch.assert_alive("intent_after", "gemini decision response", since=checkpoint)
+                data = _strict_json(raw)
+                if not isinstance(data, dict):
+                    raise ValueError("Invalid Gemini Decisions JSON response")
+                raw_choice = data.get("selectedOptionId", data.get("decision", data.get("score")))
+                if isinstance(raw_choice, bool) or isinstance(raw_choice, float):
+                    raise ValueError(f"Invalid score type returned by Gemini Decisions API: {type(raw_choice).__name__}")
+                if isinstance(raw_choice, int):
+                    score_val = raw_choice
+                elif isinstance(raw_choice, str) and raw_choice.strip().isdigit():
+                    score_val = int(raw_choice.strip())
+                else:
+                    raise ValueError(f"Invalid score returned by Gemini Decisions API: {raw_choice!r}")
+                if not 0 <= score_val <= 5:
+                    raise ValueError(f"Score out of bounds 0..5: {score_val}")
+                rationale = str(data.get("rationale") or data.get("reason") or f"gemini-decision-1 selected {score_val}/5")
+                if self._budget is not None:
+                    usage_meta = data.get("usageMetadata") if isinstance(data.get("usageMetadata"), dict) else {}
+                    p_tok = int(usage_meta.get("promptTokenCount") or est_tokens)
+                    o_tok = int(usage_meta.get("candidatesTokenCount") or max(1, len(rationale.split())))
+                    t_tok = int(usage_meta.get("totalTokenCount") or (p_tok + o_tok))
+                    if t_tok < p_tok + o_tok:
+                        t_tok = p_tok + o_tok
+                    usage = _UsageRecord(
+                        p_tok, o_tok, 0, 0, t_tok, 0.0,
+                        self.model, "gemini-api" if is_paid else "mock", "intent_after",
+                    )
+                    self._budget.record_usage(usage, self._audit, reservation=ticket)
+                    recorded = True
+                return score_val, rationale
+            finally:
+                if self._budget is not None and ticket is not None and not recorded:
+                    if is_paid:
+                        self._budget.close_reservation(
+                            ticket, settle=dispatched, reason=reason, dispatched=dispatched, audit=self._audit,
+                        )
+                    else:
+                        self._budget.release_offline_reservation(ticket)

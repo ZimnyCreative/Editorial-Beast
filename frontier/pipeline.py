@@ -519,18 +519,19 @@ class FrontierPipeline:
             self._event("stage_completed", {})
             self._begin(3, "redteam")
             arguments = self._pressure_test(inquiry, quotes, evidence)
-            expansion_query = " ".join(
-                [item["question"] for item in evidence.get("cruxes", [])]
-                + [item["strongest_objection"] + " " + item["crux"]
-                   for item in arguments.get("opposing_positions", [])]
-            )
-            expanded_quotes = _expand_quotes(selected, quotes, expansion_query)
-            if len(expanded_quotes) > len(quotes):
-                self._event("evidence_expanded", {
-                    "added_quotes": len(expanded_quotes) - len(quotes),
-                    "total_quotes": len(expanded_quotes),
-                })
-                quotes = expanded_quotes
+            if self.config.backend != "replay":
+                expansion_query = " ".join(
+                    [item["question"] for item in evidence.get("cruxes", [])]
+                    + [item["strongest_objection"] + " " + item["crux"]
+                       for item in arguments.get("opposing_positions", [])]
+                )
+                expanded_quotes = _expand_quotes(selected, quotes, expansion_query)
+                if len(expanded_quotes) > len(quotes):
+                    self._event("evidence_expanded", {
+                        "added_quotes": len(expanded_quotes) - len(quotes),
+                        "total_quotes": len(expanded_quotes),
+                    })
+                    quotes = expanded_quotes
             self._event("stage_completed", {})
             self._begin(4, "draft")
             draft, voice = self._write_draft(quotes, evidence, arguments, {s.source_id for s in selected})

@@ -599,15 +599,23 @@ def _replay_compatible(recorded_request: dict, request: LLMRequest) -> bool:
         if rec_payload is not None and cur_payload is not None:
             rec_ctx, rec_quotes = rec_payload
             cur_ctx, cur_quotes = cur_payload
-            rec_items = {
-                (q.get("source_id"), q.get("source_sha256"), q.get("text"))
-                for q in rec_quotes.values() if isinstance(q, dict) and q.get("text")
-            }
-            cur_items = {
-                (q.get("source_id"), q.get("source_sha256"), q.get("text"))
-                for q in cur_quotes.values() if isinstance(q, dict) and q.get("text")
-            }
-            if rec_ctx == cur_ctx and rec_items and rec_items <= cur_items:
+            if rec_ctx != cur_ctx or not rec_quotes or len(rec_quotes) != len(cur_quotes):
+                return False
+            rec_items: dict[str, tuple[str, str, str]] = {}
+            cur_items: dict[str, tuple[str, str, str]] = {}
+            for qid, q in rec_quotes.items():
+                if (not isinstance(q, dict) or not isinstance(q.get("source_id"), str)
+                        or not isinstance(q.get("source_sha256"), str)
+                        or not isinstance(q.get("text"), str) or not q["text"]):
+                    return False
+                rec_items[qid] = (q["source_id"], q["source_sha256"], q["text"])
+            for qid, q in cur_quotes.items():
+                if (not isinstance(q, dict) or not isinstance(q.get("source_id"), str)
+                        or not isinstance(q.get("source_sha256"), str)
+                        or not isinstance(q.get("text"), str) or not q["text"]):
+                    return False
+                cur_items[qid] = (q["source_id"], q["source_sha256"], q["text"])
+            if rec_items == cur_items:
                 return True
     return False
 

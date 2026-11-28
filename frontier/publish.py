@@ -86,7 +86,7 @@ def _parse_draft_markdown(markdown: str) -> tuple[str, str, list[str]]:
 def _verify_packet_hashes(run_dir: Path, artifact_hashes: object) -> bool:
     if not isinstance(artifact_hashes, dict) or not artifact_hashes:
         return False
-    if "draft.md" not in artifact_hashes:
+    if not {"draft.md", "evidence_packet.json"}.issubset(artifact_hashes):
         return False
     for name, expected in artifact_hashes.items():
         if not isinstance(name, str) or not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):

@@ -221,23 +221,38 @@ class _Element:
     children: list = field(default_factory=list)
 
 
-_SKIP_PSEUDO = re.compile(
-    r"::|:(?:root|hover|focus|focus-visible|focus-within|active|visited|checked|"
-    r"target|disabled|enabled|placeholder-shown|selection|before|after)\b",
-    re.I,
+_ATTR_BLOCK = re.compile(r"\[(?:[^\[\]\"']|\"[^\"]*\"|'[^']*')*\]")
+_ATTR_SELECTOR = re.compile(
+    r"^\[\s*([a-zA-Z0-9_-]+)\s*(?:([~|^$*]?=)\s*(?:\"([^\"]*)\"|'([^']*)'|([^\]]*)))?\s*\]$"
 )
-_ATTR_SELECTOR = re.compile(r"\[\s*([a-zA-Z0-9_-]+)\s*(?:([~|^$*]?=)\s*(?:\"([^\"]*)\"|'([^']*)'|([^\]]*)))?\s*\]")
 
 
 def _matches(element: _Element, selector: str) -> bool:
-    parts = [p for p in re.split(r"[\s>+~]+", selector.strip()) if p]
+    # Extract [...] attribute blocks BEFORE splitting combinators/spaces so quoted spaces
+    # and operators like ~= inside attribute selectors are preserved intact.
+    attr_blocks: list[str] = []
+
+    def _stash_attr(match: re.Match[str]) -> str:
+        token = f"\x00A{len(attr_blocks)}\x00"
+        attr_blocks.append(match.group(0))
+        return token
+
+    masked = _ATTR_BLOCK.sub(_stash_attr, selector.strip())
+    parts = [p for p in re.split(r"[\s>+~]+", masked) if p]
     if not parts:
         return False
     raw_target = parts[-1]
-    if _SKIP_PSEUDO.search(raw_target):
+    # Reject any unimplemented pseudo-class or pseudo-element (e.g. :empty, :last-child, :not(...),
+    # :hover, :root, ::before) instead of stripping it and broadening the selector.
+    if ":" in raw_target:
         return False
-    attr_matches = list(_ATTR_SELECTOR.finditer(raw_target))
-    for attr_match in attr_matches:
+
+    placeholder_re = re.compile(r"\x00A(\d+)\x00")
+    attr_indices = [int(m.group(1)) for m in placeholder_re.finditer(raw_target)]
+    for idx in attr_indices:
+        attr_match = _ATTR_SELECTOR.fullmatch(attr_blocks[idx])
+        if attr_match is None:
+            return False
         attr_name = attr_match.group(1).casefold()
         op = attr_match.group(2)
         expected = next((g for g in attr_match.groups()[2:] if g is not None), None)
@@ -257,14 +272,13 @@ def _matches(element: _Element, selector: str) -> bool:
                 return False
             if op == "|=" and actual != expected and not actual.startswith(expected + "-"):
                 return False
-    target = _ATTR_SELECTOR.sub("", raw_target)
-    target = re.sub(r":[\w-]+(?:\([^)]*\))?", "", target).strip()
+    target = placeholder_re.sub("", raw_target).strip()
     if target == "*":
         return True
     tag = re.match(r"[\w-]+", target)
     ids = re.findall(r"#([\w-]+)", target)
     classes = set(re.findall(r"\.([\w-]+)", target))
-    if tag is None and not ids and not classes and not attr_matches:
+    if tag is None and not ids and not classes and not attr_indices:
         return False
     return ((tag is None or tag[0].casefold() == element.tag)
             and all(value == element.attrs.get("id") for value in ids)

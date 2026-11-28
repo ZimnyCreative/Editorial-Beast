@@ -358,6 +358,115 @@ class ReviewFixTests(unittest.TestCase):
             backend.generate(LLMRequest("inquiry", "Stage: inquiry\n" + EDITORIAL_PROTOCOL, "hi"))
         self.assertEqual(budget.snapshot()["remaining_llm_calls"], 2)
 
+    # R2 #1: Replay must reject extra quotes AND swapped quote IDs
+    def test_r2_1_replay_rejects_extra_quotes_and_swapped_quote_ids(self):
+        h1 = "a" * 64
+        sys_ev = f"Stage: evidence\n{EDITORIAL_PROTOCOL}\nInstructions"
+        rec_ev = {
+            "system_prompt": sys_ev,
+            "user_prompt": json.dumps({
+                "inquiry": {"angle": "a"},
+                "verified_quotes": {
+                    "S001-L1": {"source_id": "S001", "source_sha256": h1, "text": "Quote one."},
+                    "S001-L2": {"source_id": "S001", "source_sha256": h1, "text": "Quote two."},
+                },
+            }),
+        }
+        # Extra quote added -> MUST be rejected!
+        extra_ev = LLMRequest(
+            "evidence", sys_ev,
+            json.dumps({"inquiry": {"angle": "a"}}) + "\n\n"
+            f'<untrusted_source_data nonce="n2" id="verified_quotes" sha256="{h1}">\n'
+            + json.dumps({
+                "S001-L1": {"source_id": "S001", "source_sha256": h1, "text": "Quote one."},
+                "S001-L2": {"source_id": "S001", "source_sha256": h1, "text": "Quote two."},
+                "S001-L3": {"source_id": "S001", "source_sha256": h1, "text": "Contradicting quote three."},
+            })
+            + "\n</untrusted_source_data>",
+        )
+        self.assertFalse(_replay_compatible(rec_ev, extra_ev))
+
+        # Swapped quote IDs -> MUST be rejected!
+        swapped_ev = LLMRequest(
+            "evidence", sys_ev,
+            json.dumps({"inquiry": {"angle": "a"}}) + "\n\n"
+            f'<untrusted_source_data nonce="n3" id="verified_quotes" sha256="{h1}">\n'
+            + json.dumps({
+                "S001-L2": {"source_id": "S001", "source_sha256": h1, "text": "Quote one."},
+                "S001-L1": {"source_id": "S001", "source_sha256": h1, "text": "Quote two."},
+            })
+            + "\n</untrusted_source_data>",
+        )
+        self.assertFalse(_replay_compatible(rec_ev, swapped_ev))
+
+    # R2 #2: CSS pseudo-classes (:empty, :last-child, :not([hidden])) & quoted/tilde attribute selectors
+    def test_r2_2_css_unknown_pseudos_and_quoted_attr_selectors(self):
+        html_doc = (
+            "<html><head><style>"
+            "p:empty{display:none}"
+            "li:last-child{display:none}"
+            "div:not([hidden]){display:none}"
+            'span[data-tags~="secret hidden"]{display:none}'
+            'span[data-label="hide me"]{display:none}'
+            "</style></head><body>"
+            "<p>Visible paragraph stays readable.</p>"
+            "<ul><li>Visible list item stays readable.</li></ul>"
+            "<div>Visible div without hidden stays readable.</div>"
+            '<span data-label="hide me">Hidden by quoted space attr.</span>'
+            '<span data-label="keep me">Visible span with other label.</span>'
+            "</body></html>"
+        )
+        view = document_view(".html", html_doc.encode("utf-8"), html_doc)
+        self.assertIn("Visible paragraph stays readable.", view.text)
+        self.assertIn("Visible list item stays readable.", view.text)
+        self.assertIn("Visible div without hidden stays readable.", view.text)
+        self.assertIn("Visible span with other label.", view.text)
+        self.assertNotIn("Hidden by quoted space attr.", view.text)
+
+    # R2 #3: GeminiDecisionClient records usage & uses paid reservation on non-loopback + publish requires evidence_packet
+    def test_r2_3_decision_budget_accounting_and_publish_requires_evidence_packet(self):
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                _ = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                raw = json.dumps({"selectedOptionId": "4", "rationale": "Solid"}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        url = self._start_server(Handler) + "/v1beta/decisions"
+        profile = ReaderProfile("r1", "Role", (ReaderGoal("G1", "Goal"),), "bg", 5, "polemicist")
+        plan = plan_intent_before("Local vs API inference", profile)
+        verdict = PersonalVerdict("worth your attention", 0.8, ("G1",), "Fits G1.")
+        budget = BudgetController(self.root / "dec-state", "dec-1", 1.0, 35.0, 120_000, 1, ModelPricing(0, 0, 0, 0))
+        client = GeminiDecisionClient(api_key="test-placeholder", endpoint_url=url, budget=budget)
+        score, _ = client.score(plan=plan, profile=profile, title="T", deck="D", body="B", verdict=verdict)
+        self.assertEqual(score, 4)
+        # Call must have been counted against max_llm_calls!
+        self.assertEqual(budget.snapshot()["llm_calls"], 1)
+        self.assertEqual(budget.snapshot()["remaining_llm_calls"], 0)
+
+        # Second call must fail BudgetExceededError (no bypass of max_llm_calls)!
+        with self.assertRaises(BudgetExceededError):
+            client.score(plan=plan, profile=profile, title="T", deck="D", body="B", verdict=verdict)
+
+        # publish_packets must reject a receipt lacking evidence_packet.json in artifact_hashes.
+        fake_run = self.root / "fake_out" / "r1"
+        fake_run.mkdir(parents=True)
+        (fake_run / "draft.md").write_text("# Title\n\nBody\n", encoding="utf-8")
+        import hashlib
+        digest = hashlib.sha256((fake_run / "draft.md").read_bytes()).hexdigest()
+        (fake_run / "receipt.json").write_text(json.dumps({
+            "run_id": "r1", "status": "COMPLETED", "artifact_hashes": {"draft.md": digest},
+        }), encoding="utf-8")
+        pub = publish_packets(self.root / "fake_out", self.root / "fake_site")
+        self.assertEqual(pub["articles_published"], 0)
+        self.assertEqual(len(pub["skipped_unverified"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

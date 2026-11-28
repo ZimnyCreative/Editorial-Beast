@@ -532,11 +532,13 @@ class BudgetController:
         """Persist actual external API spend (e.g. paid search) and enforce caps."""
         cost = _money(cost_usd)
         with self._lock, file_lock(self._lock_path):
-            run, total, tokens, calls, _ = self._state()
+            run, total, tokens, calls, pending, records = self._state_with_records()
             payload = {
                 "owner": self.run_id, "stage": stage, "backend": backend,
                 "cost_usd": float(cost), "total_tokens": 0, "reservation": None,
             }
+            if self.topic_id:
+                payload["topic_id"] = self.topic_id
             if detail:
                 payload["detail"] = detail
             self._ledger.append(stage, "search_usage", "budget", payload)
@@ -544,6 +546,10 @@ class BudgetController:
                 audit.append(stage, "search_usage", "budget", payload)
             self._check(stage, (run, total, tokens, calls),
                         (run + cost, total + cost, tokens, calls))
+            if self.competition_caps is not None:
+                self._check_competition_caps(
+                    stage, records, pending, cost, topic_id=self.topic_id, audit=audit,
+                )
         return float(cost)
 
     def snapshot(self) -> dict:

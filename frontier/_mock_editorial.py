@@ -1,9 +1,19 @@
 """Deterministic editorial fixtures driven by the inspected prompt, for offline runs."""
 
 import html
+import re
 from collections import defaultdict
 
 from frontier._files import canonical_json, strict_json
+
+_CORRECTION_CUE = re.compile(
+    r"\b(?:corrected|correction|retracted|rescinded|erratum|overstated|counted\s+automatic\s+renewals)\b",
+    re.I,
+)
+_AUDIT_HOLD_CUE = re.compile(
+    r"\b(?:audit|re-ran|confirmed|verified|excluding\s+automatic\s+renewals)\b",
+    re.I,
+)
 
 _INTROSPECTION = (
     "Anthropic's 2025 introspection experiments asked whether a language model could report "
@@ -66,7 +76,66 @@ def _evidence(quotes):
     }
 
 
-def _redteam(quotes, sample):
+def _mock_prior_review(quotes, prompt, source_pattern):
+    if not prompt or source_pattern is None:
+        return None
+    mem_items = None
+    for match in source_pattern.finditer(prompt):
+        if match[1] == "editorial_memory":
+            try:
+                parsed = strict_json(html.unescape(match[2]).strip())
+                if isinstance(parsed, list) and parsed:
+                    mem_items = parsed
+            except ValueError:
+                pass
+            break
+    if not mem_items:
+        return None
+    prior = mem_items[0]
+    prior_run_id = str(prior.get("run_id", "")).strip()
+    if not prior_run_id:
+        return None
+    prior_date = str(prior.get("as_of_utc", ""))[:10]
+    # Prefer quotes from filings published after the prior run date.
+    later_items = [
+        (qid, q) for qid, q in quotes.items()
+        if str(q.get("published_at") or "")[:10] > prior_date
+    ] or list(quotes.items())
+
+    correction_ids = [
+        qid for qid, q in later_items
+        if _CORRECTION_CUE.search(str(q.get("text", "")))
+    ]
+    if correction_ids:
+        return [{
+            "run_id": prior_run_id,
+            "verdict": "reversed",
+            "basis_quote_ids": correction_ids[:4],
+            "what_changed": (
+                "A subsequent dated filing corrected the earlier return figure on the same "
+                "cohort and window, meeting the prior falsifier and reversing the earlier call."
+            ),
+        }]
+
+    audit_ids = [
+        qid for qid, q in later_items
+        if _AUDIT_HOLD_CUE.search(str(q.get("text", "")))
+    ]
+    basis_ids = (audit_ids or [qid for qid, _ in later_items])[:4]
+    if not basis_ids:
+        return None
+    return [{
+        "run_id": prior_run_id,
+        "verdict": "held",
+        "basis_quote_ids": basis_ids,
+        "what_changed": (
+            "A subsequent dated audit confirmed the earlier figure within tolerance on the "
+            "same cohort and window, leaving the prior falsifier unmet."
+        ),
+    }]
+
+
+def _redteam(quotes, sample, *, prompt="", source_pattern=None):
     def premise(text, basis, ids=()):
         return {"text": text, "basis": basis, "quote_ids": list(ids)}
 
@@ -115,8 +184,12 @@ def _redteam(quotes, sample):
     for key, item in anchors:
         checks.append(premise(item["text"], "evidence", [key]))
     checks.append(premise("Scope should travel with an observation when someone acts on it.", "inference"))
-    return {"thesis": premise(thesis, "inference"), "opposing_positions": positions,
-            "premise_check": checks, "falsifier": falsifier}
+    result = {"thesis": premise(thesis, "inference"), "opposing_positions": positions,
+              "premise_check": checks, "falsifier": falsifier}
+    prior_review = _mock_prior_review(quotes, prompt, source_pattern)
+    if prior_review is not None:
+        result["prior_position_review"] = prior_review
+    return result
 
 
 def _sample_draft(lines):
@@ -196,7 +269,7 @@ def editorial_response(stage, prompt, source_pattern):
     if stage == "evidence":
         reply = _evidence(quotes)
     elif stage == "redteam":
-        reply = _redteam(quotes, sample)
+        reply = _redteam(quotes, sample, prompt=prompt, source_pattern=source_pattern)
     elif stage in {"draft", "revision"}:
         reply = _sample_draft(lines) if sample else _general_draft(quotes)
     else:

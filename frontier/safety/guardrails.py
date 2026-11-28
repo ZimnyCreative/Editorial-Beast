@@ -278,11 +278,16 @@ def is_invisible_char(ch: str) -> bool:
 
 
 def _without_format_chars(text: str) -> str:
+    if text.isascii():
+        return text
     return "".join(ch for ch in text if not is_invisible_char(ch))
 
 
 def _normalized(text: str) -> str:
-    return _without_format_chars(unicodedata.normalize("NFKC", html.unescape(text)))
+    unescaped = html.unescape(text) if "&" in text else text
+    if unescaped.isascii():
+        return unescaped
+    return _without_format_chars(unicodedata.normalize("NFKC", unescaped))
 
 
 def _detection_text(text: str) -> str:

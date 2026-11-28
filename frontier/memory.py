@@ -96,6 +96,16 @@ class MemoryPosition:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class PriorReview:
+    """Validated Stage-3 review of a prior editorial memory position (M11 §4.2)."""
+
+    run_id: str
+    verdict: str  # must be in _VALID_SHIFTS = {"held", "refined", "reversed"}
+    basis_quote_ids: tuple[str, ...]
+    what_changed: str
+
+
 @dataclass(frozen=True)
 class MemoryRevision:
     seq: int
@@ -110,9 +120,10 @@ class MemoryRevision:
     shift: str
     similarity: float
     rationale: str
+    basis_quote_ids: tuple[str, ...] = ()
 
     def as_dict(self) -> dict:
-        return {
+        data = {
             "seq": self.seq,
             "prev_hash": self.prev_hash,
             "entry_hash": self.entry_hash,
@@ -126,6 +137,9 @@ class MemoryRevision:
             "similarity": self.similarity,
             "rationale": self.rationale,
         }
+        if self.basis_quote_ids:
+            data["basis_quote_ids"] = list(self.basis_quote_ids)
+        return data
 
 
 @dataclass(frozen=True)
@@ -555,11 +569,12 @@ class EditorialMemory:
         )
 
     def _verify_revision_entry(self, entry: dict, expected_seq: int, expected_prev: str) -> MemoryRevision:
-        expected_keys = {
+        required_keys = {
             "seq", "prev_hash", "entry_hash", "run_id", "as_of_utc", "prior_run_id",
             "prior_as_of_utc", "prior_thesis", "new_thesis", "shift", "similarity", "rationale",
         }
-        if set(entry.keys()) != expected_keys:
+        entry_keys = set(entry.keys())
+        if not (required_keys <= entry_keys <= (required_keys | {"basis_quote_ids"})):
             raise MemoryIntegrityError("Unexpected or missing fields in revisions.jsonl")
         if type(entry["seq"]) is not int or entry["seq"] != expected_seq or entry["prev_hash"] != expected_prev:
             raise MemoryIntegrityError("Hash-chain sequence or prev_hash mismatch in revisions.jsonl")
@@ -591,6 +606,17 @@ class EditorialMemory:
         prior_thesis = _validate_text(entry["prior_thesis"], "prior_thesis", max_len=1000, error_cls=MemoryIntegrityError)
         new_thesis = _validate_text(entry["new_thesis"], "new_thesis", max_len=1000, error_cls=MemoryIntegrityError)
         rationale = _validate_text(entry["rationale"], "rationale", max_len=600, error_cls=MemoryIntegrityError)
+        basis_quote_ids: tuple[str, ...] = ()
+        if "basis_quote_ids" in entry:
+            raw_bq = entry["basis_quote_ids"]
+            if not isinstance(raw_bq, list) or not (1 <= len(raw_bq) <= 16):
+                raise MemoryIntegrityError("Invalid basis_quote_ids in revisions.jsonl")
+            cleaned_bq: list[str] = []
+            for qid in raw_bq:
+                q_str = _validate_text(qid, "basis_quote_id", max_len=64, error_cls=MemoryIntegrityError)
+                if q_str not in cleaned_bq:
+                    cleaned_bq.append(q_str)
+            basis_quote_ids = tuple(cleaned_bq)
         return MemoryRevision(
             seq=expected_seq,
             prev_hash=expected_prev,
@@ -604,6 +630,7 @@ class EditorialMemory:
             shift=shift,
             similarity=sim_float,
             rationale=rationale,
+            basis_quote_ids=basis_quote_ids,
         )
 
     def _verify_all_unlocked(
@@ -821,6 +848,8 @@ class EditorialMemory:
         private_needles: tuple[tuple[str, ...], tuple[str, ...]] = ((), ()),
         private_phrases: tuple[str, ...] = (),
         kill_check: Callable[[], None] | None = None,
+        review: PriorReview | None = None,
+        allow_heuristic_revision: bool = True,
     ) -> MemoryRecordResult:
         """Atomically append a verified position, compute any view revision, and refresh mind_map."""
         clean = self.validate_candidate(
@@ -877,26 +906,58 @@ class EditorialMemory:
                 q_set = set(_tokenize(f"{new_pos.topic} {new_pos.title} {new_pos.thesis}"))
                 best_prior: MemoryPosition | None = None
                 best_sim = 0.0
-                for prior in reversed(positions):
-                    p_set = set(_tokenize(f"{prior.topic} {prior.title} {prior.thesis}"))
-                    overlap = len(q_set & p_set)
-                    containment = overlap / max(1, min(len(q_set), len(p_set)))
-                    sim = _token_jaccard(q_set, p_set)
-                    if (overlap >= 2 and containment >= 0.22) or sim >= 0.25:
-                        if sim > best_sim:
-                            best_sim = sim
-                            best_prior = prior
-                if best_prior is not None:
-                    shift = _classify_shift(best_prior.thesis, new_pos.thesis)
+                shift = ""
+                rationale = ""
+                basis_quote_ids: tuple[str, ...] = ()
+
+                if review is not None:
+                    if review.verdict not in _VALID_SHIFTS:
+                        raise ValueError(f"Invalid prior review verdict {review.verdict!r}")
+                    if not review.basis_quote_ids:
+                        raise ValueError("Prior review must cite at least one locked basis_quote_id")
+                    best_prior = next((p for p in positions if p.run_id == review.run_id), None)
+                    if best_prior is None:
+                        raise ValueError(f"Prior review references unknown run_id {review.run_id!r}")
+                    p_set = set(_tokenize(f"{best_prior.topic} {best_prior.title} {best_prior.thesis}"))
+                    best_sim = _token_jaccard(q_set, p_set)
+                    shift = review.verdict
+                    basis_quote_ids = tuple(
+                        _validate_text(
+                            qid, "basis_quote_id", max_len=64,
+                            private_needles=private_needles, private_phrases=private_phrases,
+                        )
+                        for qid in dict.fromkeys(review.basis_quote_ids)
+                    )
                     rationale = _validate_text(
-                        f"Compared run {new_pos.run_id} ({new_pos.beat}, {len(new_pos.key_evidence_hashes)} "
-                        f"evidence hash(es)) against prior run {best_prior.run_id} ({best_prior.as_of_utc}); "
-                        f"classified view shift as {shift} (overlap {best_sim:.2f}).",
+                        review.what_changed,
                         "rationale",
                         max_len=600,
                         private_needles=private_needles,
                         private_phrases=private_phrases,
                     )
+                elif allow_heuristic_revision:
+                    for prior in reversed(positions):
+                        p_set = set(_tokenize(f"{prior.topic} {prior.title} {prior.thesis}"))
+                        overlap = len(q_set & p_set)
+                        containment = overlap / max(1, min(len(q_set), len(p_set)))
+                        sim = _token_jaccard(q_set, p_set)
+                        if (overlap >= 2 and containment >= 0.22) or sim >= 0.25:
+                            if sim > best_sim:
+                                best_sim = sim
+                                best_prior = prior
+                    if best_prior is not None:
+                        shift = _classify_shift(best_prior.thesis, new_pos.thesis)
+                        rationale = _validate_text(
+                            f"Compared run {new_pos.run_id} ({new_pos.beat}, {len(new_pos.key_evidence_hashes)} "
+                            f"evidence hash(es)) against prior run {best_prior.run_id} ({best_prior.as_of_utc}); "
+                            f"classified view shift as {shift} (overlap {best_sim:.2f}).",
+                            "rationale",
+                            max_len=600,
+                            private_needles=private_needles,
+                            private_phrases=private_phrases,
+                        )
+
+                if best_prior is not None:
                     prev_rev_hash = revisions[-1].entry_hash if revisions else GENESIS
                     next_rev_seq = len(revisions) + 1
                     unsigned_rev = {
@@ -912,6 +973,8 @@ class EditorialMemory:
                         "similarity": round(best_sim, 4),
                         "rationale": rationale,
                     }
+                    if basis_quote_ids:
+                        unsigned_rev["basis_quote_ids"] = list(basis_quote_ids)
                     rev_hash = compute_entry_hash(unsigned_rev)
                     new_revision = MemoryRevision(
                         seq=next_rev_seq,
@@ -926,6 +989,7 @@ class EditorialMemory:
                         shift=shift,
                         similarity=round(best_sim, 4),
                         rationale=rationale,
+                        basis_quote_ids=basis_quote_ids,
                     )
 
             # Re-validate prior thesis and every mind-map label against current restrictions before write (M11 §3.6).

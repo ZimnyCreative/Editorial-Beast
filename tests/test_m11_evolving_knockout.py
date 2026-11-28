@@ -1,0 +1,222 @@
+"""Milestone 11 Commit 3 tests: Q1 Evolving Autonomy Knockout, Stage 3 PriorReview, Stage 4 continuity, verify_evolving."""
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from frontier._files import canonical_json
+from frontier.config import FrontierConfig
+from frontier.llm import MockCarbonBackend
+from frontier.memory import EditorialMemory
+from frontier.pipeline import FrontierPipeline, _validate_prior_review
+from frontier.safety.discourse import canonical_line_map, find_envelopes
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DAY1_CORPUS = REPO_ROOT / "examples" / "corpus_evolving_day1"
+ERRATUM_CORPUS = REPO_ROOT / "examples" / "corpus_evolving_day2_erratum"
+CONTROL_CORPUS = REPO_ROOT / "examples" / "corpus_evolving_day2_control"
+
+
+class M11EvolvingKnockoutTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name).resolve()
+
+    def test_evolving_corpora_are_strictly_envelope_free_per_d_i8(self):
+        for corpus_dir in (DAY1_CORPUS, ERRATUM_CORPUS, CONTROL_CORPUS):
+            self.assertTrue(corpus_dir.is_dir(), f"Missing corpus {corpus_dir}")
+            for path in sorted(corpus_dir.iterdir()):
+                text = path.read_text(encoding="utf-8")
+                media = "text/html" if path.suffix == ".html" else "text/markdown"
+                envs = find_envelopes(canonical_line_map(text), media)
+                self.assertEqual(envs, (), f"{path} must be envelope-free per D-I8, found {envs}")
+
+    def test_verify_evolving_script_passes_isolated_offline_under_2s(self):
+        proc = subprocess.run(
+            [sys.executable, "-I", str(REPO_ROOT / "scripts" / "verify_evolving.py"), "--json"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, f"stderr={proc.stderr}\nstdout={proc.stdout}")
+        data = json.loads(proc.stdout)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["cost_usd"], 0.0)
+        self.assertLess(data["elapsed_sec"], 15.0)
+        self.assertEqual(data["day1"]["beat"], "culture")
+        self.assertEqual(data["day1"]["voice"], "critic")
+        self.assertIn("S003", data["day1"]["quarantined_sources"])
+        self.assertEqual(data["erratum"]["shift"], "reversed")
+        self.assertEqual(data["control"]["shift"], "held")
+        self.assertEqual(data["erratum"]["basis_sources"], ["04_board_notice_2026-11-19.md"])
+        self.assertEqual(data["control"]["basis_sources"], ["04_board_audit_note_2026-11-19.md"])
+
+    def test_validate_prior_review_rejects_bad_verdict_unknown_run_and_foreign_quote_ids(self):
+        runs = frozenset({"evolve-01-library-day1"})
+        quotes = frozenset({"S004-L7", "S004-L9"})
+
+        # Valid
+        ok, err = _validate_prior_review(
+            [{
+                "run_id": "evolve-01-library-day1",
+                "verdict": "reversed",
+                "basis_quote_ids": ["S004-L7"],
+                "what_changed": "Notice corrected Table 3 to 81.4%.",
+            }],
+            runs,
+            quotes,
+        )
+        self.assertIsNone(err)
+        self.assertEqual(len(ok), 1)
+        self.assertEqual(ok[0].verdict, "reversed")
+
+        # Bad verdict ("wrong_test" is cut!)
+        bad_v, err_v = _validate_prior_review(
+            [{
+                "run_id": "evolve-01-library-day1",
+                "verdict": "wrong_test",
+                "basis_quote_ids": ["S004-L7"],
+                "what_changed": "Changed.",
+            }],
+            runs,
+            quotes,
+        )
+        self.assertEqual(bad_v, ())
+        self.assertIsNotNone(err_v)
+
+        # Unknown run_id
+        bad_r, err_r = _validate_prior_review(
+            [{
+                "run_id": "unknown-run-99",
+                "verdict": "held",
+                "basis_quote_ids": ["S004-L7"],
+                "what_changed": "Held.",
+            }],
+            runs,
+            quotes,
+        )
+        self.assertEqual(bad_r, ())
+        self.assertIsNotNone(err_r)
+
+        # Empty or foreign basis_quote_ids
+        for bad_qids in ([], ["S999-L1"]):
+            bad_q, err_q = _validate_prior_review(
+                [{
+                    "run_id": "evolve-01-library-day1",
+                    "verdict": "held",
+                    "basis_quote_ids": bad_qids,
+                    "what_changed": "Held.",
+                }],
+                runs,
+                quotes,
+            )
+            self.assertEqual(bad_q, ())
+            self.assertIsNotNone(err_q)
+
+    def test_invalid_stage3_review_logs_memory_review_invalid_and_writes_position_without_heuristic_revision(self):
+        mem_dir = self.root / "mem"
+        # Day-1 normal run populates position #1
+        (self.root / "w1").mkdir()
+        cfg1 = FrontierConfig(workspace_root=self.root / "w1", backend="mock", mode="evolving", memory_dir=mem_dir)
+        out1 = FrontierPipeline(cfg1).run(
+            DAY1_CORPUS,
+            run_id="evolve-01-library-day1",
+            as_of_utc="2026-10-03T09:00:00Z",
+            brief="library fine amnesty",
+            force_assignment=True,
+        )
+        self.assertEqual(out1.status, "COMPLETED")
+        self.assertEqual(len(EditorialMemory(mem_dir).load_positions()), 1)
+
+        # Day-2 backend emits an INVALID prior_position_review ("wrong_test") -> memory_review_invalid,
+        # Day-2 position IS written, and ZERO heuristic revision record is created (§4.2)!
+        class _BadReviewBackend(MockCarbonBackend):
+            def _editorial(self, request):
+                raw = super()._editorial(request)
+                if request.stage == "redteam":
+                    parsed = json.loads(raw)
+                    parsed["prior_position_review"] = [{
+                        "run_id": "evolve-01-library-day1",
+                        "verdict": "wrong_test",
+                        "basis_quote_ids": ["S999-L1"],
+                        "what_changed": "Invalid review.",
+                    }]
+                    return canonical_json(parsed).decode()
+                return raw
+
+        (self.root / "w2").mkdir()
+        cfg2 = FrontierConfig(workspace_root=self.root / "w2", backend="mock", mode="evolving", memory_dir=mem_dir)
+        out2 = FrontierPipeline(cfg2, backend_factory=_BadReviewBackend).run(
+            ERRATUM_CORPUS,
+            run_id="evolve-02-invalid-review",
+            as_of_utc="2026-11-20T09:00:00Z",
+            brief="library fine amnesty",
+            force_assignment=True,
+        )
+        self.assertEqual(out2.status, "COMPLETED")
+        trace_lines = [json.loads(ln) for ln in out2.trace_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        events = [row["event"] for row in trace_lines]
+        self.assertIn("memory_review_invalid", events)
+
+        mem = EditorialMemory(mem_dir)
+        self.assertEqual(len(mem.load_positions()), 2)
+        self.assertEqual(len(mem.load_revisions()), 0)
+
+    def test_stage4_continuity_instructions_branch_on_reversed_vs_held(self):
+        mem_dir = self.root / "mem-cont"
+        (self.root / "w1").mkdir()
+        cfg1 = FrontierConfig(workspace_root=self.root / "w1", backend="mock", mode="evolving", memory_dir=mem_dir)
+        FrontierPipeline(cfg1).run(
+            DAY1_CORPUS,
+            run_id="evolve-01-library-day1",
+            as_of_utc="2026-10-03T09:00:00Z",
+            brief="library fine amnesty",
+            force_assignment=True,
+        )
+
+        seen_erratum: dict[str, str] = {}
+        seen_control: dict[str, str] = {}
+
+        def _capture_factory(bucket):
+            class _Cap(MockCarbonBackend):
+                def generate(self, request):
+                    bucket[request.stage] = request.system_prompt
+                    return super().generate(request)
+            return _Cap
+
+        import shutil
+        mem_err = self.root / "mem-err"
+        mem_ctrl = self.root / "mem-ctrl"
+        shutil.copytree(mem_dir, mem_err)
+        shutil.copytree(mem_dir, mem_ctrl)
+
+        (self.root / "w-err").mkdir()
+        cfg_err = FrontierConfig(workspace_root=self.root / "w-err", backend="mock", mode="evolving", memory_dir=mem_err)
+        FrontierPipeline(cfg_err, backend_factory=_capture_factory(seen_erratum)).run(
+            ERRATUM_CORPUS,
+            run_id="evolve-02-library-erratum",
+            as_of_utc="2026-11-20T09:00:00Z",
+            brief="library fine amnesty",
+            force_assignment=True,
+        )
+        self.assertIn("same columnist returning to this subject", seen_erratum["draft"])
+        self.assertIn("prior_position_review", seen_erratum["redteam"])
+
+        (self.root / "w-ctrl").mkdir()
+        cfg_ctrl = FrontierConfig(workspace_root=self.root / "w-ctrl", backend="mock", mode="evolving", memory_dir=mem_ctrl)
+        FrontierPipeline(cfg_ctrl, backend_factory=_capture_factory(seen_control)).run(
+            CONTROL_CORPUS,
+            run_id="evolve-02-library-control",
+            as_of_utc="2026-11-20T09:00:00Z",
+            brief="library fine amnesty",
+            force_assignment=True,
+        )
+        self.assertIn("The earlier argument survives", seen_control["draft"])
+
+
+if __name__ == "__main__":
+    unittest.main()

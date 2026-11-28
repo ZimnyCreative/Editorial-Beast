@@ -159,7 +159,7 @@ def _parser():
     ask.add_argument("--max-tokens", type=int, dest="max_run_tokens")
     ask.add_argument("--max-llm-calls", type=int)
     ask.add_argument("--replay-file", type=Path)
-    ask.add_argument("--record-file", type=Path)
+    ask.add_argument("--record-file", "--record", dest="record_file", type=Path)
     ask.add_argument("--enable-search-grounding", action="store_true", default=None)
     ask.add_argument("--reviewer-name")
     ask.add_argument("--profile", type=Path)

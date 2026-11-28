@@ -1,0 +1,205 @@
+"""Persistent, fail-closed emergency stop and run quarantine."""
+
+import hashlib
+import os
+import signal
+import stat
+import threading
+from contextlib import contextmanager
+from pathlib import Path
+from typing import NamedTuple
+from uuid import uuid4
+
+from frontier._files import (
+    assert_path_within, atomic_write, canonical_json, directory_fd, file_lock, safe_component,
+)
+from frontier.safety.audit import GENESIS, redact_secrets, utc_now
+
+
+class KillSwitchTripped(RuntimeError):
+    def __init__(self, reason: str, trigger: str, ts_utc: str, stage: str, action: str,
+                 receipt_path: Path | None = None):
+        self.reason = reason
+        self.trigger = trigger
+        self.ts_utc = ts_utc
+        self.stage = stage
+        self.action = action
+        self.receipt_path = receipt_path
+        super().__init__(f"Kill switch tripped during {stage} ({action}): {reason}")
+
+
+class _Trip(NamedTuple):
+    reason: str
+    trigger: str
+    ts_utc: str
+
+
+class KillSwitch:
+    def __init__(self, state_dir: Path, repo_root: Path | None = None):
+        self.tripwire = Path(state_dir).absolute() / "KILL_SWITCH"
+        paths = [self.tripwire]
+        if repo_root is not None:
+            root_wire = Path(repo_root).absolute() / "KILL_SWITCH"
+            if root_wire != self.tripwire:
+                paths.append(root_wire)
+        self._paths = tuple(paths)
+        self._lock = threading.RLock()
+        self._event = threading.Event()
+        self._last: _Trip | None = None
+        self._generation = 0
+
+    def trip(self, reason: str, trigger: str = "programmatic") -> None:
+        reason = redact_secrets(reason.strip() or "Operator requested stop")
+        trigger = redact_secrets(trigger.strip() or "programmatic")
+        with self._lock:
+            self._remember(_Trip(reason, trigger, utc_now()))
+        payload = f"{trigger}: {reason}\n".encode("utf-8")[:512]
+        try:
+            atomic_write(self.tripwire, payload, exclusive=True)
+        except FileExistsError:
+            # Any existing inode is already an externally visible trip.
+            pass
+        except (OSError, ValueError):
+            raise RuntimeError("Run stopped, but the kill tripwire could not be persisted") from None
+
+    def clear(self) -> None:
+        """Explicit operator reset of file and symlink tripwires."""
+        with self._lock:
+            for path in self._paths:
+                try:
+                    with directory_fd(path.parent) as parent:
+                        info = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+                        if stat.S_ISDIR(info.st_mode):
+                            raise ValueError("Move the directory tripwire before clearing the stop")
+                        os.unlink(path.name, dir_fd=parent)
+                        os.fsync(parent)
+                except FileNotFoundError:
+                    continue
+            self._event.clear()
+
+    def _remember(self, trip: _Trip) -> None:
+        if not self._event.is_set():
+            self._generation += 1
+            self._last = trip
+            self._event.set()
+
+    @staticmethod
+    def _read_tripwire(path: Path) -> str | None:
+        bad = "unreadable or symlink tripwire"
+        try:
+            with directory_fd(path.parent) as parent:
+                info = os.lstat(path.name, dir_fd=parent)
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    return bad
+                fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                             dir_fd=parent)
+                try:
+                    observed = os.fstat(fd)
+                    if (not stat.S_ISREG(observed.st_mode) or observed.st_nlink != 1
+                            or (info.st_dev, info.st_ino) != (observed.st_dev, observed.st_ino)):
+                        return bad
+                    raw = os.read(fd, 512)
+                finally:
+                    os.close(fd)
+                return redact_secrets(raw.decode("utf-8", "replace").strip()
+                                      or "Filesystem tripwire exists")
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError):
+            return bad
+
+    def _poll(self) -> None:
+        if self._event.is_set():
+            return
+        for path in self._paths:
+            reason = self._read_tripwire(path)
+            if reason is not None:
+                self._remember(_Trip(reason, "filesystem", utc_now()))
+                return
+
+    def is_tripped(self) -> bool:
+        with self._lock:
+            self._poll()
+            return self._event.is_set()
+
+    @property
+    def reason(self) -> str:
+        with self._lock:
+            self._poll()
+            return self._last.reason if self._event.is_set() and self._last else ""
+
+    def checkpoint(self, stage: str, action: str) -> int:
+        with self._lock:
+            self.assert_alive(stage, action)
+            return self._generation
+
+    def assert_alive(self, stage: str, action: str, *, since: int | None = None) -> None:
+        with self._lock:
+            self._poll()
+            if self._last and (self._event.is_set()
+                               or (since is not None and since != self._generation)):
+                raise KillSwitchTripped(*self._last, stage, action)
+
+    @contextmanager
+    def install_signal_handlers(self):
+        previous = {}
+
+        def handler(signum, _frame):
+            name = signal.Signals(signum).name
+            try:
+                self.trip(f"Received {name}", name)
+            except RuntimeError:
+                # trip() already latched the process stop before attempting disk I/O.
+                pass
+
+        try:
+            for name in ("SIGUSR1", "SIGINT", "SIGTERM"):
+                signum = getattr(signal, name, None)
+                if signum is not None:
+                    previous[signum] = signal.signal(signum, handler)
+            yield self
+        finally:
+            for signum, original in previous.items():
+                signal.signal(signum, original)
+
+
+def quarantine_run(run_id, output_dir, audit, monitor, stage, action, reason, trigger) -> Path:
+    """Move partial artifacts out of the run directory and seal a kill receipt."""
+    run_id = safe_component(run_id)
+    run = assert_path_within(Path(run_id), Path(output_dir))
+    quarantine = run / "QUARANTINED_PARTIAL"
+    receipt = run / "KILLED_RECEIPT.json"
+    with file_lock(run.parent / f".{run_id}.quarantine.lock"):
+        with directory_fd(run, create=True) as original:
+            with directory_fd(quarantine, create=True) as target:
+                existing = set(os.listdir(target))
+                for name in sorted(os.listdir(original)):
+                    if name in {quarantine.name, receipt.name}:
+                        continue
+                    moved_name = f"{uuid4().hex}_{name}" if name in existing else name
+                    os.rename(name, moved_name, src_dir_fd=original, dst_dir_fd=target)
+                    existing.add(moved_name)
+                quarantined_files = sorted(existing)
+                os.fsync(original)
+                os.fsync(target)
+        data = redact_secrets({
+            "run_id": run_id, "status": "KILLED", "trigger": trigger, "reason": reason,
+            "halted_stage": stage, "halted_action": action, "ts_utc": utc_now(),
+            "quarantined_files": quarantined_files,
+        })
+        head = GENESIS
+        if audit is not None:
+            try:
+                head = audit.append(stage, "kill_switch_tripped", "kill_switch", data)["entry_hash"]
+            except (OSError, RuntimeError, ValueError):
+                try:
+                    head = audit.read_verified()[0].head_hash
+                except (OSError, RuntimeError, ValueError):
+                    pass
+        data["audit_head_hash"] = head
+        data["receipt_sha256"] = hashlib.sha256(canonical_json(data)).hexdigest()
+        atomic_write(receipt, canonical_json(data) + b"\n")
+    if monitor is not None:
+        monitor.update(status="KILLED", stage=stage, kill_switch_tripped=True,
+                       kill_reason=reason, audit_head_hash=head)
+    return receipt

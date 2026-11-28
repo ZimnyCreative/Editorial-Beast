@@ -1,0 +1,192 @@
+"""Explicit workspace configuration and live-only credential loading."""
+
+import math
+import os
+import re
+import stat
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from frontier._files import assert_path_within, directory_fd, open_regular_at, read_file
+from frontier.safety.budget import ModelPricing
+
+BACKENDS = ("mock", "replay", "gemini-api")
+DEFAULT_MODEL = "gemini-4-carbon"
+MODEL_NAME = re.compile(r"(?:models/)?[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+_DEFAULT_KEY_FILE = "~/.config/frontier/gemini_api_key"
+_PRICING_KEYS = tuple(f"FRONTIER_PRICE_{label}_PER_1M_USD"
+                      for label in ("INPUT", "OUTPUT", "THINKING", "CACHED_INPUT"))
+
+
+def _dotenv(path: Path) -> dict[str, str]:
+    values = {}
+    with read_file(path) as source:
+        raw = source.read(64 * 1024 + 1)
+    if len(raw) > 64 * 1024:
+        raise ValueError("Dotenv file exceeds 64 KiB")
+    for line_number, line in enumerate(raw.decode("utf-8").splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        name, sep, value = line.removeprefix("export ").partition("=")
+        name = name.strip()
+        value = value.strip()
+        if not sep or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", name):
+            raise ValueError(f"Invalid dotenv assignment at line {line_number}")
+        if value.startswith(('"', "'")):
+            match = re.fullmatch(r"""(["'])(.*?)\1\s*(?:#.*)?""", value)
+            if not match:
+                raise ValueError(f"Invalid dotenv quoting at line {line_number}")
+            value = match[2]
+        else:
+            value = re.split(r"\s+#", value, maxsplit=1)[0].strip()
+        values[name] = value
+    return values
+
+
+def _load_key(path_value: str, workspace: Path) -> str:
+    if not path_value:
+        return ""
+    try:
+        path = Path(path_value).expanduser()
+        if not path.is_absolute():
+            path = assert_path_within(path, workspace)
+        with directory_fd(path.parent) as parent:
+            fd = open_regular_at(parent, path.name, os.O_RDONLY)
+            with os.fdopen(fd, "rb") as key_file:
+                info = os.fstat(key_file.fileno())
+                if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600:
+                    raise ValueError("GEMINI_API_KEY_FILE must be owned by the user with mode 600")
+                raw = key_file.read(4097)
+    except FileNotFoundError:
+        return ""
+    except (OSError, RuntimeError):
+        raise ValueError("GEMINI_API_KEY_FILE must be a readable regular file without symlinks") from None
+    if len(raw) > 4096:
+        raise ValueError("GEMINI_API_KEY_FILE is too large")
+    try:
+        return raw.decode("ascii").strip()
+    except UnicodeDecodeError:
+        raise ValueError("GEMINI_API_KEY_FILE contains invalid key characters") from None
+
+
+def _bool(value: str) -> bool:
+    lookup = {"true": True, "false": False, "1": True, "0": False,
+              "yes": True, "no": False, "on": True, "off": False}
+    try:
+        return lookup[value.casefold()]
+    except KeyError:
+        raise ValueError("FRONTIER_ENABLE_SEARCH_GROUNDING must be a boolean") from None
+
+
+def _numeric(get, setting, default, parse):
+    try:
+        return parse(get(setting, str(default)))
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(f"Invalid numeric setting {setting}") from None
+
+
+@dataclass(frozen=True)
+class FrontierConfig:
+    workspace_root: Path = field(default_factory=Path.cwd)
+    backend: str = "mock"
+    model: str = DEFAULT_MODEL
+    thinking_level: str | None = None
+    thinking_budget: int | None = None
+    gemini_api_key: str = field(default="", repr=False, compare=False)
+    enable_search_grounding: bool = False
+    max_run_cost_usd: float = 1.0
+    max_total_cost_usd: float = 5.0
+    max_run_tokens: int = 120_000
+    max_llm_calls: int = 12
+    max_steps: int = 40
+    step_timeout_sec: float = 90
+    allowed_domains: frozenset[str] = frozenset()
+    state_dir: Path = Path("state")
+    output_dir: Path = Path("output")
+    traces_dir: Path = Path("traces")
+    pricing: ModelPricing | None = None
+
+    def __post_init__(self):
+        root = Path(self.workspace_root).resolve(strict=True)
+        if not root.is_dir():
+            raise ValueError("Workspace root must be a directory")
+        object.__setattr__(self, "workspace_root", root)
+        for field_name in ("state_dir", "output_dir", "traces_dir"):
+            value = assert_path_within(getattr(self, field_name), root)
+            if value == root:
+                raise ValueError(f"{field_name} must be below the workspace root")
+            object.__setattr__(self, field_name, value)
+        roots = (self.state_dir, self.output_dir, self.traces_dir)
+        if any(left.is_relative_to(right) or right.is_relative_to(left)
+               for index, left in enumerate(roots) for right in roots[index + 1:]):
+            raise ValueError("State, output, and trace directories must be separate")
+        if self.backend not in BACKENDS:
+            raise ValueError("Unknown FRONTIER_BACKEND")
+        if not MODEL_NAME.fullmatch(self.model):
+            raise ValueError("Invalid GEMINI_MODEL identifier")
+        if self.thinking_level and not re.fullmatch(r"[A-Za-z][A-Za-z_]*", self.thinking_level):
+            raise ValueError("Invalid GEMINI_THINKING_LEVEL")
+        if self.thinking_budget is not None and (
+            (type(self.thinking_budget) is not int or self.thinking_budget < 0)
+            or self.thinking_level
+        ):
+            raise ValueError("Configure one thinking level or a non-negative thinking budget")
+        for value in (self.max_run_cost_usd, self.max_total_cost_usd, self.step_timeout_sec):
+            if not math.isfinite(value) or value < 0:
+                raise ValueError("Costs and timeout must be finite and non-negative")
+        if not self.step_timeout_sec:
+            raise ValueError("Step timeout must be positive")
+        for value in (self.max_run_tokens, self.max_llm_calls, self.max_steps):
+            if type(value) is not int or value < 0:
+                raise ValueError("Execution limits must be non-negative integers")
+        if self.backend != "gemini-api":
+            object.__setattr__(self, "gemini_api_key", "")
+        if self.gemini_api_key and not re.fullmatch(r"[A-Za-z0-9._~+/=-]{1,4096}", self.gemini_api_key):
+            raise ValueError("GEMINI_API_KEY contains invalid header characters")
+
+    @classmethod
+    def load(cls, *, workspace_root: Path | None = None, env_file: Path | None = None,
+             backend: str | None = None, **overrides):
+        root = Path(workspace_root or Path.cwd()).resolve(strict=True)
+        values = _dotenv(assert_path_within(env_file, root)) if env_file is not None else {}
+
+        def get(name, default=""):
+            return os.environ.get(name, values.get(name, default))
+
+        kind = backend if backend is not None else get("FRONTIER_BACKEND", "mock")
+        key = ""
+        if kind == "gemini-api":
+            key = _load_key(get("GEMINI_API_KEY_FILE", _DEFAULT_KEY_FILE), root)
+            key = key or get("GEMINI_API_KEY").strip()
+            if not key:
+                raise ValueError("Set GEMINI_API_KEY_FILE or GEMINI_API_KEY for gemini-api")
+        pricing = None
+        if any(get(name) for name in _PRICING_KEYS):
+            pricing = ModelPricing(*(_numeric(get, name, "", float) for name in _PRICING_KEYS))
+        config = {
+            "workspace_root": root, "backend": kind, "model": get("GEMINI_MODEL", DEFAULT_MODEL),
+            "thinking_level": get("GEMINI_THINKING_LEVEL") or None,
+            "thinking_budget": (_numeric(get, "GEMINI_THINKING_BUDGET", "", int)
+                                if get("GEMINI_THINKING_BUDGET") else None),
+            "gemini_api_key": key, "pricing": pricing,
+            "enable_search_grounding": _bool(get("FRONTIER_ENABLE_SEARCH_GROUNDING", "false")),
+            "allowed_domains": frozenset(domain.strip().lower() for domain in
+                                         get("FRONTIER_ALLOWED_DOMAINS").split(",") if domain.strip()),
+        }
+        for name, default, parse in (
+            ("max_run_cost_usd", 1.0, float), ("max_total_cost_usd", 5.0, float),
+            ("max_run_tokens", 120_000, int), ("max_llm_calls", 12, int),
+            ("max_steps", 40, int), ("step_timeout_sec", 90, float),
+        ):
+            config[name] = _numeric(get, f"FRONTIER_{name.upper()}", default, parse)
+        for name in ("state", "output", "traces"):
+            config[f"{name}_dir"] = Path(get(f"FRONTIER_{name.upper()}_DIR", name))
+        config.update({name: value for name, value in overrides.items() if value is not None})
+        return cls(**config)
+
+    def workspace_path(self, path: Path) -> Path:
+        return assert_path_within(path, self.workspace_root)
+
+    def trace_path(self, path: Path) -> Path:
+        return assert_path_within(path, self.traces_dir)

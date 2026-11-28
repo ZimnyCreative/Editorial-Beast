@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "frontier-writer"
+version = "0.1.0"
+description = "Autonomous editorial writer with auditable, fail-closed execution controls"
+requires-python = ">=3.10"
+license = {file = "LICENSE"}
+authors = [{name = "Christopher Zimny / ZimnyCreative"}]
+dependencies = []
+
+[project.scripts]
+frontier = "frontier.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["frontier*"]

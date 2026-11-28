@@ -1,0 +1,517 @@
+"""Official Gemini REST, deterministic mock, and offline recording replay."""
+
+import html
+import http.client
+import math
+import re
+import socket
+import ssl
+import threading
+import time
+from abc import ABC, abstractmethod
+from dataclasses import asdict, dataclass, field, replace
+from pathlib import Path
+from queue import Empty, Queue
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from urllib.request import (
+    HTTPHandler, HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener,
+)
+
+from frontier._files import (
+    append_bytes, canonical_json, file_lock, read_file, safe_component, strict_json,
+)
+from frontier.config import FrontierConfig
+from frontier.safety.audit import AuditTrail, redact_secrets, utc_now
+from frontier.safety.budget import BudgetController, UsageRecord
+from frontier.safety.guardrails import (
+    contains_sensitive_or_canary_tokens, inspect_untrusted_text,
+)
+from frontier.safety.killswitch import KillSwitch
+
+GEMINI_ORIGIN = "https://generativelanguage.googleapis.com"
+_MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+_MAX_TRACE_BYTES = 64 * 1024 * 1024
+_POLL_SECONDS = 0.15
+
+
+@dataclass(frozen=True)
+class LLMRequest:
+    stage: str
+    system_prompt: str
+    user_prompt: str
+    max_tokens: int = 2048
+    temperature: float = 0.3
+    response_mime_type: str | None = None
+    metadata: dict = field(default_factory=dict)
+
+    def __post_init__(self):
+        if not isinstance(self.stage, str) or not self.stage.strip():
+            raise ValueError("LLM stage must be non-empty")
+        if not all(isinstance(value, str) for value in (self.system_prompt, self.user_prompt)):
+            raise ValueError("LLM prompts must be text")
+        if type(self.max_tokens) is not int or self.max_tokens < 1:
+            raise ValueError("LLM max_tokens must be a positive integer")
+        if not math.isfinite(self.temperature) or not 0 <= self.temperature <= 2:
+            raise ValueError("LLM temperature must be between 0 and 2")
+
+
+@dataclass(frozen=True)
+class LLMResponse:
+    text: str
+    backend: str
+    model: str
+    latency_ms: float
+    usage: UsageRecord
+    recorded_or_mock: bool
+    finish_reason: str
+    provenance: dict = field(default_factory=dict)
+
+
+class GeminiApiError(RuntimeError):
+    pass
+
+
+class ReplayError(RuntimeError):
+    pass
+
+
+class LLMBackend(ABC):
+    backend: str
+
+    def __init__(self, config: FrontierConfig, killswitch: KillSwitch,
+                 budget: BudgetController, audit: AuditTrail | None):
+        self.config = config
+        self.killswitch = killswitch
+        self.budget = budget
+        self.audit = audit
+        self.model = config.model.removeprefix("models/")
+
+    @abstractmethod
+    def generate(self, request: LLMRequest) -> LLMResponse:
+        """Generate one stage response after checking the kill switch and budget."""
+
+
+class _Cancellation:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._cancelled = threading.Event()
+        self._socket: socket.socket | None = None
+
+    @property
+    def cancelled(self) -> bool:
+        return self._cancelled.is_set()
+
+    def attach(self, sock: socket.socket) -> None:
+        with self._lock:
+            if self.cancelled:
+                sock.close()
+                raise OSError("Request was cancelled")
+            self._socket = sock
+
+    def connect(self, address, timeout, source_address):
+        last_error = None
+        for family, sock_type, proto, _, target in socket.getaddrinfo(
+            *address, type=socket.SOCK_STREAM,
+        ):
+            if self.cancelled:
+                raise OSError("Request was cancelled")
+            sock = socket.socket(family, sock_type, proto)
+            try:
+                self.attach(sock)
+                sock.settimeout(timeout)
+                if source_address:
+                    sock.bind(source_address)
+                sock.connect(target)
+                return sock
+            except OSError as error:
+                last_error = error
+                sock.close()
+        raise last_error or OSError("Destination resolved to no usable addresses")
+
+    def cancel(self) -> None:
+        with self._lock:
+            self._cancelled.set()
+            sock = self._socket
+            if sock is not None:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                finally:
+                    sock.close()
+
+
+class _NoRedirects(HTTPRedirectHandler):
+    def redirect_request(self, *_args, **_kwargs):
+        return None
+
+
+class _HttpTransport(HTTPHandler):
+    def __init__(self, cancellation):
+        super().__init__()
+        self.cancellation = cancellation
+
+    def http_open(self, request):
+        cancellation = self.cancellation
+
+        def connection(*args, **kwargs):
+            conn = http.client.HTTPConnection(*args, **kwargs)
+            conn._create_connection = cancellation.connect
+            return conn
+
+        return self.do_open(connection, request)
+
+
+class _HttpsTransport(HTTPSHandler):
+    def __init__(self, cancellation):
+        super().__init__(context=ssl.create_default_context())
+        self.cancellation = cancellation
+
+    def https_open(self, request):
+        cancellation = self.cancellation
+
+        class Connection(http.client.HTTPSConnection):
+            def connect(self):
+                self._create_connection = cancellation.connect
+                http.client.HTTPConnection.connect(self)
+                self.sock = self._context.wrap_socket(
+                    self.sock, server_hostname=self.host, do_handshake_on_connect=False,
+                )
+                cancellation.attach(self.sock)
+                self.sock.do_handshake()
+
+        return self.do_open(Connection, request, context=self._context)
+
+
+def _urllib_transport(url: str, body: bytes, headers: dict, timeout: float,
+                      cancellation: _Cancellation) -> bytes:
+    handler = (_HttpsTransport(cancellation) if url.startswith("https://")
+               else _HttpTransport(cancellation))
+    opener = build_opener(ProxyHandler({}), _NoRedirects(), handler)
+    request = Request(url, data=body, headers=headers, method="POST")
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            body = response.read(_MAX_RESPONSE_BYTES + 1)
+    except HTTPError as error:
+        error.close()
+        raise GeminiApiError(f"Gemini API returned HTTP {error.code}") from None
+    if len(body) > _MAX_RESPONSE_BYTES:
+        raise GeminiApiError("Gemini API response exceeds the local size limit")
+    return body
+
+
+def _test_origin(value: str) -> str:
+    parsed = urlsplit(value)
+    if (parsed.scheme != "http" or parsed.hostname != "127.0.0.1"
+            or parsed.port is None or parsed.netloc != f"127.0.0.1:{parsed.port}"
+            or parsed.path not in {"", "/"} or parsed.query or parsed.fragment):
+        raise ValueError("The injected Gemini HTTP origin must be a loopback IPv4 address and port")
+    return f"http://127.0.0.1:{parsed.port}"
+
+
+def _append_record(path: Path, request: LLMRequest, response: LLMResponse, api_key: str):
+    strip_secrets = lambda value: redact_secrets(value, extra_secrets=(api_key,))
+    with file_lock(path.with_name(path.name + ".lock")):
+        try:
+            entries = _read_recording(path)
+        except ReplayError as error:
+            if not isinstance(error.__cause__, FileNotFoundError):
+                raise
+            entries = []
+        record = {
+            "call_index": len(entries) + 1,
+            "stage": request.stage,
+            "request": strip_secrets(asdict(request)),
+            "response": {
+                **asdict(response),
+                "text": strip_secrets(response.text),
+                "finish_reason": strip_secrets(response.finish_reason),
+                "provenance": strip_secrets(response.provenance),
+            },
+        }
+        append_bytes(path, canonical_json(record) + b"\n")
+
+
+def _read_recording(path: Path) -> list[dict]:
+    entries = []
+    try:
+        with read_file(path) as file:
+            size = 0
+            while raw := file.readline(_MAX_RESPONSE_BYTES * 2 + 1):
+                size += len(raw)
+                if (size > _MAX_TRACE_BYTES or len(raw) > _MAX_RESPONSE_BYTES * 2
+                        or not raw.endswith(b"\n")):
+                    raise ValueError("Trace is oversized or incomplete")
+                row = strict_json(raw)
+                if (not isinstance(row, dict) or type(row.get("call_index")) is not int
+                        or row["call_index"] != len(entries) + 1
+                        or not isinstance(row.get("stage"), str)
+                        or not isinstance(row.get("response"), dict)):
+                    raise ValueError("Invalid trace record")
+                entries.append(row)
+    except FileNotFoundError as error:
+        raise ReplayError("Recording does not exist") from error
+    except (OSError, ValueError, RecursionError):
+        raise ReplayError("Recording is unreadable or malformed") from None
+    return entries
+
+
+class GeminiApiBackend(LLMBackend):
+    backend = "gemini-api"
+
+    def __init__(self, config, killswitch, budget, audit, *, recording_path=None,
+                 transport=None, base_url=None, enable_search_grounding=None):
+        super().__init__(config, killswitch, budget, audit)
+        if not config.gemini_api_key:
+            raise ValueError("Set GEMINI_API_KEY_FILE or GEMINI_API_KEY for gemini-api")
+        self._api_key = config.gemini_api_key
+        self.recording_path = (config.workspace_path(Path(recording_path))
+                               if recording_path is not None else None)
+        self._transport = transport or _urllib_transport
+        self._base_url = _test_origin(base_url) if base_url is not None else GEMINI_ORIGIN
+        self.enable_search_grounding = (config.enable_search_grounding if enable_search_grounding
+                                        is None else enable_search_grounding)
+
+    def _payload(self, request: LLMRequest):
+        config = self.config
+        generation = {"maxOutputTokens": request.max_tokens, "temperature": request.temperature}
+        if request.response_mime_type:
+            generation["responseMimeType"] = request.response_mime_type
+        if config.thinking_level:
+            generation["thinkingConfig"] = {"thinkingLevel": config.thinking_level.upper()}
+        elif config.thinking_budget is not None:
+            generation["thinkingConfig"] = {"thinkingBudget": config.thinking_budget}
+        payload = {
+            "systemInstruction": {"parts": [{"text": self._redact(request.system_prompt)}]},
+            "contents": [{"role": "user", "parts": [{"text": self._redact(request.user_prompt)}]}],
+            "generationConfig": generation,
+        }
+        prompt = request.system_prompt + "\n" + request.user_prompt
+        if (self.enable_search_grounding and not request.metadata.get("untrusted")
+                and "<untrusted_source_data" not in prompt.casefold()
+                and self._api_key not in prompt
+                and not contains_sensitive_or_canary_tokens(prompt)):
+            payload["tools"] = [{"google_search": {}}]
+        return payload
+
+    def _redact(self, value: str) -> str:
+        return redact_secrets(value, extra_secrets=(self._api_key,))
+
+    def _call(self, request, payload, checkpoint, start):
+        cancellation = _Cancellation()
+        result: Queue = Queue(maxsize=1)
+        timeout = self.config.step_timeout_sec
+        url = f"{self._base_url}/v1beta/models/{self.model}:generateContent"
+        headers = {"Content-Type": "application/json", "Accept": "application/json",
+                   "x-goog-api-key": self._api_key}
+
+        def request_worker():
+            try:
+                self.killswitch.assert_alive(request.stage, "Gemini request", since=checkpoint)
+                body = self._transport(url, payload, headers, timeout, cancellation)
+                result.put((True, body))
+            except Exception as error:
+                result.put((False, error))
+
+        worker = threading.Thread(target=request_worker, name="frontier-gemini", daemon=True)
+        worker.start()
+        try:
+            while True:
+                self.killswitch.assert_alive(request.stage, "Gemini request", since=checkpoint)
+                remaining = start + timeout - time.monotonic()
+                if remaining <= 0:
+                    raise GeminiApiError("Gemini request exceeded the step timeout")
+                try:
+                    ok, value = result.get(timeout=min(_POLL_SECONDS, remaining))
+                except Empty:
+                    continue
+                self.killswitch.assert_alive(request.stage, "Gemini request", since=checkpoint)
+                if ok:
+                    return value
+                if isinstance(value, HTTPError):
+                    raise GeminiApiError(f"Gemini API returned HTTP {value.code}") from None
+                if isinstance(value, GeminiApiError):
+                    raise GeminiApiError(self._redact(str(value))) from None
+                raise GeminiApiError("Gemini transport failed") from None
+        finally:
+            cancellation.cancel()
+
+    def generate(self, request: LLMRequest) -> LLMResponse:
+        checkpoint = self.killswitch.checkpoint(request.stage, "Gemini preflight")
+        payload = self._payload(request)
+        encoded = canonical_json(payload)
+        started = time.monotonic()
+        started_utc = utc_now()
+        ticket = self.budget.preflight_check(
+            request.stage, len(encoded), request.max_tokens, True, model=self.model,
+            estimated_search_queries=int("tools" in payload), shared_output_limit=True,
+        )
+        body = self._call(request, encoded, checkpoint, started)
+        try:
+            reply = strict_json(body)
+            candidates = reply.get("candidates", [])
+            queries = self._search_query_count(candidates) if "tools" in payload else 0
+            usage = UsageRecord.from_gemini(reply["usageMetadata"], model=self.model,
+                                            stage=request.stage, search_queries=queries)
+            usage = replace(usage, ts_utc=started_utc)
+        except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
+            raise GeminiApiError("Gemini response did not contain valid usage metadata") from None
+        usage = self.budget.record_usage(usage, self.audit, reservation=ticket)
+        self.killswitch.assert_alive(request.stage, "process Gemini response", since=checkpoint)
+        try:
+            candidate = candidates[0] if candidates else {}
+            text = "".join(part["text"] for part in candidate.get("content", {}).get("parts", [])
+                           if "text" in part and not part.get("thought", False))
+            reason = candidate.get("finishReason", reply.get("promptFeedback", {}).get(
+                "blockReason", "UNKNOWN",
+            ))
+            if not isinstance(reason, str):
+                raise ValueError
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+            raise GeminiApiError("Gemini returned an invalid candidate") from None
+        model_version = reply.get("modelVersion")
+        response = LLMResponse(
+            self._redact(text), self.backend, self.model, round((time.monotonic() - started) * 1000, 3),
+            usage, False, self._redact(reason),
+            {"provider_model_version": self._redact(model_version)}
+            if isinstance(model_version, str) else {},
+        )
+        if self.recording_path is not None:
+            self.killswitch.assert_alive(request.stage, "write recording", since=checkpoint)
+            _append_record(self.recording_path, request, response, self._api_key)
+        return response
+
+    @staticmethod
+    def _search_query_count(candidates: list) -> int:
+        count = 0
+        if not isinstance(candidates, list):
+            raise ValueError("Invalid Gemini candidates")
+        for candidate in candidates:
+            queries = candidate.get("groundingMetadata", {}).get("webSearchQueries", [])
+            if not isinstance(queries, list) or any(not isinstance(query, str) for query in queries):
+                raise ValueError("Invalid Gemini search usage")
+            count += sum(bool(query.strip()) for query in queries)
+        return count
+
+
+_SOURCE = re.compile(
+    r'<untrusted_source_data nonce="[^"]*" id="([^"]*)" sha256="[^"]*">(.+?)'
+    r'</untrusted_source_data>',
+    re.DOTALL,
+)
+
+
+class MockCarbonBackend(LLMBackend):
+    backend = "mock"
+
+    def generate(self, request: LLMRequest) -> LLMResponse:
+        checkpoint = self.killswitch.checkpoint(request.stage, "mock generation")
+        prompt_tokens = len(re.findall(r"\S+", request.system_prompt + "\n" + request.user_prompt))
+        ticket = self.budget.preflight_check(request.stage, prompt_tokens,
+                                             request.max_tokens, False)
+        text = self._editorial(request)
+        words = list(re.finditer(r"\S+", text))
+        output_tokens = min(len(words), request.max_tokens)
+        if len(words) > request.max_tokens:
+            text = text[:words[request.max_tokens - 1].end()]
+        usage = UsageRecord(prompt_tokens, output_tokens, 0, 0, prompt_tokens + output_tokens,
+                            0, self.model, self.backend, request.stage)
+        usage = self.budget.record_usage(usage, self.audit, reservation=ticket)
+        self.killswitch.assert_alive(request.stage, "mock response", since=checkpoint)
+        return LLMResponse(text, self.backend, self.model, 0, usage, True,
+                           "MAX_TOKENS" if len(words) > request.max_tokens else "STOP")
+
+    @staticmethod
+    def _editorial(request: LLMRequest) -> str:
+        before_sources = _SOURCE.sub("", request.user_prompt)
+        topic_match = re.search(r"(?im)^topic:[ \t]*(.+)$", before_sources)
+        topic = redact_secrets(topic_match[1].strip()[:160]) if topic_match else "The editorial brief"
+        sources = []
+        for match in _SOURCE.finditer(request.user_prompt):
+            source_id, text = (html.unescape(value) for value in match.groups())
+            inspection = inspect_untrusted_text(source_id, text)
+            if inspection.status != "QUARANTINED":
+                snippet = re.sub(r"\s+", " ", inspection.sanitized_text).strip()[:240]
+                if snippet:
+                    sources.append(f'“{redact_secrets(snippet)}” [{redact_secrets(source_id)}]')
+        first = sources[0] if sources else "The brief contains no usable source evidence."
+        contrasts = ("\n".join(f"- {source}" for source in sources[:5]) if sources
+                     else "- No source claims cleared inspection.")
+        tension = ("Read these accounts together. Check whether they cover the same period, "
+                   "population and measure." if len(sources) > 1 else
+                   "A single account cannot establish how widespread the finding is."
+                   if sources else "The brief leaves the central claim open.")
+        if request.stage == "inquiry":
+            text = f"## Inquiry\n\nWhat can the record establish about {topic}?\n\n{first}\n\n{tension}"
+        elif request.stage == "evidence":
+            text = f"## Evidence for {topic}\n\n{contrasts}\n\n{tension}"
+        elif request.stage == "redteam":
+            text = (f"## Red team\n\nTest scope and causality before drafting.\n\n"
+                    f"{contrasts}\n\n{tension}")
+        elif request.stage in {"draft", "revision"}:
+            supporting = f"\n\nFurther evidence in the brief\n\n{contrasts}" if len(sources) > 1 else ""
+            text = f"# {topic}\n\n{first}{supporting}\n\n{tension}"
+        else:
+            raise ValueError("Unknown mock editorial stage")
+        if request.response_mime_type == "application/json":
+            return canonical_json({"stage": request.stage, "text": text}).decode()
+        return text
+
+
+class ReplayBackend(LLMBackend):
+    backend = "replay"
+
+    def __init__(self, config, killswitch, budget, audit, *, replay_path):
+        super().__init__(config, killswitch, budget, audit)
+        self.path = config.workspace_path(Path(replay_path))
+        self._entries = _read_recording(self.path)
+        self._index = 0
+        self._lock = threading.Lock()
+
+    def generate(self, request: LLMRequest) -> LLMResponse:
+        with self._lock:
+            checkpoint = self.killswitch.checkpoint(request.stage, "read replay")
+            if self._index >= len(self._entries):
+                raise ReplayError(f"No replay entry at call {self._index + 1}")
+            entry = self._entries[self._index]
+            if entry["stage"] != request.stage:
+                raise ReplayError(f"Replay stage mismatch at call {self._index + 1}")
+            recorded = entry["response"]
+            try:
+                originals = UsageRecord(**recorded["usage"])
+                text, model, finish = (recorded[key] for key in ("text", "model", "finish_reason"))
+                if (originals.stage != request.stage or originals.model != model
+                        or not all(isinstance(item, str) for item in (text, model, finish))):
+                    raise ValueError
+                usage = replace(originals, cost_usd=0, backend=self.backend)
+            except (KeyError, TypeError, ValueError, OverflowError):
+                raise ReplayError(f"Malformed replay response at call {self._index + 1}") from None
+            ticket = self.budget.preflight_check(
+                request.stage, usage.prompt_tokens, usage.total_tokens - usage.prompt_tokens, False,
+            )
+            usage = self.budget.record_usage(usage, self.audit, reservation=ticket)
+            self._index += 1
+            self.killswitch.assert_alive(request.stage, "replay response", since=checkpoint)
+            return LLMResponse(text, self.backend, model, 0, usage, True, finish, {
+                "trace": self.path.name, "call_index": entry["call_index"],
+                "recorded_backend": originals.backend, "recorded_cost_usd": originals.cost_usd,
+                "recorded_ts_utc": originals.ts_utc, "recorded_latency_ms": recorded.get("latency_ms"),
+                "recorded_provenance": recorded.get("provenance", {}),
+            })
+
+
+def create_backend(config: FrontierConfig, killswitch: KillSwitch, budget: BudgetController,
+                   audit: AuditTrail | None, replay_path: Path | None = None,
+                   recording_path: Path | None = None, *, transport=None,
+                   base_url: str | None = None) -> LLMBackend:
+    if config.backend == "mock":
+        return MockCarbonBackend(config, killswitch, budget, audit)
+    if config.backend == "replay":
+        if replay_path is None:
+            raise ValueError("The replay backend requires a trace path")
+        return ReplayBackend(config, killswitch, budget, audit, replay_path=replay_path)
+    if recording_path is None:
+        recording_path = config.traces_dir / "llm_recordings" / f"{safe_component(budget.run_id)}.jsonl"
+    return GeminiApiBackend(config, killswitch, budget, audit, recording_path=recording_path,
+                            transport=transport, base_url=base_url)

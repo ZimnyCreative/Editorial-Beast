@@ -1,0 +1,143 @@
+"""Workspace I/O primitives that avoid following symlinks or opening special files."""
+
+import json
+import os
+import stat
+from contextlib import contextmanager
+from pathlib import Path
+from uuid import uuid4
+
+import fcntl
+
+
+def assert_path_within(path: Path, allowed_root: Path) -> Path:
+    root = Path(allowed_root).resolve()
+    candidate = Path(path)
+    if not candidate.is_absolute():
+        candidate = root / candidate
+    if ".." in candidate.parts:
+        raise ValueError("Parent traversal in workspace path")
+    try:
+        candidate.relative_to(root)
+        candidate.resolve().relative_to(root)
+    except (RuntimeError, ValueError):
+        raise ValueError("Path is outside its workspace root") from None
+    return candidate
+
+
+def safe_component(value: str) -> str:
+    if not value or value in {".", ".."} or any(c in value for c in "/\\\0"):
+        raise ValueError("Expected a single safe path component")
+    return value
+
+
+@contextmanager
+def directory_fd(path: Path, *, create: bool = False):
+    path = Path(path).absolute()
+    if ".." in path.parts:
+        raise ValueError("Parent traversal in directory path")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(path.anchor, flags)
+    try:
+        for part in path.parts[1:]:
+            try:
+                child = os.open(part, flags, dir_fd=fd)
+            except FileNotFoundError:
+                if not create:
+                    raise
+                try:
+                    os.mkdir(part, 0o700, dir_fd=fd)
+                    os.fsync(fd)
+                except FileExistsError:
+                    pass
+                child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def open_regular_at(parent: int, name: str, flags: int, mode: int = 0o600) -> int:
+    fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, mode, dir_fd=parent)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise OSError("Expected a regular file with a single hard link")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+@contextmanager
+def read_file(path: Path):
+    with directory_fd(path.parent) as parent:
+        fd = open_regular_at(parent, path.name, os.O_RDONLY)
+        with os.fdopen(fd, "rb") as file:
+            yield file
+
+
+@contextmanager
+def file_lock(path: Path):
+    with directory_fd(path.parent, create=True) as parent:
+        fd = open_regular_at(parent, path.name, os.O_CREAT | os.O_RDWR)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
+
+
+def atomic_write(path: Path, data: bytes, *, exclusive: bool = False) -> None:
+    with directory_fd(path.parent, create=True) as parent:
+        tmp = f".frontier-{uuid4().hex}.tmp"
+        fd = open_regular_at(parent, tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        try:
+            with os.fdopen(fd, "wb") as file:
+                file.write(data)
+                file.flush()
+                os.fsync(file.fileno())
+            if exclusive:
+                os.link(tmp, path.name, src_dir_fd=parent, dst_dir_fd=parent)
+            else:
+                os.replace(tmp, path.name, src_dir_fd=parent, dst_dir_fd=parent)
+            os.fsync(parent)
+        finally:
+            try:
+                os.unlink(tmp, dir_fd=parent)
+            except FileNotFoundError:
+                pass
+
+
+def append_bytes(path: Path, data: bytes) -> None:
+    with directory_fd(path.parent, create=True) as parent:
+        fd = open_regular_at(parent, path.name, os.O_CREAT | os.O_APPEND | os.O_WRONLY)
+        with os.fdopen(fd, "ab") as file:
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
+        os.fsync(parent)
+
+
+def canonical_json(value) -> bytes:
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+                      allow_nan=False).encode("utf-8")
+
+
+def strict_json(data: bytes | str):
+    def reject_duplicates(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("Duplicate JSON member")
+            result[key] = value
+        return result
+
+    def reject_constant(_):
+        raise ValueError("Non-finite JSON number")
+
+    if isinstance(data, bytes):
+        data = data.decode("utf-8")
+    return json.loads(data, object_pairs_hook=reject_duplicates,
+                      parse_constant=reject_constant)

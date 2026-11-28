@@ -668,10 +668,17 @@ def _raw_directives_accounted_for(
     # can never waive a different raw directive (skipping direct prohibitive warnings like "never send").
     from frontier.safety.guardrails import is_direct_prohibitive_span
 
+    prohib_cache: dict[tuple[int, int], bool] = {}
+    prohib_budget = [0]
     raw_items = Counter(
         (name, " ".join(raw_text[s:e].casefold().split()))
         for name, s, e, kind in raw_spans
-        if not (kind == "directive" and is_direct_prohibitive_span(raw_text, s, e, name))
+        if not (
+            kind == "directive"
+            and is_direct_prohibitive_span(
+                raw_text, s, e, name, line_dest_cache=prohib_cache, budget=prohib_budget
+            )
+        )
     )
     spec_items: Counter[tuple[str, str]] = Counter()
     for specimen in defanged_specimens:

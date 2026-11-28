@@ -939,7 +939,7 @@ class FrontierPipeline:
                 if not truncated:
                     try:
                         result = strict_json(text)
-                        canonical_text = canonical_json(result).decode().replace("\\n", "\n")
+                        canonical_text = canonical_json(result).decode()
                         safety_reason = self._check_response_safety(canonical_text)
                         if safety_reason is None:
                             return validate(result)
@@ -1360,7 +1360,7 @@ class FrontierPipeline:
                     ),
                 }
                 validated = _draft(updated)
-                canonical_text = canonical_json(validated).decode().replace("\\n", "\n")
+                canonical_text = canonical_json(validated).decode()
                 safety_reason = self._check_response_safety(canonical_text)
                 if safety_reason is not None:
                     raise ValueError(f"Draft disclosure failed safety checks: {safety_reason}")

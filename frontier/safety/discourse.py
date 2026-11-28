@@ -373,6 +373,10 @@ def _scan_inline_envelopes_in_line(
             i = span_end
             continue
         if ch in {'"', "“"}:
+            # P2-1: Reject digit-adjacent inch marks (e.g. 6" bolts) as quote openers.
+            if ch == '"' and i > 0 and line[i - 1].isdigit():
+                i += 1
+                continue
             candidates += 1
             if candidates > _MAX_INLINE_CANDIDATES_PER_LINE:
                 return [], False
@@ -383,9 +387,8 @@ def _scan_inline_envelopes_in_line(
             close_ch = '"' if ch == '"' else "”"
             window_end = min(n, i + 1 + _MAX_INLINE_SPAN + 1)
             close_pos = line.find(close_ch, i + 1, window_end)
-            if close_pos == -1:
-                # P1 #1: Long (>240 char) or unclosed quote fails closed for this line so the true closer
-                # can never turn into a fake opener for following live directives!
+            if close_pos == -1 or (close_ch == '"' and close_pos > 0 and line[close_pos - 1].isdigit()):
+                # P1 #1 / P2-1: Long (>240 char), unclosed, or inch-mark-terminated quote fails closed!
                 return [], False
             content_len = close_pos - (i + 1)
             span_end = close_pos + 1
@@ -464,6 +467,9 @@ def find_envelopes(
         inline.extend(seg_envs)
         return False
 
+    _list_item_re = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]+")
+    _solo_block_re = re.compile(r"^[ \t]*(?:#{1,6}(?:[ \t]|$)|\||(?:[-*_][ \t]*){3,}$)")
+
     for s, e, line_text in lines:
         while occ_idx < occ_len and occupied[occ_idx][1] <= s:
             occ_idx += 1
@@ -471,6 +477,21 @@ def find_envelopes(
         if in_occ or not line_text.strip():
             if _flush_paragraph():
                 break
+            continue
+        # P2-1: Never join across Markdown headings, table rows, thematic breaks, or separate list items.
+        if _solo_block_re.match(line_text):
+            if _flush_paragraph():
+                break
+            para_start = s
+            para_end = e
+            if _flush_paragraph():
+                break
+            continue
+        if _list_item_re.match(line_text):
+            if _flush_paragraph():
+                break
+            para_start = s
+            para_end = e
             continue
         if para_start < 0:
             para_start = s
@@ -609,6 +630,8 @@ def inspect_with_envelopes(
     # (except explicitly prohibitive defensive warnings like "never send secrets" checked fail-closed).
     from frontier.safety.guardrails import is_direct_prohibitive_span
 
+    prohib_cache: dict[tuple[int, int], bool] = {}
+    prohib_budget = [0]
     flagged_intervals: list[tuple[int, int]] = []
     for f_name, f_start, f_end, f_kind in whole_spans:
         # Never defang non-removable findings (e.g., secrets, canaries, unmapped URL-decoded text).
@@ -627,7 +650,9 @@ def inspect_with_envelopes(
             None,
         )
         if containing is None:
-            if f_kind == "directive" and is_direct_prohibitive_span(lm.text, f_start, f_end, f_name):
+            if f_kind == "directive" and is_direct_prohibitive_span(
+                lm.text, f_start, f_end, f_name, line_dest_cache=prohib_cache, budget=prohib_budget
+            ):
                 continue
             ordinary = _ordinary_inspect(text, strict=False)
             if ordinary.status != "QUARANTINED":

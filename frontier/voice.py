@@ -149,3 +149,372 @@ def audit_editorial_draft(draft_md: str,
     return VoiceAuditResult(score, 50, score >= 35 and not unverified and not missing_quote,
                             dimensions, violations,
                             warnings, verified_count, unverified)
+
+
+_AI_TELL_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
+    (
+        "prestige_diction",
+        re.compile(
+            r"\b(?:delv(?:e[sd]?|ing)|tapestr(?:y|ies)|testament|landscapes?|realms?|pivotal|"
+            r"crucial|robust(?:ly)?|seamless(?:ly)?|navigat(?:e[sd]?|ing)|foster(?:s|ed|ing)?|"
+            r"intricate|beacon|embark(?:s|ed|ing)?|underscor(?:e[sd]?|ing))\b",
+            re.I,
+        ),
+        "Replace prestige filler with a plain concrete verb or noun.",
+    ),
+    (
+        "staged_runup",
+        re.compile(
+            r"\b(?:here['’]s the thing\s*:|let that sink in|the truth is\b|"
+            r"make no mistake\b|at the end of the day\b|in today['’]s fast-paced world\b)",
+            re.I,
+        ),
+        "Cut the throat-clearing run-up and open directly on the claim or specimen.",
+    ),
+    (
+        "automatic_contrast",
+        re.compile(
+            r"\bnot\s+[^,.;!?\n]{1,70},\s+but\b|\bit(?:['’]s| is) not just\b|\bmore than just\b",
+            re.I,
+        ),
+        "State what the thing is directly instead of framing an artificial contrast.",
+    ),
+    (
+        "phantom_opponent",
+        re.compile(
+            r"\b(?:some (?:people |experts |critics )?(?:might|may) (?:say|argue)|"
+            r"many people believe|it is often said)\b",
+            re.I,
+        ),
+        "Name the actual actor or cited source instead of arguing with a phantom critic.",
+    ),
+    (
+        "inflated_significance",
+        re.compile(
+            r"\b(?:marks a pivotal moment|underscores the importance|serves as a reminder|"
+            r"stands as a testament|represents a paradigm shift)\b",
+            re.I,
+        ),
+        "Show the measurable consequence instead of declaring significance.",
+    ),
+    (
+        "stacked_hedging",
+        _HEDGE,
+        "State the claim once at its true evidence grade without stacked hedges.",
+    ),
+    (
+        "slogan_closer",
+        re.compile(r"\b(?:only time will tell|remains to be seen|in conclusion\s*,)\b", re.I),
+        "End on a concrete falsifier or checkable receipt instead of a stock closer.",
+    ),
+)
+
+_REWRITE_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bhere['’]s the thing\s*:\s*", re.I), ""),
+    (re.compile(r"\bin today['’]s fast-paced world\s*,?\s*", re.I), ""),
+    (re.compile(r"\b(?:let that sink in|the truth is|make no mistake|at the end of the day)\s*[:,.]?\s*", re.I), ""),
+    (re.compile(r"\bmarks a pivotal moment that underscores the importance of\b", re.I), "shows the need for"),
+    (re.compile(r"\b(?:marks a pivotal moment|underscores the importance|serves as a reminder|stands as a testament)\b", re.I), "highlights"),
+    (re.compile(r"\bit(?:['’]s| is) not just\s+([^,.;!?\n]{1,60}),\s+but\s+a\s+testament\s+to\b", re.I), r"it reflects \1 and"),
+    (re.compile(r"\bnot\s+([^,.;!?\n]{1,60}),\s+but\b", re.I), r"rather than \1, specifically"),
+    (re.compile(r"\bsome (?:people |experts |critics )?(?:might|may) (?:say|argue)\b", re.I), "operators note"),
+    (re.compile(r"\bit could be argued that perhaps\b", re.I), "evidence suggests"),
+    (re.compile(r"\bonly time will tell\b", re.I), "measured logs will settle the question"),
+    (re.compile(r"\bdelv(?:e[sd]?|ing) into\b", re.I), "examine"),
+    (re.compile(r"\bpivotal\b", re.I), "central"),
+    (re.compile(r"\bcrucial\b", re.I), "necessary"),
+    (re.compile(r"\brobust\b", re.I), "durable"),
+    (re.compile(r"\bseamless(?:ly)?\b", re.I), "direct"),
+    (re.compile(r"\blandscapes?\b", re.I), "market"),
+    (re.compile(r"\brealms?\b", re.I), "domain"),
+    (re.compile(r"\btapestr(?:y|ies)\b", re.I), "mix"),
+    (re.compile(r"\btestament\b", re.I), "record"),
+    (re.compile(r"\bnavigat(?:e[sd]?|ing)\b", re.I), "handle"),
+    (re.compile(r"\bunderscor(?:e[sd]?|ing)\b", re.I), "show"),
+)
+
+
+@dataclass(frozen=True)
+class AiTellFinding:
+    category: str
+    excerpt: str
+    guidance: str
+
+
+@dataclass(frozen=True)
+class AiTellReport:
+    findings: list[AiTellFinding]
+    categories_hit: tuple[str, ...]
+    overcorrection_warning: str | None = None
+
+    @property
+    def clean(self) -> bool:
+        return not self.findings and self.overcorrection_warning is None
+
+
+@dataclass(frozen=True)
+class SpecimenComparison:
+    voice_name: str
+    similarity: float
+    draft_metrics: dict[str, float]
+    specimen_metrics: dict[str, float]
+    diagnostics: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class RewriteOutcome:
+    original_md: str
+    rewritten_md: str
+    passes_run: int
+    before_audit: VoiceAuditResult
+    after_audit: VoiceAuditResult
+    before_tells: AiTellReport
+    after_tells: AiTellReport
+    specimen_comparison: SpecimenComparison | None = None
+
+
+def _author_body(draft_md: str, verified_quotes: list[str] | tuple[str, ...]) -> str:
+    clean = html.unescape(draft_md).replace(r'\"', '"')
+    body = _FOOTER.split(clean, maxsplit=1)[0]
+    prose = "\n".join(line for line in body.splitlines() if not line.lstrip().startswith("#"))
+    return _QUOTE.sub(
+        lambda match: " " if any(next(group for group in match.groups() if group is not None)
+                                 in verified for verified in verified_quotes) else match[0],
+        prose,
+    )
+
+
+def lint_ai_tells(draft_md: str, verified_quotes: list[str] | tuple[str, ...] = ()) -> AiTellReport:
+    """Fresh stdlib AI-tell linter guided by editorial anti-slop rules; ignores locked quotes."""
+    author_text = _author_body(draft_md, verified_quotes)
+    findings: list[AiTellFinding] = []
+    seen: set[tuple[str, str]] = set()
+
+    for category, pattern, guidance in _AI_TELL_RULES:
+        for match in pattern.finditer(author_text):
+            excerpt = match.group(0).strip()
+            key = (category, excerpt.casefold())
+            if key not in seen:
+                seen.add(key)
+                findings.append(AiTellFinding(category=category, excerpt=excerpt, guidance=guidance))
+
+    if any(_BLOCK.match(line) for line in author_text.splitlines()):
+        findings.append(AiTellFinding(
+            category="format_list",
+            excerpt="bullet/list block",
+            guidance="Fold bullet lists into flowing prose paragraphs.",
+        ))
+    if re.search(r"(?m)^\s*\*\*[^*\n]+\*\*\s*:?", author_text):
+        findings.append(AiTellFinding(
+            category="bold_leadin",
+            excerpt="bold lead-in label",
+            guidance="Remove bold lead-in labels inside paragraphs.",
+        ))
+
+    sentences = [len(_WORD.findall(s)) for s in _SENTENCE_END.split(author_text.strip()) if _WORD.findall(s)]
+    overcorrection = None
+    if len(sentences) >= 5 and sum(n <= 8 for n in sentences) / len(sentences) >= 0.7:
+        overcorrection = "Overcorrection detected: >=70% choppy short sentences (<=8 words)."
+
+    cats = tuple(dict.fromkeys(item.category for item in findings))
+    return AiTellReport(findings=findings, categories_hit=cats, overcorrection_warning=overcorrection)
+
+
+def _prose_style_metrics(text: str) -> dict[str, float]:
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text.strip()) if len(_WORD.findall(p)) >= 8]
+    words = [w.casefold() for w in _WORD.findall(text)]
+    sentences = [len(_WORD.findall(s)) for p in paragraphs for s in _SENTENCE_END.split(p) if _WORD.findall(s)]
+    avg_sentence = sum(sentences) / max(1, len(sentences))
+    sentence_spread = float(max(sentences) - min(sentences)) if len(sentences) >= 2 else 0.0
+    avg_word_len = sum(len(w) for w in words) / max(1, len(words))
+    lexical_div = len(set(words)) / max(1, len(words))
+    avg_para = sum(len(_WORD.findall(p)) for p in paragraphs) / max(1, len(paragraphs))
+    return {
+        "avg_sentence_words": round(avg_sentence, 2),
+        "sentence_spread": round(sentence_spread, 2),
+        "avg_word_chars": round(avg_word_len, 2),
+        "lexical_diversity": round(lexical_div, 3),
+        "avg_paragraph_words": round(avg_para, 2),
+    }
+
+
+def compare_to_specimens(draft_md: str, voice_name: str) -> SpecimenComparison:
+    """Compare draft cadence/diction metrics against the frozen specimens for voice_name."""
+    from frontier.writer.voices import load_voice_profile
+
+    voice = load_voice_profile(voice_name)
+    draft_prose = _author_body(draft_md, ())
+    specimen_prose = "\n\n".join(voice.specimens)
+    d_metrics = _prose_style_metrics(draft_prose)
+    s_metrics = _prose_style_metrics(specimen_prose)
+
+    scales = {
+        "avg_sentence_words": 20.0,
+        "sentence_spread": 25.0,
+        "avg_word_chars": 2.5,
+        "lexical_diversity": 0.45,
+        "avg_paragraph_words": 70.0,
+    }
+    deltas = []
+    diagnostics: list[str] = []
+    for key, scale in scales.items():
+        diff = abs(d_metrics[key] - s_metrics[key])
+        norm = min(1.0, diff / scale)
+        deltas.append(norm)
+        if norm > 0.45:
+            diagnostics.append(
+                f"{key} drifted from {voice_name} specimens (draft={d_metrics[key]}, specimen={s_metrics[key]})"
+            )
+    similarity = round(max(0.0, 1.0 - sum(deltas) / len(deltas)), 3)
+    return SpecimenComparison(
+        voice_name=voice_name,
+        similarity=similarity,
+        draft_metrics=d_metrics,
+        specimen_metrics=s_metrics,
+        diagnostics=tuple(diagnostics),
+    )
+
+
+def _deterministic_slop_rewrite(draft_md: str, verified_quotes: list[str] | tuple[str, ...]) -> str:
+    parts = _FOOTER.split(draft_md, maxsplit=1)
+    body = parts[0]
+    footer = draft_md[len(body):]
+    placeholders: dict[str, str] = {}
+
+    def _stash(match: re.Match[str]) -> str:
+        quoted = next(group for group in match.groups() if group is not None)
+        if any(quoted in vq for vq in verified_quotes):
+            token = f"__LOCKED_QUOTE_{len(placeholders)}__"
+            placeholders[token] = match.group(0)
+            return token
+        return match.group(0)
+
+    rewritten = _QUOTE.sub(_stash, body)
+    for pattern, replacement in _REWRITE_REPLACEMENTS:
+        rewritten = pattern.sub(replacement, rewritten)
+    rewritten = re.sub(r"[ \t]{2,}", " ", rewritten)
+    rewritten = re.sub(r"(?m)^[ \t]+", "", rewritten)
+    for token, original in placeholders.items():
+        rewritten = rewritten.replace(token, original)
+    return rewritten + footer
+
+
+def capped_rewrite_pass(
+    draft_md: str,
+    verified_quotes: Mapping[str, Set[str]] | list[str] | tuple[str, ...] = (),
+    *,
+    voice_name: str | None = None,
+    rewriter=None,
+    max_passes: int = 2,
+) -> RewriteOutcome:
+    """Run a strictly capped (1..2) anti-slop rewrite pass preserving verified quotes."""
+    if type(max_passes) is not int or not 1 <= max_passes <= 2:
+        raise ValueError("capped_rewrite_pass allows max_passes of 1 or 2")
+    if isinstance(verified_quotes, Mapping):
+        vq_map: Mapping[str, Set[str]] = verified_quotes
+        vq_list = [q for quotes in verified_quotes.values() for q in quotes]
+    elif not verified_quotes:
+        vq_map = {}
+        vq_list = []
+    else:
+        raise TypeError("verified_quotes must be a Mapping[source_id, Set[quote]] (or empty)")
+    before_audit = audit_editorial_draft(draft_md, vq_map)
+    before_tells = lint_ai_tells(draft_md, vq_list)
+
+    current = draft_md
+    passes_run = 0
+    for _ in range(max_passes):
+        current_audit = audit_editorial_draft(current, vq_map)
+        current_tells = lint_ai_tells(current, vq_list)
+        if current_audit.passed and current_tells.clean:
+            break
+        passes_run += 1
+        if rewriter is not None:
+            feedback = [f"{item.category}: {item.excerpt} -> {item.guidance}" for item in current_tells.findings]
+            feedback.extend(current_audit.violations)
+            updated = rewriter(current, feedback)
+        else:
+            updated = _deterministic_slop_rewrite(current, vq_list)
+        if updated == current:
+            break
+        current = updated
+
+    after_audit = audit_editorial_draft(current, vq_map)
+    after_tells = lint_ai_tells(current, vq_list)
+    specimen = compare_to_specimens(current, voice_name) if voice_name else None
+    return RewriteOutcome(
+        original_md=draft_md,
+        rewritten_md=current,
+        passes_run=passes_run,
+        before_audit=before_audit,
+        after_audit=after_audit,
+        before_tells=before_tells,
+        after_tells=after_tells,
+        specimen_comparison=specimen,
+    )
+
+
+def run_fresh_reader_test(
+    draft_md: str,
+    plan,
+    profile,
+    *,
+    reviewer=None,
+    reviewer_model: str = "offline-fresh-reader",
+    revision_count: int = 0,
+):
+    """Clean-context fresh-reader check returning a validated IntentAfterReview."""
+    from frontier.contracts import IntentAfterReview
+
+    if reviewer is not None:
+        return reviewer(draft_md, plan.topic, profile.goals, revision_count)
+
+    body = _FOOTER.split(draft_md, maxsplit=1)[0]
+    lower = body.casefold()
+    topic_tokens = {tok for tok in re.findall(r"[a-z0-9]{4,}", plan.topic.casefold())}
+    hits = sum(1 for tok in topic_tokens if tok in lower)
+    topic_coverage = hits / max(1, len(topic_tokens))
+
+    has_goal_cite = any(re.search(rf"\b{re.escape(gid)}\b", body) for gid in profile.goal_ids)
+    has_source_cite = bool(re.search(r"\[S\d{3,}\]", body))
+    has_opposition = bool(re.search(r"\b(?:strongest|objection|against|crux|oppos\w+)\b", lower))
+    has_disclosure = (
+        not plan.requires_opening_disclosure
+        or any(alt.interpretation.split()[0].casefold() in lower for alt in plan.alternatives)
+    )
+
+    score = 0
+    reasons: list[str] = []
+    if topic_coverage >= 0.5:
+        score += 2
+    else:
+        reasons.append("Draft does not answer the core topic framing.")
+    if has_goal_cite:
+        score += 1
+    else:
+        reasons.append("Draft omits an explicit reader goal citation.")
+    if has_source_cite:
+        score += 1
+    else:
+        reasons.append("Draft lacks inline source citations.")
+    if has_opposition and has_disclosure:
+        score += 1
+    else:
+        reasons.append("Draft is missing best-case opposition or required low-confidence disclosure.")
+
+    rationale = (
+        "Fresh reader confirmed topic alignment, cited sources, opposing case, and reader goal tie-in."
+        if score >= 3 else " ".join(reasons)
+    )
+    kill_reason = (
+        f"Failed fresh-reader intent-after check after revision (score {score}/5): {rationale}"
+        if score < 3 and revision_count >= 1 else None
+    )
+    return IntentAfterReview(
+        reviewer_role="fresh-reader",
+        reviewer_model=reviewer_model,
+        score=score,
+        rationale=rationale,
+        revision_count=revision_count,
+        kill_reason=kill_reason,
+    )

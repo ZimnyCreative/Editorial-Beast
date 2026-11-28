@@ -1,15 +1,12 @@
 """Superpowers TDD tests for Phase 5O: open-source backends, BM25, feeds, and soft tolerances."""
 
 import json
-import os
 import tempfile
 import threading
 import time
 import unittest
-from dataclasses import replace
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-from unittest.mock import patch
 
 from _local_http import local_http_server
 from frontier._mock_editorial import editorial_response
@@ -22,7 +19,7 @@ from frontier.safety.budget import BudgetController, ModelPricing
 from frontier.safety.guardrails import ExecutionGuard, FirewallBlocked
 from frontier.safety.killswitch import KillSwitch, KillSwitchTripped
 from frontier.safety.monitor import LiveMonitor
-from frontier.voice import audit_editorial_draft, prose_issues
+from frontier.voice import prose_issues
 
 CORPUS = Path(__file__).resolve().parents[1] / "examples" / "corpus"
 

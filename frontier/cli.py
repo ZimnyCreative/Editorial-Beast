@@ -11,7 +11,9 @@ from pathlib import Path
 
 from frontier._files import resolve_trusted_root
 from frontier.config import BACKENDS, SEARCH_BACKENDS, FrontierConfig
+from frontier.desk import FrontierDeskRunner
 from frontier.doctor import run_doctor
+from frontier.eval_runner import run_eval_suite
 from frontier.pipeline import FrontierPipeline, verify_packet
 from frontier.publish import publish_packets
 from frontier.safety.audit import AuditVerificationResult, GENESIS, redact_secrets, verify_audit_log
@@ -40,6 +42,8 @@ def _parser():
     run.add_argument("--record-file", type=Path)
     run.add_argument("--enable-search-grounding", action="store_true", default=None)
     run.add_argument("--reviewer-name")
+    run.add_argument("--profile", type=Path, help="Optional reader profile JSON")
+    run.add_argument("--voice", choices=("frontier", "polemicist", "explainer"))
     run.add_argument("--env-file", type=Path, help="Explicit local configuration file")
     for name in ("state", "output", "traces"):
         run.add_argument(f"--{name}-dir", type=Path)
@@ -91,6 +95,26 @@ def _parser():
 
     doc = subcommands.add_parser("doctor", help="Check local Python, OSS backends, replay fixture, and key presence")
     doc.add_argument("--json", action="store_true")
+
+    desk = subcommands.add_parser("desk-run", help="Run an unattended topics.txt + profile.json queue into site/")
+    desk.add_argument("--topics", type=Path, default=Path("config/topics.example.txt"))
+    desk.add_argument("--profile", type=Path, default=Path("config/profile.example.json"))
+    desk.add_argument("--corpus", type=Path, default=Path("examples/corpus"))
+    desk.add_argument("--backend", choices=BACKENDS)
+    desk.add_argument("--model")
+    desk.add_argument("--replay-file", type=Path)
+    desk.add_argument("--env-file", type=Path, help="Explicit local configuration file")
+    desk.add_argument("--topic-cap-usd", type=float)
+    desk.add_argument("--topic-cap-reason")
+    for name in ("state", "output", "traces", "site"):
+        desk.add_argument(f"--{name}-dir", type=Path)
+    desk.add_argument("--desk-run-id")
+    desk.add_argument("--json", action="store_true")
+
+    ev = subcommands.add_parser("eval", help="Run the declarative $0.00 offline evaluation bundle")
+    ev.add_argument("--evalset", type=Path, default=None)
+    ev.add_argument("--config", type=Path, default=None)
+    ev.add_argument("--json", action="store_true")
     return parser
 
 
@@ -143,7 +167,8 @@ def _run(args):
         thinking_level=args.thinking_level, max_run_cost_usd=args.max_run_cost_usd,
         max_total_cost_usd=args.max_total_cost_usd, max_run_tokens=args.max_run_tokens,
         max_llm_calls=args.max_llm_calls, enable_search_grounding=args.enable_search_grounding,
-        reviewer_name=args.reviewer_name,
+        reviewer_name=args.reviewer_name, voice=args.voice,
+        profile_path=resolve_trusted_root(args.profile) if args.profile is not None else None,
         state_dir=state_dir, output_dir=output_dir, traces_dir=traces_dir,
     )
     if config.enable_search_grounding:
@@ -207,6 +232,52 @@ def _trap_run(args):
     return int(bool(report.failed))
 
 
+def _desk_run(args):
+    cwd = resolve_trusted_root(Path.cwd())
+    root = cwd
+    paths = (args.state_dir, args.output_dir, args.traces_dir, args.site_dir)
+    if all(path is not None and path.is_absolute() for path in paths):
+        resolved_paths = [resolve_trusted_root(p) for p in paths]
+        if not all(path.is_relative_to(cwd) for path in resolved_paths):
+            if any(".." in path.parts for path in paths):
+                raise ValueError("Parent traversal in runtime directory")
+            root = Path(os.path.commonpath([path.parent for path in resolved_paths]))
+            while not root.exists():
+                root = root.parent
+            if root == Path(root.anchor):
+                raise ValueError("Explicit runtime directories must share a parent below the filesystem root")
+    env_file = resolve_trusted_root(args.env_file) if args.env_file is not None else None
+    if env_file is not None and not env_file.is_relative_to(root) and not env_file.is_relative_to(cwd):
+        raise ValueError("The environment file must be within the configured workspace")
+    config = FrontierConfig.load(
+        workspace_root=root, env_file=env_file, backend=args.backend, model=args.model,
+        state_dir=args.state_dir, output_dir=args.output_dir,
+        traces_dir=args.traces_dir, site_dir=args.site_dir,
+    )
+    if (config.backend == "replay") != (args.replay_file is not None):
+        raise ValueError("Use --replay-file with --backend replay")
+    killswitch = KillSwitch(config.state_dir, cwd)
+    outcome = FrontierDeskRunner(config, killswitch=killswitch).run(
+        args.topics,
+        args.profile,
+        args.corpus,
+        desk_run_id=args.desk_run_id,
+        replay_file=resolve_trusted_root(args.replay_file) if args.replay_file is not None else None,
+        topic_cap_usd=args.topic_cap_usd,
+        topic_cap_reason=args.topic_cap_reason,
+    )
+    if args.json:
+        _print_json(asdict(outcome))
+    else:
+        print(
+            f"{outcome.status} · {outcome.desk_run_id} · {outcome.published_count} published · "
+            f"{outcome.quarantined_count} quarantined · {outcome.killed_count} killed · ${outcome.total_cost_usd:.4f}"
+        )
+        print(f"Site:  {_safe_text(outcome.site_dir)}")
+        print(f"Audit: {_safe_text(outcome.trace_path)}")
+    return outcome.exit_code
+
+
 def main(argv=None) -> int:
     try:
         args = _parser().parse_args(argv)
@@ -215,8 +286,20 @@ def main(argv=None) -> int:
     try:
         if args.command == "run":
             return _run(args)
+        if args.command == "desk-run":
+            return _desk_run(args)
         if args.command == "trap-run":
             return _trap_run(args)
+        if args.command == "eval":
+            report = run_eval_suite(args.evalset, args.config)
+            if args.json:
+                _print_json(report)
+            else:
+                print(
+                    f"EVAL {'PASS' if report['ok'] else 'FAIL'} · {report['passed']}/{report['total']} · "
+                    f"${report['total_cost_usd']:.4f}"
+                )
+            return 0 if report["ok"] else 1
         if args.command == "verify-audit":
             result = (verify_audit_log(args.trace) if args.trace.is_file() else
                       AuditVerificationResult(False, 0, GENESIS, ["Audit trace does not exist"]))

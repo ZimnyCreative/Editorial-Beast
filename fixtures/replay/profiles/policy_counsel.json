@@ -1,0 +1,21 @@
+{
+  "reader_id": "policy-counsel-02",
+  "role": "Technology policy counsel advising small open-source AI teams",
+  "goals": [
+    {
+      "id": "P1",
+      "description": "Track enforceable compliance deadlines, procurement rules, and audit obligations for AI deployments"
+    },
+    {
+      "id": "P2",
+      "description": "Identify provenance, licensing, and lock-in exposure in vendor contracts and model benchmarks"
+    },
+    {
+      "id": "P3",
+      "description": "Filter out speculative press releases that carry no binding legal or operational consequence"
+    }
+  ],
+  "prior_knowledge": "Legal and governance specialist fluent in software licensing, NIST/EU AI frameworks, and technical audits",
+  "time_budget_minutes": 10,
+  "preferred_voice": "explainer"
+}

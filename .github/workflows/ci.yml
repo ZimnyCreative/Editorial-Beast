@@ -1,0 +1,36 @@
+name: Editorial Beast CI ($0.00 Offline)
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install ruff linter
+        run: pip install ruff
+      - name: Lint with ruff (Google docstring convention)
+        run: ruff check .
+      - name: Run full stdlib unittest suite ($0.00 offline)
+        run: python3 -m unittest discover -s tests -v
+      - name: Run $0.00 offline flagship replay + cryptographic verification
+        run: |
+          python3 -m frontier run \
+            --corpus examples/corpus \
+            --backend replay \
+            --replay-file examples/replays/flagship_editorial_replay.jsonl \
+            --run-id ci-flagship-1 \
+            --state-dir /tmp/ci-eb/state \
+            --output-dir /tmp/ci-eb/out \
+            --traces-dir /tmp/ci-eb/traces
+          python3 -m frontier verify-packet /tmp/ci-eb/out/ci-flagship-1
+          python3 -m frontier verify-audit /tmp/ci-eb/traces/ci-flagship-1.jsonl
+      - name: Run Google Codelab declarative $0.00 eval suite
+        run: python3 -m frontier eval --json

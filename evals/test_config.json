@@ -1,0 +1,9 @@
+{
+  "criteria": {
+    "pass_rate": 1.0,
+    "max_total_cost_usd": 0.0,
+    "require_audit_verified": true,
+    "require_packet_verified": true,
+    "min_voice_score": 35
+  }
+}

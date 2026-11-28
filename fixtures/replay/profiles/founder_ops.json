@@ -1,0 +1,21 @@
+{
+  "reader_id": "founder-ops-01",
+  "role": "Independent software founder and AI systems builder",
+  "goals": [
+    {
+      "id": "G1",
+      "description": "Separate durable architectural shifts in AI inference and agents from short-lived marketing hype"
+    },
+    {
+      "id": "G2",
+      "description": "Adopt low-cost, auditable safety and evaluation practices without slowing shipping"
+    },
+    {
+      "id": "G3",
+      "description": "Spot regulatory or platform lock-in risks that affect small self-funded teams"
+    }
+  ],
+  "prior_knowledge": "Strong Python/systems engineering background; reads primary ML papers and provider pricing docs directly",
+  "time_budget_minutes": 8,
+  "preferred_voice": "polemicist"
+}

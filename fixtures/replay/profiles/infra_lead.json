@@ -1,0 +1,21 @@
+{
+  "reader_id": "infra-lead-03",
+  "role": "Staff infrastructure engineer managing GPU capacity and API budgets",
+  "goals": [
+    {
+      "id": "I1",
+      "description": "Measure real break-even unit economics across hosted APIs and self-hosted inference clusters"
+    },
+    {
+      "id": "I2",
+      "description": "Verify reproducible benchmark methodology before changing production models or runtimes"
+    },
+    {
+      "id": "I3",
+      "description": "Preserve clean vendor exit paths and predictable latency under peak workloads"
+    }
+  ],
+  "prior_knowledge": "Operates Linux GPU clusters, vLLM serving stacks, and multi-provider API routing in production",
+  "time_budget_minutes": 6,
+  "preferred_voice": "explainer"
+}

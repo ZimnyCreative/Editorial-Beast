@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from frontier._files import assert_path_within, directory_fd, open_regular_at, read_file
-from frontier.safety.budget import ModelPricing
+from frontier.safety.budget import CompetitionCaps, ModelPricing
 
 BACKENDS = ("mock", "replay", "gemini-api", "ollama", "openai-compatible")
 SEARCH_BACKENDS = ("local", "searxng", "keenable-public", "keenable")
@@ -118,6 +118,14 @@ class FrontierConfig:
     state_dir: Path = Path("state")
     output_dir: Path = Path("output")
     traces_dir: Path = Path("traces")
+    site_dir: Path = Path("site")
+    voice: str = "frontier"
+    profile_path: Path | None = None
+    monthly_hard_cap_usd: float = 70.0
+    monthly_target_alert_usd: float = 35.0
+    daily_pacing_cap_usd: float = 2.50
+    per_topic_cap_usd: float = 0.25
+    drmax_subcap_usd: float = 35.0
     pricing: ModelPricing | None = None
     reviewer_name: str = "Human Editor"
 
@@ -127,15 +135,15 @@ class FrontierConfig:
         if not root.is_dir():
             raise ValueError("Workspace root must be a directory")
         object.__setattr__(self, "workspace_root", root)
-        for field_name in ("state_dir", "output_dir", "traces_dir"):
+        for field_name in ("state_dir", "output_dir", "traces_dir", "site_dir"):
             value = assert_path_within(getattr(self, field_name), raw_root)
             if value == root:
                 raise ValueError(f"{field_name} must be below the workspace root")
             object.__setattr__(self, field_name, value)
-        roots = (self.state_dir, self.output_dir, self.traces_dir)
+        roots = (self.state_dir, self.output_dir, self.traces_dir, self.site_dir)
         if any(left.is_relative_to(right) or right.is_relative_to(left)
                for index, left in enumerate(roots) for right in roots[index + 1:]):
-            raise ValueError("State, output, and trace directories must be separate")
+            raise ValueError("State, output, trace, and site directories must be separate")
         if self.backend not in BACKENDS:
             raise ValueError("Unknown FRONTIER_BACKEND")
         if self.search_backend not in SEARCH_BACKENDS:
@@ -158,9 +166,14 @@ class FrontierConfig:
         if len(reviewer) > 120 or "\n" in reviewer or "\r" in reviewer:
             raise ValueError("Invalid FRONTIER_REVIEWER_NAME")
         object.__setattr__(self, "reviewer_name", reviewer)
-        for value in (self.max_run_cost_usd, self.max_total_cost_usd, self.step_timeout_sec):
+        for value in (
+            self.max_run_cost_usd, self.max_total_cost_usd, self.step_timeout_sec,
+            self.monthly_hard_cap_usd, self.monthly_target_alert_usd,
+            self.daily_pacing_cap_usd, self.per_topic_cap_usd, self.drmax_subcap_usd,
+        ):
             if not math.isfinite(value) or value < 0:
                 raise ValueError("Costs and timeout must be finite and non-negative")
+        self.competition_caps()
         if not self.step_timeout_sec:
             raise ValueError("Step timeout must be positive")
         for value in (self.max_run_tokens, self.max_llm_calls, self.max_steps):
@@ -219,9 +232,12 @@ class FrontierConfig:
             ("max_run_cost_usd", 1.0, float), ("max_total_cost_usd", 35.0, float),
             ("max_run_tokens", 120_000, int), ("max_llm_calls", 12, int),
             ("max_steps", 40, int), ("step_timeout_sec", 180, float),
+            ("monthly_hard_cap_usd", 70.0, float), ("monthly_target_alert_usd", 35.0, float),
+            ("daily_pacing_cap_usd", 2.50, float), ("per_topic_cap_usd", 0.25, float),
+            ("drmax_subcap_usd", 35.0, float),
         ):
             config[name] = _numeric(get, f"FRONTIER_{name.upper()}", default, parse)
-        for name in ("state", "output", "traces"):
+        for name in ("state", "output", "traces", "site"):
             config[f"{name}_dir"] = Path(get(f"FRONTIER_{name.upper()}_DIR", name))
         # Explicit CLI/override --thinking-level clears an ambient GEMINI_THINKING_BUDGET.
         if overrides.get("thinking_level") is not None and overrides.get("thinking_budget") is None:
@@ -230,6 +246,15 @@ class FrontierConfig:
             config["thinking_level"] = None
         config.update({name: value for name, value in overrides.items() if value is not None})
         return cls(**config)
+
+    def competition_caps(self) -> CompetitionCaps:
+        return CompetitionCaps(
+            monthly_hard_cap_usd=self.monthly_hard_cap_usd,
+            monthly_target_alert_usd=self.monthly_target_alert_usd,
+            daily_pacing_cap_usd=self.daily_pacing_cap_usd,
+            per_topic_cap_usd=self.per_topic_cap_usd,
+            drmax_subcap_usd=self.drmax_subcap_usd,
+        )
 
     def workspace_path(self, path: Path) -> Path:
         return assert_path_within(path, self.workspace_root)

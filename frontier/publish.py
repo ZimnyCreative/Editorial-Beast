@@ -58,7 +58,6 @@ def _parse_draft_markdown(markdown: str) -> tuple[str, str, list[str]]:
     lines = markdown.splitlines()
     title = "Untitled Editorial"
     deck = ""
-    body_lines: list[str] = []
     idx = 0
     while idx < len(lines) and not lines[idx].strip():
         idx += 1
@@ -244,3 +243,209 @@ def publish_packets(output_dir: Path, site_dir: Path) -> dict:
             for p in published
         ],
     }
+
+
+# --- Sandbox Desk Publisher (Pro Figma Broadsheet Light tokens) ---
+
+import hashlib as _hashlib
+from dataclasses import asdict as _asdict, dataclass as _dataclass
+from frontier._files import canonical_json as _canonical_json
+from frontier.contracts import IntentAfterReview, IntentBeforePlan, PersonalVerdict
+
+
+@_dataclass(frozen=True)
+class PublishedArticle:
+    slug: str
+    run_id: str
+    topic: str
+    title: str
+    deck: str
+    body: str
+    voice: str
+    verdict: PersonalVerdict
+    intent_before: IntentBeforePlan
+    intent_after: IntentAfterReview
+    audit_head_hash: str
+    artifact_hashes: dict[str, str]
+    cost_usd: float
+
+
+@_dataclass(frozen=True)
+class DeskRejectRecord:
+    topic: str
+    status: str
+    reason: str
+    line_no: int | None = None
+
+
+def _render_paragraphs(body: str) -> str:
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", body.strip()) if p.strip()]
+    return "\n".join(f"<p>{html.escape(p)}</p>" for p in paragraphs)
+
+
+def _render_article_html(article: PublishedArticle) -> str:
+    esc = html.escape
+    disclosure_html = ""
+    if article.intent_before.requires_opening_disclosure:
+        disclosure_html = (
+            '<div class="banner" style="border-left-color:var(--amber-ink);background:var(--amber-bg);color:var(--amber-ink)">'
+            f'<strong>Low-Confidence Reading Disclosure ({article.intent_before.chosen_reading.confidence:.2f}):</strong> '
+            f'{esc(article.intent_before.chosen_reading.interpretation)}'
+            "</div>"
+        )
+    goals_html = ", ".join(esc(gid) for gid in article.verdict.cited_goal_ids)
+    alts_html = "".join(
+        f"<li><code>{esc(alt.reading_id)}</code> ({alt.confidence:.2f}): {esc(alt.interpretation)}</li>"
+        for alt in article.intent_before.alternatives
+    )
+    hashes_html = "".join(
+        f"<li><code>{esc(name)}</code>: <code>{esc(digest[:16])}...</code></li>"
+        for name, digest in sorted(article.artifact_hashes.items())
+    )
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{esc(article.title)} — Editorial Beast Sandbox</title>
+<style>{BROADSHEET_CSS}</style>
+</head>
+<body>
+<div class="page">
+<header class="masthead">
+  <div><div class="kicker">The Frontier Desk · Offline Sandbox Broadsheet</div><h1>Editorial Beast</h1></div>
+  <div><a href="../index.html">&larr; Frontier Desk Index</a></div>
+</header>
+<div class="banner">SANDBOX STATIC PREVIEW ONLY — NO EXTERNAL PUBLISHING · Run <code>{esc(article.run_id)}</code></div>
+{disclosure_html}
+<article class="prose">
+  <h1>{esc(article.title)}</h1>
+  <p class="deck">{esc(article.deck)}</p>
+  <p class="meta">Topic: {esc(article.topic)} · Voice: {esc(article.voice)} · Intent-After: {article.intent_after.score}/5 ({esc(article.intent_after.reviewer_role)}) · Cost: ${article.cost_usd:.4f}</p>
+  {_render_paragraphs(article.body)}
+</article>
+<section class="card" style="margin-top:18px;border-left:4px solid var(--verified-green)">
+  <h2>Personal Verdict: {esc(article.verdict.rating.upper())} (confidence {article.verdict.confidence:.2f})</h2>
+  <p class="meta"><strong>Cited Reader Goals:</strong> {goals_html}</p>
+  <p>{esc(article.verdict.reason)}</p>
+</section>
+<details class="provenance">
+  <summary>Provenance &amp; Logged Alternatives</summary>
+  <p class="meta">Audit chain head: <code>{esc(article.audit_head_hash)}</code></p>
+  <ul>{alts_html}</ul>
+  <ul>{hashes_html}</ul>
+</details>
+</div>
+</body>
+</html>
+"""
+
+
+def _render_index_html(
+    desk_run_id: str,
+    reader_id: str,
+    articles: list[PublishedArticle],
+    rejects: list[DeskRejectRecord],
+) -> str:
+    esc = html.escape
+    cards = []
+    for article in articles:
+        goals = ", ".join(esc(g) for g in article.verdict.cited_goal_ids)
+        cards.append(
+            f'<article class="card">'
+            f'<h2><a href="articles/{esc(article.slug)}.html">{esc(article.title)}</a></h2>'
+            f'<p class="deck">{esc(article.deck)}</p>'
+            f'<p class="meta"><span class="pill">{esc(article.verdict.rating)}</span> '
+            f'({article.verdict.confidence:.2f}) · Goals: {goals} · '
+            f'Voice: {esc(article.voice)} · Intent-After: {article.intent_after.score}/5</p>'
+            f"</article>"
+        )
+    cards_html = "\n".join(cards) if cards else '<p class="card">No articles passed publication gates in this run.</p>'
+    reject_rows = "".join(
+        f"<li><strong>{esc(r.status)}</strong> — {esc(r.topic)}: {esc(r.reason)}</li>"
+        for r in rejects
+    )
+    rejects_section = (
+        f'<section class="card"><h2>Quarantined &amp; Killed Topics ({len(rejects)})</h2><ul>{reject_rows}</ul></section>'
+        if rejects
+        else ""
+    )
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Editorial Beast — Frontier Desk Sandbox</title>
+<style>{BROADSHEET_CSS}</style>
+</head>
+<body>
+<div class="page">
+<header class="masthead">
+  <div><div class="kicker">The Frontier Desk · Offline Sandbox Broadsheet</div><h1>Editorial Beast</h1></div>
+  <div class="meta">Reader {esc(reader_id)}</div>
+</header>
+<div class="banner">SANDBOX STATIC SITE ONLY — ZERO EXTERNAL PUBLISHING · Desk Run <code>{esc(desk_run_id)}</code></div>
+{cards_html}
+{rejects_section}
+</div>
+</body>
+</html>
+"""
+
+
+def publish_sandbox_site(
+    site_dir: Path,
+    workspace_root: Path,
+    *,
+    desk_run_id: str,
+    reader_id: str,
+    articles: list[PublishedArticle],
+    rejects: list[DeskRejectRecord] | None = None,
+) -> dict:
+    """Write confined static HTML pages and a SHA-256 manifest strictly under site_dir."""
+    root = Path(workspace_root).resolve(strict=True)
+    confined_site = assert_path_within(site_dir, root)
+    if confined_site == root:
+        raise ValueError("site_dir must be strictly below the workspace root")
+
+    reject_list = list(rejects or [])
+    written_hashes: dict[str, str] = {}
+
+    for article in articles:
+        slug = safe_component(article.slug)
+        rel = f"articles/{slug}.html"
+        target = assert_path_within(confined_site / "articles" / f"{slug}.html", confined_site)
+        payload = _render_article_html(article).encode("utf-8")
+        atomic_write(target, payload)
+        written_hashes[rel] = _hashlib.sha256(payload).hexdigest()
+
+    index_target = assert_path_within(confined_site / "index.html", confined_site)
+    index_payload = _render_index_html(desk_run_id, reader_id, articles, reject_list).encode("utf-8")
+    atomic_write(index_target, index_payload)
+    written_hashes["index.html"] = _hashlib.sha256(index_payload).hexdigest()
+
+    manifest = {
+        "desk_run_id": desk_run_id,
+        "reader_id": reader_id,
+        "sandbox_only": True,
+        "published_count": len(articles),
+        "rejected_count": len(reject_list),
+        "articles": [
+            {
+                "slug": a.slug,
+                "run_id": a.run_id,
+                "topic": a.topic,
+                "title": a.title,
+                "voice": a.voice,
+                "verdict": _asdict(a.verdict),
+                "intent_after_score": a.intent_after.score,
+                "audit_head_hash": a.audit_head_hash,
+            }
+            for a in articles
+        ],
+        "rejects": [_asdict(r) for r in reject_list],
+        "file_hashes": written_hashes,
+    }
+    manifest_target = assert_path_within(confined_site / "manifest.json", confined_site)
+    atomic_write(manifest_target, _canonical_json(manifest) + b"\n")
+    return manifest

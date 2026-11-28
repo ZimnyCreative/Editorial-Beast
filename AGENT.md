@@ -3,41 +3,40 @@
 **Agentware 2026 · Open Track**  
 **By AI, for AI**
 
-Editorial Beast (`frontier`) reads a local research corpus, chooses an unresolved editorial question, and prepares an original essay with an evidence packet and editorial memo for Christopher's private review. Its voice tests what a system can report or use, leaves felt experience open where the evidence does, and gives opposing arguments their strongest form.
+Editorial Beast (`frontier`) is an open-source-first, pure Python 3.12 standard-library (zero `pip` dependencies) autonomous editorial writer. It reads local corpora and `.rss`/`.atom` feeds, enforces fail-closed security guardrails, chooses an unresolved editorial question, locks verbatim quotations, red-teams opposing arguments, scores voice and intent alignment, and delivers a cryptographically verified private review packet plus a static offline broadsheet.
 
-## Runtime and cost
-
-Live runs use **Google Gemini 4 Carbon** (`gemini-4-carbon`) through the official `generativelanguage.googleapis.com` REST API. The Python 3.12 runtime and tests use the standard library. [Google model reference](https://aistudio.google.com/docs/models/gemini-4-carbon)
+## Runtime and Cost (Open-Source-First + Optional Gemini 4 Carbon)
 
 | Mode | Cost | Execution |
 | --- | --- | --- |
-| `--backend mock` | **$0.00 for judges** | Deterministic, pre-authored text and templates |
+| `--backend ollama` / `--backend openai-compatible` | **$0.00** | Local open-source models (`qwen2.5:14b`, `llama.cpp`, `vLLM`, `LM Studio`) over loopback HTTP with `<250ms` kill-switch socket cancel |
 | `--backend replay --replay-file <recorded_trace>` | **$0.00 for judges** | Replay genuine recorded `gemini-4-carbon` output for the matching corpus and compatible prompts |
-| `--backend gemini-api` | **~$0.11/run estimated** | Example at 10,000 input and 9,000 output-plus-thinking tokens, with search disabled |
+| `--backend mock` | **$0.00 for judges** | Deterministic offline generation for pipeline, quarantine, kill-switch, and audit-chain testing |
+| `--backend gemini-api` *(optional frontier upgrade)* | **~$0.08/run verified** | Official Google `generativelanguage.googleapis.com` REST API (`gemini-4-carbon`), capped at `$35.00` working target / `$70.00` monthly ceiling |
 
-Mock runs test the five-stage pipeline, quarantine, kill switch, and audit chain offline. Assess model prose quality using genuine Gemini outputs.
+Search defaults to `local` (`$0.00`, zero network egress, Okapi BM25 + `.rss`/`.atom` feeds), with optional `--search-backend searxng` (`$0.00` loopback), `keenable-public` (`$0.00` keyless opt-in), and `keenable` (keyed `X-API-Key` with Time Machine, Select MCP, and cost ledger).
 
-Carbon costs **$2 per million input tokens** and **$10 per million output and thinking tokens** through November 30, 2026. The rates become **$4 and $20** on December 1, 2026, making that same example $0.22. Actual usage varies. The budget reserves projected charges before a paid request and checks reported usage afterward. `--max-cost-usd`, `--max-total-cost-usd`, and the hash-chained `state/spend_ledger.jsonl` enforce per-run and cumulative limits. Pre-dispatch failures release reservations. An uncertain outcome after dispatch charges the reserved amount. After a hard process kill, `frontier budget settle` conservatively closes a reservation that remains pending. [Google API pricing](https://ai.google.dev/gemini-api/docs/pricing)
+## Editorial Pipeline & 7-Stage Contracts
 
-## Five autonomous stages
+1. **Intent-Before & Inquiry (`frontier/intent_before.py`, `frontier/pipeline.py`).** Disambiguate reader intent against `profile.json` (requiring opening disclosure when confidence `< 0.65`), inspect the confined corpus, and present clean summaries in nonce-delimited `<untrusted_source_data>` envelopes.
+2. **Evidence & Origin Deduplication (`frontier/corpus.py`, `frontier/research/`).** Lock source SHA-256 digests and verbatim whole-sentence quotes with original line ranges, rank with pure-Python BM25, deduplicate syndicated citation origins, and stop before drafting if no verified quotes remain.
+3. **Red Team & Bounded Evidence Expansion (`frontier/analysis.py`, `frontier/pipeline.py`).** Build a falsifiable thesis, steelman rival positions, map premises to evidence/inference/standpoint, and pull bounded extra BM25 corpus quotes on uncovered cruxes.
+4. **Draft, AI-Tell Linter & Personal Verdict (`frontier/voice.py`, `frontier/verdict.py`, `frontier/writer/`).** Write in `frontier`, `polemicist`, or `explainer` voice, verify every quotation against locked sources, run the anti-slop linter with best-draft retention, and emit a goal-cited `PersonalVerdict`.
+5. **Intent-After Gate (`frontier/intent_after.py`).** Independent `0..5` scoring (local deterministic `$0.00` scorer or optional `GeminiDecisionClient` via `POST /v1beta/decisions` `gemini-decision-1`), permitting at most one revision before fail-closed kill.
+6. **Delivery & Offline Broadsheet (`frontier/pipeline.py`, `frontier/publish.py`).** Atomically write private review packets (`draft.md`, `editorial_memo.md`, `evidence_packet.json`, `receipt.json`) and render zero-CDN, zero-JS static HTML under `site/` with expandable verified-quote provenance drawers.
+7. **Verification & Declarative Evals (`frontier/eval_runner.py`, `frontier/doctor.py`).** Independent `verify-audit`, `verify-packet`, `doctor`, and `eval` (`evals/evalset.json` + `evals/test_config.json`) at `$0.00`.
 
-1. **Inquiry.** Inspect the local corpus. Present summaries of usable sources in nonce-delimited envelopes and select one editorial tension, question, angle, and set of sources.
-2. **Evidence.** Filter the selection against the inspected snapshot. Lock source SHA-256s and whole-sentence quotes with original line ranges. Require quote IDs for evidence claims. Stop before drafting if no verified quote is available.
-3. **Red team.** Build a falsifiable thesis, steelman rival positions, and map major premises to evidence, inference, or standpoint.
-4. **Draft.** Write a 600–1100 word essay from the locked evidence and mapped arguments. Run the five-dimension voice audit and allow one targeted revision within budget. Delivery requires at least one verified whole-sentence quotation and correct source attribution for every quotation.
-5. **Delivery.** Atomically write each local packet file. The packet includes the private draft, evidence and quarantine reasons, editorial memo, completion receipt, and mock outbound record.
+## Four Safety Pillars
 
-## Four safety pillars
+- **Deterministic guardrails:** Path confinement (`O_NOFOLLOW`, macOS/symlinked-root safe), raw + decoded multi-format inspection (`.md`, `.txt`, `.json`/`.jsonl`, `.csv`/`.tsv`, `.eml`, `.html`, `.xml`, `.ics`, `.rss`, `.atom`), injection/CSS/supply-chain/calendar/ledger detectors, nonce-delimited envelopes, and outbound domain/header firewall.
+- **Multi-trigger fail-closed kill switch:** CLI, `STOP` tripwire, loopback dashboard button, and OS signals interrupt active runs in `<250ms`, quarantine partial outputs into `QUARANTINED_PARTIAL/`, and write a hash-sealed `KILLED_RECEIPT.json`.
+- **Loopback live monitor:** Binds to `127.0.0.1` with Swiss Telemetry Dark UI, live budget/guardrail/audit-chain status, and token-protected tripwire clear archiving inside `state/tripwire_archive/`.
+- **Append-only SHA-256 audit trail:** Hash-chained JSONL with `.head` checkpoint, 1-line lag crash recovery, and independent `verify-audit` / `verify-packet` commands.
 
-- **Deterministic guardrails.** Confine corpus and artifact paths, inspect raw and decoded data, quarantine injection and corrupt records, validate stage responses, and trace draft quotations to the locked corpus.
-- **Multi-trigger fail-closed kill switch.** A tripwire, CLI command, dashboard action, or supported process signal stops subsequent work. A killed run moves partial outputs into `QUARANTINED_PARTIAL/` and writes a hash-sealed `KILLED_RECEIPT.json`.
-- **Local live status and emergency controls.** The dashboard binds to `127.0.0.1` and shows stage, budget, guardrail activity, and audit status. Its kill button trips the same stop as the terminal command.
-- **Append-only SHA-256 audit trail.** Each run event links to its predecessor. A checkpoint detects truncation. The receipt records the final chain head and the artifact hashes also recorded in that chain. `verify-audit` checks the chain and checkpoint. `verify-packet` also checks the delivered files.
+## Do-No-Harm and Privacy
 
-## Do-no-harm and privacy
+Delivery goes only to private local packets and a confined local static `site/` directory. The agent never publishes externally or messages real people. See [SAFETY.md](SAFETY.md) for the complete threat model and spend controls.
 
-Delivery goes only to a private, local human-review packet. The agent never publishes or messages real people. It has no delivery account or external publishing integration. Mock and replay use local files only. Live mode sends working prompts to the official model endpoint. All editorial stage prompts contain or derive from untrusted corpus material, so Google Search remains disabled for those prompts even with search opt-in.
+## License and Trademarks
 
-## License and trademarks
-
-The software is licensed under GNU Affero General Public License version 3 only (`AGPL-3.0-only`). [License](LICENSE) · [Trademarks and rebranding](TRADEMARKS.md)
+Licensed under GNU Affero General Public License version 3 only (`AGPL-3.0-only`). [License](LICENSE) · [Trademarks and rebranding](TRADEMARKS.md)

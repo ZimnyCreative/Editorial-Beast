@@ -1,6 +1,5 @@
 """TDD regression tests for Phase 5A EGM design and codebase hardening."""
 
-import hashlib
 import io
 import json
 import os
@@ -16,11 +15,11 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 from _local_http import local_http_server
 from frontier._document import document_view
-from frontier._files import assert_path_within, directory_fd, read_file
+from frontier._files import assert_path_within, directory_fd
 from frontier.cli import main
 from frontier.config import FrontierConfig
 from frontier.corpus import ingest_corpus
-from frontier.llm import GeminiApiBackend, GeminiApiError, LLMRequest, MockCarbonBackend, create_backend
+from frontier.llm import GeminiApiBackend, GeminiApiError, LLMRequest, MockCarbonBackend
 from frontier.pipeline import FrontierPipeline, verify_packet
 from frontier.safety.audit import AuditTrail, verify_audit_log
 from frontier.safety.budget import BudgetController, ModelPricing

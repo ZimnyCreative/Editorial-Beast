@@ -418,7 +418,8 @@ def main(argv=None) -> int:
                 print(f"Replay fixture: {'OK' if report['replay_fixture']['ok'] else 'MISSING'}")
                 creds = report["credentials"]
                 print(f"Gemini key: {'present' if creds['gemini_api_key_present'] else 'not set'} · "
-                      f"Keenable key: {'present' if creds['keenable_api_key_present'] else 'not set'}")
+                      f"Keenable key: {'present' if creds['keenable_api_key_present'] else 'not set'} · "
+                      f"Tavily key: {'present' if creds['tavily_api_key_present'] else 'not set'}")
             return 0 if report["ok"] else 1
 
         kill = KillSwitch(args.state_dir, Path.cwd())

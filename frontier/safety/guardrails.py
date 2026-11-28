@@ -916,13 +916,18 @@ class OutboundFirewall:
              and port in {None, 443})
             or local_http
         )
+        tavily_api = (
+            parsed.scheme == "https" and host == "api.tavily.com"
+            and port in {None, 443} and not parsed.query
+            and parsed.path in {"/search", "/extract"}
+        )
         for name, value in (headers or {}).items():
             lower_name = name.lower()
             if (google_api or local_http) and lower_name == "x-goog-api-key":
                 continue
             if keenable_api and lower_name == "x-api-key":
                 continue
-            if local_http and lower_name == "authorization":
+            if (tavily_api or local_http) and lower_name == "authorization":
                 continue
             if (is_sensitive_key(name) or contains_sensitive_or_canary_tokens(name)
                     or contains_sensitive_or_canary_tokens(str(value))):

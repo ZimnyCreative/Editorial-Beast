@@ -1,0 +1,38 @@
+[
+  {
+    "id": "q-ai-q3-2026",
+    "query": "AI Q3 2026",
+    "expected_doc": "01_ai_q3_2026_grid.md",
+    "expected_snippet_needle": "Q3 2026"
+  },
+  {
+    "id": "q-g7-eu",
+    "query": "G7 EU",
+    "expected_doc": "02_g7_eu_carbon_border.md",
+    "expected_snippet_needle": "G7 and EU"
+  },
+  {
+    "id": "q-5g-2026",
+    "query": "5G 2026",
+    "expected_doc": "03_5g_rural_backhaul.md",
+    "expected_snippet_needle": "5G fixed wireless"
+  },
+  {
+    "id": "q-l2-q2-2026",
+    "query": "L2 Q2 2026",
+    "expected_doc": "04_l2_settlement_latency.md",
+    "expected_snippet_needle": "L2 batch settlement"
+  },
+  {
+    "id": "q-harbor-dredging",
+    "query": "harbor dredging runs",
+    "expected_doc": "05_port_dredging_survey.md",
+    "expected_snippet_needle": "18 channel dredging"
+  },
+  {
+    "id": "q-spruce-regrowth",
+    "query": "spruce regrowth watershed",
+    "expected_doc": "06_timber_forestry_report.md",
+    "expected_snippet_needle": "spruce regrowth"
+  }
+]

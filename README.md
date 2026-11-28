@@ -39,13 +39,13 @@ python3 -m frontier run --corpus examples/corpus --backend gemini-api \
   --record-file traces/llm_recordings/editorial.jsonl
 ```
 
-The official REST endpoint is `generativelanguage.googleapis.com`. Live cost is about **$0.11/run** at the promotional rates for an example with 10,000 input and 9,000 output-plus-thinking tokens. The default cumulative cap is $35.00. Thinking defaults to `high`. Set `--thinking-level` or `GEMINI_THINKING_LEVEL` to `low`, `medium`, or `high`. All editorial stage prompts contain or derive from untrusted corpus material. Google Search stays disabled for those prompts, including when `--enable-search-grounding` is set. `FRONTIER_ALLOWED_DOMAINS` defaults to the official Gemini host and can restrict access to it. Recordings contain working prompts and responses. Keep them private. [Google API pricing](https://ai.google.dev/gemini-api/docs/pricing)
+The official REST endpoint is `generativelanguage.googleapis.com`. Live cost is about **$0.08/run** at the promotional rates (verified live: `flagship-live-05` ran all 5 stages on `gemini-4-carbon` for `$0.0786`, 50/50 voice score). The default cumulative cap is $35.00. Thinking defaults to `low`. Set `--thinking-level` or `GEMINI_THINKING_LEVEL` to `low`, `medium`, or `high`. All editorial stage prompts contain or derive from untrusted corpus material. Google Search stays disabled for those prompts, including when `--enable-search-grounding` is set. `FRONTIER_ALLOWED_DOMAINS` defaults to the official Gemini host and can restrict access to it. Recordings contain working prompts and responses. Keep them private. [Google API pricing](https://ai.google.dev/gemini-api/docs/pricing)
 
-`--backend replay` replays a genuine recorded `gemini-4-carbon` run with the matching corpus and compatible prompts at **$0.00**.
+`--backend replay` replays a genuine recorded `gemini-4-carbon` run with the matching corpus and compatible prompts at **$0.00**:
 
 ```bash
 python3 -m frontier run --corpus examples/corpus --backend replay \
-  --replay-file traces/llm_recordings/editorial.jsonl
+  --replay-file examples/replays/flagship_editorial_replay.jsonl
 ```
 
 ## Architecture and tests

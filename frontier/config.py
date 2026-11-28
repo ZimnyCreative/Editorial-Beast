@@ -101,7 +101,7 @@ class FrontierConfig:
     max_run_tokens: int = 120_000
     max_llm_calls: int = 12
     max_steps: int = 40
-    step_timeout_sec: float = 90
+    step_timeout_sec: float = 180
     allowed_domains: frozenset[str] = frozenset({DEFAULT_GEMINI_HOST})
     state_dir: Path = Path("state")
     output_dir: Path = Path("output")
@@ -127,7 +127,7 @@ class FrontierConfig:
         if not MODEL_NAME.fullmatch(self.model):
             raise ValueError("Invalid GEMINI_MODEL identifier")
         if self.thinking_level is None and self.thinking_budget is None:
-            object.__setattr__(self, "thinking_level", "high")
+            object.__setattr__(self, "thinking_level", "low")
         if self.thinking_level and not re.fullmatch(r"[A-Za-z][A-Za-z_]*", self.thinking_level):
             raise ValueError("Invalid GEMINI_THINKING_LEVEL")
         if self.thinking_budget is not None and (
@@ -180,7 +180,7 @@ class FrontierConfig:
         for name, default, parse in (
             ("max_run_cost_usd", 1.0, float), ("max_total_cost_usd", 35.0, float),
             ("max_run_tokens", 120_000, int), ("max_llm_calls", 12, int),
-            ("max_steps", 40, int), ("step_timeout_sec", 90, float),
+            ("max_steps", 40, int), ("step_timeout_sec", 180, float),
         ):
             config[name] = _numeric(get, f"FRONTIER_{name.upper()}", default, parse)
         for name in ("state", "output", "traces"):

@@ -45,7 +45,8 @@ def _object_schema(**properties):
 
 
 def _array_schema(items, minimum=1, maximum=16):
-    return {"type": "ARRAY", "items": items, "minItems": minimum, "maxItems": maximum}
+    del minimum, maximum  # Enforce bounds in Python validators to avoid Gemini schema FSM state explosion.
+    return {"type": "ARRAY", "items": items}
 
 
 _TEXT_SCHEMA = {"type": "STRING"}

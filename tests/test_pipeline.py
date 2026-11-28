@@ -224,7 +224,7 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual([cfg["maxOutputTokens"] for cfg in generation],
                          [4096, 8192, 6144, 6144, 6144, 6144, 8192, 16384])
         self.assertTrue(all(cfg["responseSchema"]["type"] == "OBJECT" for cfg in generation))
-        self.assertTrue(all(cfg["thinkingConfig"] == {"thinkingLevel": "HIGH"} for cfg in generation))
+        self.assertTrue(all(cfg["thinkingConfig"] == {"thinkingLevel": "LOW"} for cfg in generation))
         for request in (requests[3], requests[5]):
             self.assertIn("previous response did not match", request["system_prompt"])
         receipt = json.loads(result.receipt_path.read_text())

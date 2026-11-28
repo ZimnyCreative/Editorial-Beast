@@ -2,9 +2,9 @@ __pycache__/
 *.pyc
 .venv/
 .env
-output/
-state/
-traces/
+/output/
+/state/
+/traces/
 llm_recordings/
 KILL_SWITCH
 KILL_SWITCH.*_old

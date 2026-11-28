@@ -150,7 +150,7 @@ def _verify_branch(
     }
 
 
-def verify_evolving(*, replay_dir: Path | None = None, max_elapsed_sec: float = 30.0) -> dict:
+def verify_evolving(*, replay_dir: Path | None = None, max_elapsed_sec: float = 15.0) -> dict:
     t0 = time.monotonic()
     backend = "replay" if replay_dir is not None else "mock"
     resolved_replay_dir = replay_dir.resolve() if replay_dir is not None else None
@@ -249,7 +249,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Verify two-day evolving autonomy + held control offline ($0.00).")
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON summary")
     parser.add_argument("--replay-dir", type=Path, default=None, help="Optional directory of live JSONL replays")
-    parser.add_argument("--max-sec", type=float, default=30.0, help="Wall-clock budget in seconds (default: 30.0)")
+    parser.add_argument("--max-sec", type=float, default=15.0, help="Wall-clock budget in seconds (default: 15.0)")
     args = parser.parse_args(argv)
     try:
         summary = verify_evolving(replay_dir=args.replay_dir, max_elapsed_sec=args.max_sec)

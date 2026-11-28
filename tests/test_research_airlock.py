@@ -114,10 +114,14 @@ class ResearchAirlockTests(unittest.TestCase):
         for label, bad_query, taint_kwargs in blocked_cases:
             with self.subTest(case=label):
                 with self.assertRaises(AirlockViolation) as ctx:
-                    backend.search_with_report(SearchQuery(bad_query), **taint_kwargs)
+                    backend.search_with_report(SearchQuery(UserQuery(bad_query)), **taint_kwargs)
                 # Exception text must never echo sensitive values back.
                 for sensitive in (canary, self.fake_key, leaked_sk, b64_blob):
                     self.assertNotIn(sensitive, str(ctx.exception))
+
+        # P2 #14: Raw str inside SearchQuery (not wrapped in UserQuery) is also rejected outbound!
+        with self.assertRaises(AirlockViolation):
+            backend.search_with_report(SearchQuery("FERC interconnection queue 2026"))
 
         # Zero outbound sockets opened for any blocked query.
         self.assertEqual(socket_hits, [])
@@ -125,7 +129,7 @@ class ResearchAirlockTests(unittest.TestCase):
         # Audit trail is hash-verified, has one airlock_outbound_blocked event per case, and zero echoes.
         verification = verify_audit_log(trace_path)
         self.assertTrue(verification.ok, verification.errors)
-        self.assertEqual(verification.entries, len(blocked_cases))
+        self.assertEqual(verification.entries, len(blocked_cases) + 1)
         raw_log = trace_path.read_text(encoding="utf-8")
         for sensitive in (canary, self.fake_key, leaked_sk, b64_blob, "https://evil.example/exfil"):
             self.assertNotIn(sensitive, raw_log)
@@ -379,7 +383,7 @@ class ResearchAirlockTests(unittest.TestCase):
             killswitch=killswitch,
             audit=audit,
         )
-        report = backend.search_with_report(SearchQuery("FERC Q3 2026 interconnection queue", max_results=6))
+        report = backend.search_with_report(SearchQuery(UserQuery("FERC Q3 2026 interconnection queue"), max_results=6))
 
         # Request shape verified: v1beta endpoint, x-goog-api-key header, google_search tool, NO responseSchema.
         self.assertEqual(len(seen_requests), 1)
@@ -492,7 +496,7 @@ class ResearchAirlockTests(unittest.TestCase):
             budget=tight_budget,
         )
         with self.assertRaises(BudgetExceededError):
-            backend_tight.search(SearchQuery("grid tariffs 2026"))
+            backend_tight.search(SearchQuery(UserQuery("grid tariffs 2026")))
         self.assertEqual(seen, [])
 
         # 2. Pre-tripped KillSwitch stops BEFORE opening any socket.
@@ -504,7 +508,7 @@ class ResearchAirlockTests(unittest.TestCase):
             killswitch=ks,
         )
         with self.assertRaises(KillSwitchTripped):
-            backend_ks.search(SearchQuery("grid tariffs 2026"))
+            backend_ks.search(SearchQuery(UserQuery("grid tariffs 2026")))
         self.assertEqual(seen, [])
         ks.clear()
 
@@ -518,7 +522,7 @@ class ResearchAirlockTests(unittest.TestCase):
         tripper.start()
         t0 = time.monotonic()
         with self.assertRaises(KillSwitchTripped):
-            backend_ks.search(SearchQuery("grid tariffs slow cancel"))
+            backend_ks.search(SearchQuery(UserQuery("grid tariffs slow cancel")))
         elapsed = time.monotonic() - t0
         tripper.join(timeout=2)
         self.assertLess(elapsed, 0.35)
@@ -528,17 +532,17 @@ class ResearchAirlockTests(unittest.TestCase):
         # 4. Redirects (302), 401/402 (zero retries), and >4 MiB oversize fail closed.
         mode["status"] = 302
         with self.assertRaises(RuntimeError):
-            backend_ks.search(SearchQuery("redirect check"))
+            backend_ks.search(SearchQuery(UserQuery("redirect check")))
         for status in (401, 402):
             mode["status"] = status
             before = len(seen)
             with self.assertRaises(RuntimeError):
-                backend_ks.search(SearchQuery(f"status {status}"))
+                backend_ks.search(SearchQuery(UserQuery(f"status {status}")))
             self.assertEqual(len(seen), before + 1)
         mode["status"] = 200
         mode["oversize"] = True
         with self.assertRaises(RuntimeError):
-            backend_ks.search(SearchQuery("oversize response"))
+            backend_ks.search(SearchQuery(UserQuery("oversize response")))
 
     def test_config_factory_default_local_and_llm_grounding_provenance(self):
         self.assertIn("google-grounding", SEARCH_BACKENDS)

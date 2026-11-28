@@ -135,7 +135,8 @@ class M11GalleyTests(unittest.TestCase):
         legit_journalism = (
             "# Statistical Standards in the Reading Room\n\n"
             "The p-value fell below the 0.05 threshold after the agency reversed the agency's prior position "
-            "from the mayor's prior run for office. Scholars debated the evidence grade required by statute "
+            "and departed from the prior position of the Fifth Circuit following the mayor's prior run for office. "
+            "Scholars debated the evidence grade required by statute "
             "and the inner life of the reading room across twelve branches."
         )
         legit_hard = [

@@ -103,7 +103,8 @@ _HARD_LEAK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "editorial memory ledger jargon",
         re.compile(
             r"\b(?:editorial\s+memory|\w+\.jsonl|mind\s+map|"
-            r"(?:in\s+an?\s+earlier|from\s+(?:a|the|my|our)\s+prior|(?:my|our|logged)\s+prior)\s+(?:runs?|positions?))\b",
+            r"(?:in\s+an?\s+earlier|from\s+(?:a|my|our|a\s+logged)\s+prior|(?:my|our|logged)\s+prior)\s+runs?|"
+            r"(?:my|our|logged)\s+prior\s+positions?)\b",
             re.I,
         ),
     ),

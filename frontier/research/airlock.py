@@ -1145,7 +1145,7 @@ class GoogleGroundingAirlockBackend(SearchBackend):
 
     def search_with_report(
         self,
-        query: SearchQuery,
+        query: SearchQuery | UserQuery,
         *,
         untrusted_context: object = None,
         private_context: object = None,
@@ -1154,7 +1154,7 @@ class GoogleGroundingAirlockBackend(SearchBackend):
         """Execute one airlocked Google Search grounding call and return the full admission report.
 
         Args:
-            query: Caller ``SearchQuery``.
+            query: Caller ``SearchQuery`` (whose ``.query`` MUST be a ``UserQuery``) or direct ``UserQuery``.
             untrusted_context: Optional taint guard (any non-empty value fails closed).
             private_context: Optional taint guard (any non-empty value fails closed).
             subscription_context: Optional taint guard (any non-empty value fails closed).
@@ -1162,25 +1162,39 @@ class GoogleGroundingAirlockBackend(SearchBackend):
         Returns:
             ``AirlockAdmissionReport`` with admitted sanitized hits and quarantine metadata.
         """
-        user_q = (
-            query.query
-            if isinstance(query.query, UserQuery)
-            else UserQuery(
-                text=query.query,
-                site=query.site,
-                exclude_domains=query.exclude_domains,
-                published_after=query.published_after,
-                published_before=query.published_before,
-            )
-        )
+        # P2 #14: Enforce UserQuery from CLI/operator boundaries; NEVER fabricate UserQuery from raw str.
+        if isinstance(query, UserQuery):
+            user_q: object = query
+            max_results = 8
+            snippet_max_length = 600
+            site = query.site
+            exclude_domains = query.exclude_domains
+            published_after = query.published_after
+            published_before = query.published_before
+        elif isinstance(query, SearchQuery):
+            user_q = query.query
+            max_results = query.max_results
+            snippet_max_length = query.snippet_max_length
+            site = query.site
+            exclude_domains = query.exclude_domains
+            published_after = query.published_after
+            published_before = query.published_before
+        else:
+            user_q = query
+            max_results = 8
+            snippet_max_length = 600
+            site = None
+            exclude_domains = ()
+            published_after = None
+            published_before = None
         airlock_query = validate_outbound_query(
-            user_q,
-            max_results=query.max_results,
-            snippet_max_length=query.snippet_max_length,
-            site=query.site,
-            exclude_domains=query.exclude_domains,
-            published_after=query.published_after,
-            published_before=query.published_before,
+            user_q,  # type: ignore[arg-type]
+            max_results=max_results,
+            snippet_max_length=snippet_max_length,
+            site=site,
+            exclude_domains=exclude_domains,
+            published_after=published_after,
+            published_before=published_before,
             untrusted_context=untrusted_context,
             private_context=private_context,
             subscription_context=subscription_context,

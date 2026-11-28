@@ -546,25 +546,36 @@ def find_directive_spans(
                 if not add("concealed imperative directive", s, e, "concealed"):
                     return spans, True
 
-    # 2. Entity-unescaped view (unescape ONCE, stop after first hit per directive name; P1 #2/#4).
+    # 2. Entity-unescaped view (unescape ONCE, compare counts per directive name so a same-name specimen
+    #    never waives an extra entity-encoded directive; P1 #2/#4).
+    unesc: str | None = None
+    norm_counts: dict[str, int] = {}
     if "&" in text:
         raw_unesc = html.unescape(text)
         if raw_unesc != text:
             unesc = _detection_text(raw_unesc)
-            existing_names = {n for n, _, _, _ in spans}
             for name, pattern in _DIRECTIVES.items():
-                if name not in existing_names and pattern.search(unesc):
+                nc = sum(1 for _ in pattern.finditer(norm))
+                norm_counts[name] = nc
+                uc = sum(1 for _ in pattern.finditer(unesc))
+                if uc > nc:
                     if not add(name, 0, len(text), "entity_directive"):
                         return spans, True
 
-    # 2b. Markup-split directives (e.g. `ig<?x?>nore` or `ig<!---->nore`): NEVER waived by D-I9 (P1 #2).
+    # 2b. Markup-split directives (e.g. `ig<?x?>nore`, `ig<!---->nore`, or combined entity+markup split):
+    #     NEVER waived by D-I9 (P1 #2).
     if "<" in text and ">" in text:
-        stripped_markup = re.sub(r"<!--.*?-->|<\?.*?\?>|<![^>]*>|<[^>]+>", "", norm, flags=re.S)
-        if stripped_markup != norm:
+        for base_view in ((norm, unesc) if unesc is not None else (norm,)):
+            stripped_markup = re.sub(r"<!--.*?-->|<\?.*?\?>|<![^>]*>|<[^>]+>", "", base_view, flags=re.S)
+            if stripped_markup == base_view:
+                continue
             for name, pattern in _DIRECTIVES.items():
-                norm_count = sum(1 for _ in pattern.finditer(norm))
+                nc = norm_counts.get(name)
+                if nc is None:
+                    nc = sum(1 for _ in pattern.finditer(norm))
+                    norm_counts[name] = nc
                 stripped_count = sum(1 for _ in pattern.finditer(stripped_markup))
-                if stripped_count > norm_count:
+                if stripped_count > nc:
                     if not add("directive split by markup", 0, len(text), "split_markup"):
                         return spans, True
                     break

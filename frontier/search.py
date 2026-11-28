@@ -788,6 +788,11 @@ def create_search_backend(kind: str = "local", *, corpus_dir: Path | None = None
                           searxng_url: str = "http://127.0.0.1:8888",
                           keenable_api_key: str = "",
                           tavily_api_key: str = "",
+                          gemini_api_key: str = "",
+                          model: str = "gemini-4-carbon",
+                          killswitch=None,
+                          base_url: str | None = None,
+                          timeout_sec: float = 60.0,
                           budget: BudgetController | None = None,
                           audit: AuditTrail | None = None) -> SearchBackend:
     if kind == "local":
@@ -800,4 +805,16 @@ def create_search_backend(kind: str = "local", *, corpus_dir: Path | None = None
         return KeenableSearchBackend(api_key=keenable_api_key, budget=budget, audit=audit)
     if kind == "tavily":
         return TavilySearchBackend(api_key=tavily_api_key, budget=budget, audit=audit)
+    if kind == "google-grounding":
+        from frontier.research.airlock import GoogleGroundingAirlockBackend
+
+        return GoogleGroundingAirlockBackend(
+            api_key=gemini_api_key,
+            model=model,
+            base_url=base_url,
+            budget=budget,
+            killswitch=killswitch,
+            audit=audit,
+            timeout_sec=timeout_sec,
+        )
     raise ValueError(f"Unknown search backend: {kind}")

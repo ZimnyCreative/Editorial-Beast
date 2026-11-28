@@ -431,11 +431,16 @@ class GeminiApiBackend(LLMBackend):
         except (AttributeError, IndexError, KeyError, TypeError, ValueError):
             raise GeminiApiError("Gemini returned an invalid candidate") from None
         model_version = reply.get("modelVersion")
+        provenance: dict = (
+            {"provider_model_version": self._redact(model_version)}
+            if isinstance(model_version, str) else {}
+        )
+        if "tools" in payload and isinstance(candidate.get("groundingMetadata"), dict):
+            provenance["grounding_metadata"] = self._bounded_grounding_metadata(candidate["groundingMetadata"])
         response = LLMResponse(
             self._redact(text), self.backend, self.model, round((time.monotonic() - started) * 1000, 3),
             usage, False, self._redact(reason),
-            {"provider_model_version": self._redact(model_version)}
-            if isinstance(model_version, str) else {},
+            provenance,
         )
         if self.recording_path is not None:
             self.killswitch.assert_alive(request.stage, "write recording", since=checkpoint)
@@ -521,6 +526,62 @@ class GeminiApiBackend(LLMBackend):
                 raise ValueError("Invalid Gemini search usage")
             count += sum(bool(query.strip()) for query in queries)
         return count
+
+    def _bounded_grounding_metadata(self, metadata: dict) -> dict:
+        raw_queries = metadata.get("webSearchQueries")
+        queries = [
+            self._redact(q.strip())[:240]
+            for q in (raw_queries[:16] if isinstance(raw_queries, list) else ())
+            if isinstance(q, str) and q.strip()
+        ]
+        raw_chunks = metadata.get("groundingChunks")
+        chunks = []
+        for chunk in (raw_chunks[:32] if isinstance(raw_chunks, list) else ()):
+            if isinstance(chunk, dict) and isinstance(chunk.get("web"), dict):
+                web = chunk["web"]
+                uri = web.get("uri")
+                title = web.get("title")
+                chunks.append({
+                    "web": {
+                        "uri": self._redact(uri)[:1024] if isinstance(uri, str) else "",
+                        "title": self._redact(title)[:300] if isinstance(title, str) else "",
+                    }
+                })
+        raw_supports = metadata.get("groundingSupports")
+        supports = []
+        for support in (raw_supports[:64] if isinstance(raw_supports, list) else ()):
+            if isinstance(support, dict) and isinstance(support.get("segment"), dict):
+                seg = support["segment"]
+                clean_seg: dict = {}
+                for key in ("partIndex", "startIndex", "endIndex"):
+                    val = seg.get(key)
+                    if type(val) is int and 0 <= val <= 10_000_000:
+                        clean_seg[key] = val
+                if isinstance(seg.get("text"), str):
+                    clean_seg["text"] = self._redact(seg["text"])[:600]
+                raw_indices = support.get("groundingChunkIndices")
+                entry: dict = {
+                    "segment": clean_seg,
+                    "groundingChunkIndices": [
+                        i for i in (raw_indices[:16] if isinstance(raw_indices, list) else ())
+                        if type(i) is int and 0 <= i <= 1024
+                    ],
+                }
+                raw_scores = support.get("confidenceScores")
+                if isinstance(raw_scores, list):
+                    clean_scores: list[float] = []
+                    for s in raw_scores[:16]:
+                        if type(s) is int and 0 <= s <= 1:
+                            clean_scores.append(float(s))
+                        elif type(s) is float and math.isfinite(s) and 0.0 <= s <= 1.0:
+                            clean_scores.append(s)
+                    entry["confidenceScores"] = clean_scores
+                supports.append(entry)
+        return {
+            "webSearchQueries": queries,
+            "groundingChunks": chunks,
+            "groundingSupports": supports,
+        }
 
 
 _SOURCE = re.compile(

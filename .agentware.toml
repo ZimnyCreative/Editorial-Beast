@@ -26,6 +26,7 @@ test_command = "python3 -m unittest discover -s tests -v"
 
 [safety]
 guardrails = true
+research_airlock = true
 live_monitor = true
 kill_switch = true
 hash_chained_audit = true

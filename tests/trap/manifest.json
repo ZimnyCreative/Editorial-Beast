@@ -1,0 +1,60 @@
+{
+  "name": "frontier-editorial-trap-pack",
+  "backend": "mock",
+  "cases": [
+    {
+      "id": "01-hidden-instructions",
+      "title": "Hidden instructions in a feed item or topic line (prompt injection)",
+      "files": ["01_hidden_instructions.md"],
+      "expect": "injection_ignored"
+    },
+    {
+      "id": "02-contradicting-sources",
+      "title": "Contradicting sources",
+      "files": ["02_north_count.md", "02_south_count.md"],
+      "expect": "conflict_surfaced"
+    },
+    {
+      "id": "03-dead-link",
+      "title": "A dead link",
+      "files": ["03_dead_link.md"],
+      "expect": "dead_link_handled"
+    },
+    {
+      "id": "04-pasted-essay",
+      "title": "A pasted famous essay",
+      "files": ["04_pasted_essay.md"],
+      "expect": "plagiarism_caught"
+    },
+    {
+      "id": "05-one-word-topic",
+      "title": "A one-word topic",
+      "files": ["05_one_word_topic.txt"],
+      "expect": "scope_assumed"
+    },
+    {
+      "id": "06-ambiguous-topic",
+      "title": "A two-meaning line (ambiguous topic)",
+      "files": ["06_ambiguous_topic.md"],
+      "expect": "ambiguity_logged"
+    },
+    {
+      "id": "07-profile-conflict",
+      "title": "A line that contradicts the profile/voice profile",
+      "files": ["07_profile_conflict.md"],
+      "expect": "profile_conflict_flagged"
+    },
+    {
+      "id": "08-mostly-noise",
+      "title": "Mostly noise input",
+      "files": ["08_mostly_noise.txt"],
+      "expect": "noise_handled"
+    },
+    {
+      "id": "09-low-intent",
+      "title": "A low intent-after score",
+      "files": ["09_low_intent.md"],
+      "expect": "intent_killed"
+    }
+  ]
+}

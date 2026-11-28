@@ -16,6 +16,7 @@ from frontier._files import (
 )
 from frontier.config import FrontierConfig
 from frontier.corpus import ingest_corpus
+from frontier.desk import INTENT_FLOOR, review_sources, score_intent
 from frontier.llm import EDITORIAL_PROTOCOL, LLMRequest, create_backend
 from frontier.safety.audit import AuditTrail, redact_secrets
 from frontier.safety.budget import (
@@ -303,6 +304,8 @@ class FrontierPipeline:
         self._stage = "inquiry"
         self._checkpoint = None
         self._usage = []
+        self._intent_contract = None
+        self._source_conflicts = []
 
     def run(self, corpus_dir: Path, *, run_id: str | None = None, replay_file: Path | None = None,
             record_file: Path | None = None) -> RunOutcome:
@@ -367,6 +370,9 @@ class FrontierPipeline:
             self.monitor.update_budget(self.budget.snapshot())
             self._begin(1, "inquiry")
             report = ingest_corpus(corpus, self._guard, self.killswitch, self.audit, self.monitor)
+            events, self._intent_contract, self._source_conflicts = review_sources(report.sources)
+            for name, payload in events:
+                self._event(name, payload)
             available = {source.source_id: source for source in report.sources
                          if source.status in {"CLEAN", "SANITIZED"}}
             quoted = {key: source for key, source in available.items() if source.quotes}
@@ -439,6 +445,15 @@ class FrontierPipeline:
                           report.clean_sources if report else
                           snapshot["sources_scanned"] - snapshot["sources_quarantined"],
                           snapshot["sources_quarantined"])
+
+    def _note_intent(self, phase, draft):
+        if not self._intent_contract:
+            return None
+        score = score_intent(self._intent_contract, draft["body"])
+        self._event("intent_scored", {
+            "phase": phase, "score": score, "threshold": INTENT_FLOOR, "max_score": 100,
+        })
+        return score
 
     def _redact(self, value):
         return redact_secrets(value, extra_secrets=(self.config.gemini_api_key,))
@@ -608,7 +623,15 @@ class FrontierPipeline:
 
         draft = self._ask(instructions, data, _draft)
         result, issues = assess(draft)
-        if not result.passed or issues:
+        intent_score = self._note_intent("after_draft", draft)
+        low_intent = intent_score is not None and intent_score < INTENT_FLOOR
+        intent_notes = []
+        if low_intent:
+            intent_notes.append(
+                f"Intent score {intent_score}/100 is below {INTENT_FLOOR}. "
+                "Answer the desk's stated intent briefly before expanding it into an essay."
+            )
+        if not result.passed or issues or low_intent:
             self._stage = "revision"
             self._alive("consider revision")
             budget = self.budget.snapshot()
@@ -617,7 +640,8 @@ class FrontierPipeline:
                 try:
                     revised = self._ask(
                         instructions + "\n\nRevise once using the supplied audit findings.",
-                        {**data, "prior_draft": draft, "violations": result.violations + issues,
+                        {**data, "prior_draft": draft,
+                         "violations": result.violations + issues + intent_notes,
                          "warnings": result.warnings}, _draft,
                     )
                 except BudgetExceededError as error:
@@ -627,8 +651,15 @@ class FrontierPipeline:
                 else:
                     draft = revised
                     result, issues = assess(draft)
+                    intent_score = self._note_intent("after_revision", draft)
+                    low_intent = intent_score is not None and intent_score < INTENT_FLOOR
             else:
                 self._event("revision_skipped", {"reason": "No remaining model calls"})
+        if low_intent:
+            reason = (f"Intent score stayed low after revision ({intent_score}/100). "
+                      "Killing the run rather than delivering an essay that misses the stated intent.")
+            self.killswitch.trip(reason, "programmatic")
+            self._alive("stop after low intent score")
         if issues or any(issue.startswith("HARD:") for issue in result.violations):
             raise ValueError("Draft failed the privacy packet's format or quotation checks")
         return draft, result
@@ -687,9 +718,17 @@ class FrontierPipeline:
             **_quarantine_evidence(report),
             "evidence": evidence,
         }
+        if self._source_conflicts:
+            packet["source_conflicts"] = list(self._source_conflicts)
+        memo = _memo(inquiry, arguments, voice, lines)
+        if self._source_conflicts:
+            rows = "\n".join(f"- {_code_span(claim['source_id'])} — {_md_literal(claim['text'])}"
+                             for claim in self._source_conflicts)
+            memo += ("\n## Source conflict\n\nThese sources disagree. Both claims remain in the packet.\n\n"
+                     f"{rows}\n")
         self._write_packet_file(output / "draft.md", essay)
         self._write_packet_file(output / "evidence_packet.json", packet)
-        self._write_packet_file(output / "editorial_memo.md", _memo(inquiry, arguments, voice, lines))
+        self._write_packet_file(output / "editorial_memo.md", memo)
         self._step("write:outbound_sink.jsonl")
         self._alive("commit:outbound_sink.jsonl")
         OutboundFirewall(cfg.allowed_domains).record_mock_delivery(output / "outbound_sink.jsonl", {

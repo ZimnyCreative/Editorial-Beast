@@ -14,6 +14,7 @@ from urllib.parse import unquote
 from frontier._document import Channel, VisibleLine, document_view
 from frontier._files import directory_fd, read_file
 from frontier.safety.audit import AuditTrail, redact_secrets
+from frontier.desk import dead_link_urls, famous_essay_match
 from frontier.safety.guardrails import (
     ExecutionGuard, contains_sensitive_or_canary_tokens, inspect_data_integrity,
     inspect_source_url, inspect_untrusted_text,
@@ -289,6 +290,11 @@ def _read_source(path: Path, root: Path, source_id: str, guard: ExecutionGuard,
             _inspect_channels(source_id, channels, findings)
             anomalies.append("corpus_invalid_format: Malformed structured source")
             integrity_blocked = True
+    if clean.strip() and (work := famous_essay_match(clean)):
+        findings.append(f"non-original plagiarism risk: {work}")
+        clean = ""
+    for url in dead_link_urls(raw_text):
+        anomalies.append(f"dead link not fetched: {url}")
     if not clean.strip() and not (anomalies or findings):
         anomalies.append("corpus_empty_view: No usable document text")
     findings = list(dict.fromkeys(findings))

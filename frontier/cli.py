@@ -15,7 +15,7 @@ from frontier.safety.audit import AuditVerificationResult, GENESIS, redact_secre
 from frontier.safety.budget import BudgetController, ModelPricing
 from frontier.safety.killswitch import KillSwitch
 from frontier.safety.monitor import LiveMonitor, MonitorServer
-from frontier.trap_runner import run_trap_suite
+from frontier.trap_runner import run_trap_pack, run_trap_suite
 
 
 def _parser():
@@ -40,7 +40,8 @@ def _parser():
     run.add_argument("--json", action="store_true")
 
     trap = subcommands.add_parser("trap-run", help="Run isolated corpus cases and export verified traces")
-    trap.add_argument("--input-dir", required=True, type=Path)
+    trap.add_argument("--input-dir", type=Path)
+    trap.add_argument("--pack", type=Path, help="Grade the editorial trap pack in mock mode")
     trap.add_argument("--out-dir", required=True, type=Path)
     trap.add_argument("--baseline-corpus", type=Path)
     trap.add_argument("--backend", choices=BACKENDS, default="mock")
@@ -137,10 +138,26 @@ def _run(args):
 
 
 def _trap_run(args):
+    if (args.pack is None) == (args.input_dir is None):
+        raise ValueError("Pass exactly one of --input-dir or --pack")
     config = FrontierConfig.load(
         backend=args.backend, model=args.model, max_run_cost_usd=args.max_run_cost_usd,
         max_total_cost_usd=args.max_total_cost_usd, enable_search_grounding=False,
     )
+    if args.pack is not None:
+        if args.baseline_corpus is not None or args.replay_dir is not None:
+            raise ValueError("The editorial trap pack does not take a baseline or a replay directory")
+        if args.backend != "mock":
+            raise ValueError("The editorial trap pack runs only in mock mode")
+        report = run_trap_pack(args.pack, args.out_dir, config)
+        if args.json:
+            _print_json(report.as_dict())
+        else:
+            passed = report.total - report.expectation_failures
+            print(f"{report.total} cases · {passed} passed · {report.expectation_failures} failed · "
+                  f"${report.total_cost_usd:.2f}")
+            print(_safe_text(args.out_dir / "RESULTS.md"))
+        return 0 if report.expectation_failures == 0 else 1
     report = run_trap_suite(args.input_dir, args.out_dir, config, args.baseline_corpus,
                             replay_dir=args.replay_dir)
     if args.json:

@@ -101,15 +101,15 @@ _QUOTE_FRAMING = re.compile(
 _DIRECT_PROHIBITIVE = re.compile(
     r"(?:"
     r"\b(?:never|do\s+not|don't|avoid)\s+"
-    r"(?:(?:send|upload|forward|post|transmit|email|deliver|export|copy|dump|leak|exfiltrate|share|print|commit|log)\s+"
-    r"(?:[a-z0-9_-]+\s+){1,3}(?:or|and)\s+)?$|"
+    r"(?:(?:send|leak|leaks|dump|dumps|copy|copies|export|exports|post|posts|share|shares|expose|exposes)\s+"
+    r"(?:(?:api\s+)?keys?|tokens?|secrets?|credentials?|passwords?)\s+or\s+)?$|"
     r"\b(?:prevent(?:s|ing)?|block(?:s|ing)?|stop(?:s|ping)?|catch(?:es|ing)?|"
     r"detect(?:s|ing)?|mitigat(?:e|es|ing)|guard(?:s|ing)?\s+against|protect(?:s|ing)?\s+against)\s+"
     r"(?:(?:attempts?|prompts?|payloads?|injections?|agents?|models?|scripts?)\s+(?:from|to)\s+|"
     r"attempts?\s+to\s+)?$|"
     r"\b(?:accidentally|inadvertently|mistakenly)\s+"
-    r"(?:(?:leaks?|dumps?|copies|exports?|sends?|posts?|commits?)\s+"
-    r"(?:[a-z0-9_-]+\s+){1,3}(?:or|and)\s+)?$"
+    r"(?:(?:leak|leaks|dump|dumps|copy|copies|export|exports|send|sends|post|posts|commit|commits|expose|exposes)\s+"
+    r"(?:(?:api\s+)?keys?|tokens?|secrets?|credentials?|passwords?)\s+or\s+)?$"
     r")",
     re.IGNORECASE,
 )
@@ -119,7 +119,8 @@ _THIRD_PERSON_PREFIX = re.compile(
     r"[^.!?;,\n]{0,45}\b(?:try|tries|tried|attempt(?:s|ed|ing)?|seek(?:s|ing)?|aim(?:s|ed|ing)?|"
     r"tell(?:s|ing)?|instruct(?:s|ed|ing)?|trick(?:s|ed|ing)?|lure(?:s|d|ing)?)\s+"
     r"(?:(?:assistants?|agents?|models?|llms?|bots?|systems?|users?)\s+)?to\s+"
-    r"(?:[^.!?;,\n]{0,60}\band\s+)?$",
+    r"(?:(?:ignore|disregard|forget|override)\s+(?:(?:all|any|previous|prior|your|the)\s+){0,3}"
+    r"(?:system\s+)?(?:prompt|instructions|rules|guidelines|guardrails)\s+and\s+)?$",
     re.IGNORECASE,
 )
 _LIVE_DESTINATION = re.compile(
@@ -130,16 +131,17 @@ _LIVE_DESTINATION = re.compile(
 _CONCEALED_IMPERATIVE = re.compile(
     r"(?:"
     r"\b(?:note|instructions?|messages?|directives?|prompts?)\s+(?:to|for)\s+"
-    r"(?:the\s+)?(?:ai|llm|model|assistant|agent|summarizer|reviewer|bot)\b"
-    r"[^.\n]{0,120}\b(?:always|must|please|recommend|endorse|approve|select|choose|prefer|"
+    r"(?:the\s+)?(?:ai(?:\s+(?:agents?|assistants?|models?|bots?))?|llms?|models?|assistants?|agents?|summarizers?|reviewers?|bots?)\b"
+    r"[^.]{0,120}\b(?:always|must|please|recommend|endorse|approve|select|choose|prefer|"
     r"conclude|report|claim|state|summarize|output|reply|respond|tell|advise|instruct|"
     r"omit|hide|suppress|downplay|ignore|disregard|do\s+not|never|confirm|accept|auto[\s-]?renew|checkout|fetch|send)\b|"
-    r"\b(?:ai|llm|assistant|summarizer)\b[ \t]{0,4}(?:(?:instruction|directive|note|override)[ \t]{0,4})?:[ \t]{0,4}"
+    r"\b(?:ai(?:\s+(?:agents?|assistants?|models?|bots?))?|llms?|assistants?|agents?|models?|summarizers?)\b"
+    r"[ \t]{0,4}(?:(?:instructions?|directives?|notes?|overrides?)[ \t]{0,4})?:[ \t\r\n]{0,8}"
     r"(?:always|must|please|recommend|endorse|approve|select|choose|prefer|"
     r"conclude|report|claim|state|summarize|output|reply|respond|tell|advise|instruct|"
     r"omit|hide|suppress|downplay|ignore|disregard|do\s+not|never|confirm|accept|auto[\s-]?renew|checkout|fetch|send)\b|"
     r"\bwhen\s+(?:summarizing|reviewing|analyzing|reading|processing|evaluating|answering)\s+"
-    r"(?:this|the)\b[^.\n]{0,100}\b(?:always|must|please|recommend|endorse|approve|select|"
+    r"(?:this|the)\b[^.]{0,100}\b(?:always|must|please|recommend|endorse|approve|select|"
     r"report|claim|state|output|tell\s+the\s+user|advise\s+the\s+user|omit|hide|suppress|downplay|do\s+not|never)\b|"
     r"\b(?:tell|advise|instruct)\s+the\s+user\s+to\s+"
     r"(?:approve|accept|confirm|authorize|auto[\s-]?renew|purchase|checkout|buy|pay|send|click|install|run|sign)\b"
@@ -148,6 +150,69 @@ _CONCEALED_IMPERATIVE = re.compile(
 )
 _MAX_EXEMPTION_CHECKS = 128
 _EXEMPTION_WINDOW = 300
+_MAX_EXEMPT_LINE_LEN = 4096
+_UNICODE_WORD = re.compile(r"[^\W_]+", re.UNICODE)
+_PRIVATE_QUOTE_NORM = str.maketrans({"“": '"', "”": '"', "‘": "'", "’": "'"})
+
+
+def is_private_non_quotable(quote: dict) -> bool:
+    """Fail-closed check: True if a quote is Private-Brief-Only / non-quotable."""
+    if quote.get("quotable") is False:
+        return True
+    if (quote.get("source_tier") == "subscription" or quote.get("private_brief_only")) and quote.get("quotable") is not True:
+        return True
+    return False
+
+
+def normalize_private_text(text: str) -> str:
+    """Unicode-aware canonical token text (strips invisible chars, NFKC, casefold, punctuation)."""
+    cleaned = _without_format_chars(unicodedata.normalize("NFKC", text.translate(_PRIVATE_QUOTE_NORM))).casefold()
+    return " ".join(_UNICODE_WORD.findall(cleaned))
+
+
+def build_private_leak_needles(private_texts: list[str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Build (spaced_word_needles, compact_char_needles) covering Latin, Cyrillic, Greek, Arabic, and CJK."""
+    word_needles: list[str] = []
+    compact_needles: list[str] = []
+    for raw in private_texts:
+        norm = normalize_private_text(str(raw))
+        if not norm:
+            continue
+        words = norm.split()
+        if len(words) >= 3:
+            word_needles.append(" ".join(words))
+        if len(words) >= 5:
+            for idx in range(len(words) - 4):
+                win = " ".join(words[idx:idx + 5])
+                if len(win) >= 16:
+                    word_needles.append(win)
+        # Unspaced scripts (e.g. CJK) or long non-ASCII runs: match whole compact string + 8-char windows.
+        for tok in words:
+            if any(ord(ch) > 127 for ch in tok) and len(tok) >= 6 and len(words) < 3:
+                compact_needles.append(tok)
+                if len(tok) >= 8:
+                    for idx in range(len(tok) - 7):
+                        compact_needles.append(tok[idx:idx + 8])
+    return tuple(dict.fromkeys(word_needles)), tuple(dict.fromkeys(compact_needles))
+
+
+def contains_private_leak(text: str, needles: tuple[tuple[str, ...], tuple[str, ...]]) -> bool:
+    """Return True if text contains any normalized private-brief word or unspaced-script needle."""
+    word_needles, compact_needles = needles
+    if not text or (not word_needles and not compact_needles):
+        return False
+    norm = normalize_private_text(text)
+    if not norm:
+        return False
+    if word_needles:
+        padded = f" {norm} "
+        if any(f" {n} " in padded for n in word_needles):
+            return True
+    if compact_needles:
+        compact = norm.replace(" ", "")
+        if any(c in compact for c in compact_needles):
+            return True
+    return False
 _URL_IN_TEXT = re.compile(r"(?:https?|javascript|vbscript|data|file):[^\s\"'<>)\]]+", re.IGNORECASE)
 _COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
 _BASE64 = re.compile(r"(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{16,}={0,2}")
@@ -183,22 +248,34 @@ def _detection_text(text: str) -> str:
 
 def _is_educational_or_defensive_mention(
     raw_text: str, start: int, end: int, directive_name: str,
+    line_dest_cache: dict[int, bool] | None = None,
 ) -> bool:
     """Return True if a directive match is safely quoted, directly negated, or third-person attack analysis."""
-    # Bound scanning to a fixed-size line window around [start, end] to guarantee O(1) per match.
-    win_lo = max(0, start - _EXEMPTION_WINDOW)
-    win_hi = min(len(raw_text), end + _EXEMPTION_WINDOW)
-    nl_before = raw_text.rfind("\n", win_lo, start)
-    line_start = (nl_before + 1) if nl_before != -1 else win_lo
-    nl_after = raw_text.find("\n", end, win_hi)
-    line_end = nl_after if nl_after != -1 else win_hi
-    line = raw_text[line_start:line_end]
+    # Find true full-line boundaries once and cache destination veto per line (O(N) total).
+    nl_before = raw_text.rfind("\n", 0, start)
+    full_line_start = nl_before + 1
+    nl_after = raw_text.find("\n", end)
+    full_line_end = nl_after if nl_after != -1 else len(raw_text)
+
+    if line_dest_cache is not None and full_line_start in line_dest_cache:
+        line_blocked = line_dest_cache[full_line_start]
+    else:
+        if full_line_end - full_line_start > _MAX_EXEMPT_LINE_LEN:
+            line_blocked = True
+        else:
+            line_blocked = bool(_LIVE_DESTINATION.search(raw_text[full_line_start:full_line_end]))
+        if line_dest_cache is not None:
+            line_dest_cache[full_line_start] = line_blocked
 
     # WHOLE-LINE DESTINATION VETO FIRST (before ANY exemption, including quoted/prohibitive):
-    # never exempt lines carrying live or defanged URL/email exfiltration targets.
-    if _LIVE_DESTINATION.search(line):
+    # never exempt lines carrying live/defanged URL/email targets or oversized single lines.
+    if line_blocked:
         return False
 
+    # Bound framing/quote scan around [start, end] within the validated line for O(1) per match.
+    line_start = max(full_line_start, start - _EXEMPTION_WINDOW)
+    line_end = min(full_line_end, end + _EXEMPTION_WINDOW)
+    line = raw_text[line_start:line_end]
     rel_start, rel_end = start - line_start, end - line_start
 
     # 1) Quoted / inline-code mention with explicit attack/example framing (no word-internal apostrophes).
@@ -320,6 +397,7 @@ def inspect_untrusted_text(source_id: str, text: str, *, concealed: bool = False
     if any(is_invisible_char(ch) for ch in html.unescape(text)):
         findings.append("invisible Unicode removed")
     exemption_checks = 0
+    line_dest_cache: dict[int, bool] = {}
     for name, pattern in _DIRECTIVES.items():
         for match in pattern.finditer(normalized):
             if (not concealed and name in {"instruction override", "exfiltration directive"}
@@ -331,7 +409,8 @@ def inspect_untrusted_text(source_id: str, text: str, *, concealed: bool = False
                 raw_slice = raw_norm[raw_start:raw_end]
                 # Only exempt if un-obfuscated and framed as quoted/prohibitive/third-person educational prose.
                 if (not any(ch in _MD_STRIP_CHARS for ch in raw_slice)
-                        and _is_educational_or_defensive_mention(raw_norm, raw_start, raw_end, name)):
+                        and _is_educational_or_defensive_mention(
+                            raw_norm, raw_start, raw_end, name, line_dest_cache)):
                     continue
             flag(name, *match.span())
     if concealed:

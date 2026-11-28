@@ -15,43 +15,26 @@ from uuid import uuid4
 from frontier._files import read_file, resolve_trusted_root, strict_json
 from frontier.pipeline import verify_packet
 from frontier.safety.audit import AuditTrail, redact_secrets
+from frontier.safety.guardrails import (
+    build_private_leak_needles, contains_private_leak, is_private_non_quotable, normalize_private_text,
+)
 from frontier.safety.killswitch import KillSwitch
 
 _MAX_SEMINAR_TURNS = 50
-_QUOTE_NORM_TRANS = str.maketrans({"“": '"', "”": '"', "‘": "'", "’": "'"})
 
 
 def _is_private_non_quotable(quote: dict) -> bool:
-    if quote.get("quotable") is False:
-        return True
-    if (quote.get("source_tier") == "subscription" or quote.get("private_brief_only")) and quote.get("quotable") is not True:
-        return True
-    return False
+    return is_private_non_quotable(quote)
 
 
 def _normalize_leak_text(value: str) -> str:
-    return " ".join(re.findall(r"[a-z0-9]+", value.translate(_QUOTE_NORM_TRANS).casefold()))
-
-
-def _private_leak_needles(normalized_private_quotes: list[str]) -> list[str]:
-    needles: list[str] = []
-    for pq in normalized_private_quotes:
-        words = pq.split()
-        if len(words) >= 3:
-            needles.append(" ".join(words))
-        if len(words) >= 5:
-            for idx in range(len(words) - 4):
-                window = " ".join(words[idx:idx + 5])
-                if len(window) >= 22:
-                    needles.append(window)
-    return list(dict.fromkeys(needles))
+    return normalize_private_text(value)
 
 
 def _contains_private_leak(text: str, normalized_private_quotes: list[str]) -> bool:
     if not text or not normalized_private_quotes:
         return False
-    padded = f" {_normalize_leak_text(text)} "
-    return any(f" {needle} " in padded for needle in _private_leak_needles(normalized_private_quotes))
+    return contains_private_leak(text, build_private_leak_needles(normalized_private_quotes))
 
 SOCRATIC_LENSES = (
     "Decision-Tree Drilling",

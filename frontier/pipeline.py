@@ -31,7 +31,8 @@ from frontier.safety.budget import (
     BudgetController, BudgetExceededError, ModelPricing, default_pricing_for_model,
 )
 from frontier.safety.guardrails import (
-    ExecutionGuard, FirewallBlocked, OutboundFirewall, contains_sensitive_or_canary_tokens,
+    ExecutionGuard, FirewallBlocked, OutboundFirewall, build_private_leak_needles,
+    contains_private_leak, contains_sensitive_or_canary_tokens,
     inspect_model_output, wrap_untrusted_source,
 )
 from frontier.safety.killswitch import KillSwitch, KillSwitchTripped, quarantine_partial, quarantine_run
@@ -830,27 +831,15 @@ class FrontierPipeline:
         draft_quotes = {qid: q for qid, q in quotes.items() if not _is_private_non_quotable(q)}
         if not draft_quotes:
             raise ValueError("No quotable verified quotes available for drafting")
-        private_needles: list[str] = []
-        for q in quotes.values():
-            if _is_private_non_quotable(q) and q.get("text"):
-                words = re.findall(r"[a-z0-9]+", str(q["text"]).casefold())
-                if len(words) >= 3:
-                    private_needles.append(" ".join(words))
-                if len(words) >= 5:
-                    for idx in range(len(words) - 4):
-                        win = " ".join(words[idx:idx + 5])
-                        if len(win) >= 22:
-                            private_needles.append(win)
-        private_needles = list(dict.fromkeys(private_needles))
+        private_needles = build_private_leak_needles([
+            str(q["text"]) for q in quotes.values() if _is_private_non_quotable(q) and q.get("text")
+        ])
 
         def _has_private_leak(text: str) -> bool:
-            if not text or not private_needles:
-                return False
-            padded = f" {' '.join(re.findall(r'[a-z0-9]+', text.casefold()))} "
-            return any(f" {n} " in padded for n in private_needles)
+            return contains_private_leak(text, private_needles)
 
         def _scrub_private(obj):
-            if not private_needles:
+            if not private_needles[0] and not private_needles[1]:
                 return obj
             if isinstance(obj, str):
                 return "[Private-Brief-Only synthesis — verbatim text omitted]" if _has_private_leak(obj) else obj
@@ -930,6 +919,9 @@ class FrontierPipeline:
 
     def _intake_receipt(self, output, run_id, report, status):
         reason = "QUARANTINED_NO_CLEAN_SOURCES" if status == "QUARANTINED" else "NO_VERIFIED_QUOTES"
+        snap = self.budget.snapshot() if self.budget is not None else None
+        cost_usd = round(snap["run_cost_usd"], 6) if snap is not None else 0.0
+        llm_calls = snap["llm_calls"] if snap is not None else 0
         self._write_packet_file(output / "evidence_packet.json", {
             "run_id": run_id, "backend": self.config.backend, "model": self.config.model,
             "clean_sources": [_provenance(source) for source in report.sources
@@ -939,7 +931,8 @@ class FrontierPipeline:
         self._event("run_quarantined" if status == "QUARANTINED" else "run_failed",
                     {"reason": reason, "sources": report.quarantined_sources})
         receipt = self._packet_receipt(output, {"evidence_packet.json"}, {
-            "run_id": run_id, "status": status, "reason": reason, "cost_usd": 0.0, "llm_calls": 0,
+            "run_id": run_id, "status": status, "reason": reason,
+            "cost_usd": cost_usd, "llm_calls": llm_calls,
         })
         self._alive("complete intake receipt")
         self.monitor.update(status=status)

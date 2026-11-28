@@ -8,6 +8,9 @@ from pathlib import Path
 
 from frontier._files import assert_path_within, atomic_write, read_file, resolve_trusted_root, safe_component, strict_json
 from frontier.freshness import check_packet_freshness
+from frontier.safety.guardrails import (
+    build_private_leak_needles, contains_private_leak, is_private_non_quotable, normalize_private_text,
+)
 
 _SLUG_CLEAN = re.compile(r"[^a-z0-9]+")
 
@@ -102,47 +105,29 @@ def _verify_packet_hashes(run_dir: Path, artifact_hashes: object) -> bool:
     return True
 
 
-_QUOTE_NORM_TRANS = str.maketrans({"“": '"', "”": '"', "‘": "'", "’": "'"})
-
-
 def _is_private_non_quotable(q: dict) -> bool:
-    if q.get("quotable") is False:
-        return True
-    if (q.get("source_tier") == "subscription" or q.get("private_brief_only")) and q.get("quotable") is not True:
-        return True
-    return False
+    return is_private_non_quotable(q)
 
 
 def _normalize_leak(text: str) -> str:
-    return " ".join(re.findall(r"[a-z0-9]+", text.translate(_QUOTE_NORM_TRANS).casefold()))
+    return normalize_private_text(text)
 
 
-def _private_leak_needles(quotes: list[dict]) -> list[str]:
-    needles: list[str] = []
-    for q in quotes:
-        if not (_is_private_non_quotable(q) and q.get("text")):
-            continue
-        words = _normalize_leak(str(q.get("text", ""))).split()
-        if len(words) >= 3:
-            needles.append(" ".join(words))
-        if len(words) >= 5:
-            for idx in range(len(words) - 4):
-                window = " ".join(words[idx:idx + 5])
-                if len(window) >= 22:
-                    needles.append(window)
-    return list(dict.fromkeys(needles))
+def _private_leak_needles(quotes: list[dict]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    return build_private_leak_needles([
+        str(q.get("text", ""))
+        for q in quotes
+        if _is_private_non_quotable(q) and q.get("text")
+    ])
 
 
-def _text_has_private_leak(text: str, needles: list[str]) -> bool:
-    if not text or not needles:
-        return False
-    padded = f" {_normalize_leak(text)} "
-    return any(f" {n} " in padded for n in needles)
+def _text_has_private_leak(text: str, needles: tuple[tuple[str, ...], tuple[str, ...]]) -> bool:
+    return contains_private_leak(text, needles)
 
 
 def _detect_private_leak_in_packet(title: str, deck: str, paragraphs: list[str], quotes: list[dict]) -> bool:
     needles = _private_leak_needles(quotes)
-    if not needles:
+    if not needles[0] and not needles[1]:
         return False
     return _text_has_private_leak("\n".join([title, deck, *paragraphs]), needles)
 

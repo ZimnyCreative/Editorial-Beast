@@ -13,6 +13,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from frontier._files import (
+    assert_non_symlink_dir,
     atomic_write,
     canonical_json,
     directory_fd,
@@ -35,7 +36,7 @@ from frontier.intent_before import (
     validate_assignment_text,
 )
 from frontier.llm import EDITORIAL_PROTOCOL, LLMRequest, create_backend
-from frontier.memory import EditorialMemory
+from frontier.memory import EditorialMemory, build_private_phrase_needles
 from frontier.trap_checks import INTENT_FLOOR, review_sources, score_intent
 from frontier.safety.audit import AuditTrail, redact_secrets
 from frontier.safety.budget import (
@@ -559,10 +560,14 @@ class FrontierPipeline:
             if any(path.resolve().is_relative_to(sub_resolved) for path in runtime_paths):
                 raise ValueError("Keep runtime artifacts outside the subscription directory")
         if cfg.effective_memory_dir is not None:
-            mem_resolved = resolve_trusted_root(cfg.effective_memory_dir)
+            mem_resolved = assert_non_symlink_dir(cfg.effective_memory_dir)
             corpus_resolved = corpus.resolve()
-            if mem_resolved.is_relative_to(corpus_resolved) or corpus_resolved.is_relative_to(mem_resolved):
-                raise ValueError("Keep editorial memory directory outside the corpus directory")
+            if (mem_resolved == cfg.workspace_root
+                    or mem_resolved.is_relative_to(corpus_resolved)
+                    or corpus_resolved.is_relative_to(mem_resolved)
+                    or any(mem_resolved.is_relative_to(other) or other.is_relative_to(mem_resolved)
+                           for other in (cfg.output_dir, cfg.traces_dir, cfg.site_dir))):
+                raise ValueError("Keep editorial memory directory separate from workspace root, corpus, output, traces, and site")
             if cfg.subscription_dir is not None:
                 sub_resolved = resolve_trusted_root(cfg.subscription_dir)
                 if mem_resolved.is_relative_to(sub_resolved) or sub_resolved.is_relative_to(mem_resolved):
@@ -641,8 +646,8 @@ class FrontierPipeline:
                     if self._assignment is not None
                     else (self._raw_brief or " ".join(s.title for s in available.values()))
                 )
-                self._memory_context = EditorialMemory(cfg.effective_memory_dir).retrieve_relevant(
-                    mem_query, beat=self._beat, top_k=3,
+                self._memory_context = EditorialMemory(cfg.effective_memory_dir).preflight_and_retrieve(
+                    mem_query, run_id=run_id, beat=self._beat, top_k=3,
                 )
                 self._event("memory_consulted", {
                     "mode": cfg.mode,
@@ -1219,12 +1224,27 @@ class FrontierPipeline:
         current = self.monitor.snapshot()
         memory_write_args: dict | None = None
         if cfg.effective_memory_dir is not None:
-            all_private_texts = [
-                q.text for src in report.sources for q in src.quotes
-                if (not q.quotable or getattr(src, "private_brief_only", False)
-                    or getattr(src, "source_tier", "free") == "subscription")
-            ]
+            all_private_texts: list[str] = []
+            private_titles_and_headings: list[str] = []
+            for src in report.sources:
+                is_private_src = bool(
+                    getattr(src, "private_brief_only", False)
+                    or getattr(src, "source_tier", "free") == "subscription"
+                )
+                if is_private_src:
+                    if getattr(src, "title", ""):
+                        private_titles_and_headings.append(str(src.title))
+                    for line in str(getattr(src, "clean_text", "") or "").splitlines():
+                        stripped = line.strip().lstrip("#").strip()
+                        if stripped:
+                            all_private_texts.append(stripped)
+                            if line.lstrip().startswith("#") or len(stripped) <= 140:
+                                private_titles_and_headings.append(stripped)
+                for q in src.quotes:
+                    if not q.quotable or is_private_src:
+                        all_private_texts.append(q.text)
             all_private_needles = build_private_leak_needles(all_private_texts)
+            all_private_phrases = build_private_phrase_needles(private_titles_and_headings)
             selected_clean = all(not getattr(src, "guardrail_findings", ()) for src in selected)
             draft_quotes_clean = all(
                 EditorialMemory.quote_is_clean(str(q.get("text", "")))
@@ -1251,6 +1271,7 @@ class FrontierPipeline:
                     "key_evidence_hashes": tuple(s.sha256 for s in selected if not getattr(s, "private_brief_only", False)),
                     "falsifier": str(arguments["falsifier"])[:1000],
                     "private_needles": all_private_needles,
+                    "private_phrases": all_private_phrases,
                 }
                 try:
                     EditorialMemory.validate_candidate(**candidate_args)
@@ -1263,6 +1284,7 @@ class FrontierPipeline:
                     self._event("memory_record_eligible", {"mode": cfg.mode})
         token_fields = ("prompt_tokens", "output_tokens", "thinking_tokens", "cached_tokens",
                         "total_tokens", "search_queries")
+        self._alive("seal packet")
         receipt = self._packet_receipt(output, _PACKET_FILES, {
             "run_id": run_id, "status": "COMPLETED", "backend": cfg.backend,
             "model": self._usage[-1].model, "beat": self._beat, "mode": cfg.mode,
@@ -1280,9 +1302,18 @@ class FrontierPipeline:
             **({"assignment_brief": self._assignment.as_dict()} if self._assignment is not None else {}),
         })
         if memory_write_args is not None and cfg.effective_memory_dir is not None:
-            verify_packet(output, audit_path=self.audit.path)
-            EditorialMemory(cfg.effective_memory_dir).record_position(**memory_write_args)
-        self._alive("complete delivery")
+            try:
+                verify_packet(output, audit_path=self.audit.path)
+                EditorialMemory(cfg.effective_memory_dir).record_position(
+                    **memory_write_args,
+                    kill_check=lambda: self._alive("commit editorial memory"),
+                )
+            except (KillSwitchTripped, OSError, RuntimeError, ValueError):
+                # Never quarantine or downgrade an already-verified sealed COMPLETED packet,
+                # and never write to editorial memory if the kill switch tripped before commit.
+                pass
+        else:
+            self._alive("complete delivery")
         self.monitor.update(status="COMPLETED")
         return receipt, budget["run_cost_usd"]
 

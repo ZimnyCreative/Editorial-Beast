@@ -318,6 +318,185 @@ class M10EditorialMemoryTests(unittest.TestCase):
             if fpath.exists():
                 self.assertNotIn("77492", fpath.read_text(encoding="utf-8"))
 
+    def test_m10_r1_review_p1_and_p2_hardening_regressions(self):
+        import os
+        from frontier.memory import build_private_phrase_needles
+        from frontier.safety.killswitch import KillSwitchTripped
+
+        # P1: >64-char hyphenated concept slug must NOT self-brick future reads/status
+        mem_p1 = EditorialMemory(self.root / "mem_p1")
+        long_slug = "ultra-" + "-".join(["segmented"] * 12)
+        self.assertGreater(len(long_slug), 64)
+        mem_p1.record_position(
+            run_id="slug-1",
+            as_of_utc="2026-11-01T00:00:00Z",
+            beat="markets",
+            topic=f"Bond pricing for {long_slug} structures",
+            title="Long Slug Test",
+            thesis=f"Issuers using {long_slug} tranches shift duration risk.",
+            key_evidence_hashes=(_HASH_A,),
+            falsifier="Spread widening reverses across cohorts.",
+        )
+        loaded = mem_p1.load_positions()
+        self.assertEqual(len(loaded), 1)
+        self.assertTrue(all(len(c) <= 64 for c in loaded[0].concepts))
+        self.assertTrue(mem_p1.status()["verified"])
+
+        # P2-2: Tampering mind_map.json / mind_map.md or deleting revisions.jsonl fails closed on BOTH status & retrieve
+        mem_p2 = EditorialMemory(self.root / "mem_p2")
+        mem_p2.record_position(
+            run_id="rev-1", as_of_utc="2026-11-01T00:00:00Z", beat="markets",
+            topic="Treasury yields and bond pricing", title="Yields 1",
+            thesis="Short-end yields track policy expectations.",
+            key_evidence_hashes=(_HASH_A,), falsifier="Yields decouple.",
+        )
+        mem_p2.record_position(
+            run_id="rev-2", as_of_utc="2026-11-10T00:00:00Z", beat="markets",
+            topic="Treasury yields and bond pricing", title="Yields 2",
+            thesis="Short-end yields track policy expectations closely.",
+            key_evidence_hashes=(_HASH_B,), falsifier="Yields decouple.",
+        )
+        orig_mm_json = (mem_p2.root / "mind_map.json").read_text(encoding="utf-8")
+        orig_mm_md = (mem_p2.root / "mind_map.md").read_text(encoding="utf-8")
+        orig_rev = (mem_p2.root / "revisions.jsonl").read_text(encoding="utf-8")
+
+        # Tamper mind_map.md -> fails
+        (mem_p2.root / "mind_map.md").write_text(orig_mm_md + "\ntampered\n", encoding="utf-8")
+        with self.assertRaises(MemoryIntegrityError):
+            mem_p2.status()
+        with self.assertRaises(MemoryIntegrityError):
+            mem_p2.retrieve_relevant("Treasury yields")
+        (mem_p2.root / "mind_map.md").write_text(orig_mm_md, encoding="utf-8")
+
+        # Tamper mind_map.json -> fails
+        (mem_p2.root / "mind_map.json").write_text(orig_mm_json.replace("Yields 1", "Forged 1"), encoding="utf-8")
+        with self.assertRaises(MemoryIntegrityError):
+            mem_p2.status()
+        (mem_p2.root / "mind_map.json").write_text(orig_mm_json, encoding="utf-8")
+
+        # Delete revisions.jsonl while mind_map.json has revisions_head_hash -> fails!
+        (mem_p2.root / "revisions.jsonl").unlink()
+        with self.assertRaises(MemoryIntegrityError):
+            mem_p2.status()
+        (mem_p2.root / "revisions.jsonl").write_text(orig_rev, encoding="utf-8")
+        self.assertTrue(mem_p2.status()["verified"])
+
+        # P2-3: Forged numeric/null as_of_utc or huge int similarity raises MemoryIntegrityError (no AttributeError/OverflowError)
+        mem_p3 = EditorialMemory(self.root / "mem_p3")
+        mem_p3.record_position(
+            run_id="t-1", as_of_utc="2026-11-01T00:00:00Z", beat="markets",
+            topic="Rates", title="Rates 1", thesis="Rates rise.",
+            key_evidence_hashes=(_HASH_A,), falsifier="Rates fall.",
+        )
+        pos_file = mem_p3.root / "positions.jsonl"
+        base_entry = json.loads(pos_file.read_text(encoding="utf-8"))
+        for bad_ts in (None, "", 12345):
+            forged = dict(base_entry)
+            forged["as_of_utc"] = bad_ts
+            forged["entry_hash"] = compute_entry_hash({k: v for k, v in forged.items() if k != "entry_hash"})
+            pos_file.write_text(json.dumps(forged, sort_keys=True) + "\n", encoding="utf-8")
+            with self.assertRaises(MemoryIntegrityError):
+                mem_p3.load_positions()
+
+        # Huge similarity 10**400 in revisions.jsonl raises MemoryIntegrityError (not OverflowError)
+        rev_file = mem_p2.root / "revisions.jsonl"
+        rev_obj = json.loads(rev_file.read_text(encoding="utf-8"))
+        rev_obj["similarity"] = 10**400
+        rev_obj["entry_hash"] = compute_entry_hash({k: v for k, v in rev_obj.items() if k != "entry_hash"})
+        rev_file.write_text(json.dumps(rev_obj, sort_keys=True) + "\n", encoding="utf-8")
+        with self.assertRaises(MemoryIntegrityError):
+            mem_p2.load_revisions()
+        rev_file.write_text(orig_rev, encoding="utf-8")
+
+        # P2-4: Enforce read cap BEFORE writing to either ledger
+        mem_p4 = EditorialMemory(self.root / "mem_p4")
+        with patch("frontier.memory._MAX_MEMORY_RECORDS", 1):
+            mem_p4.record_position(
+                run_id="cap-1", as_of_utc="2026-11-01T00:00:00Z", beat="markets",
+                topic="Rates cap", title="Cap 1", thesis="Rates hold.",
+                key_evidence_hashes=(_HASH_A,), falsifier="Rates drop.",
+            )
+            with self.assertRaises(ValueError):
+                mem_p4.record_position(
+                    run_id="cap-2", as_of_utc="2026-11-02T00:00:00Z", beat="markets",
+                    topic="Rates cap", title="Cap 2", thesis="Rates hold.",
+                    key_evidence_hashes=(_HASH_B,), falsifier="Rates drop.",
+                )
+        self.assertEqual(len(mem_p4.load_positions()), 1)
+        self.assertEqual(len(mem_p4.load_revisions()), 0)
+
+        # P2-5: Duplicate run_id caught in preflight BEFORE any LLM call; post-seal memory error never quarantines COMPLETED packet
+        mem_p5 = self.root / "mem_p5"
+        cfg_p5_a = FrontierConfig(workspace_root=self.root, mode="evolving", memory_dir=mem_p5)
+        out_p5_a = FrontierPipeline(cfg_p5_a).run(CULTURE_CORPUS, run_id="m10-p2-5-dup")
+        self.assertEqual(out_p5_a.status, "COMPLETED")
+        verify_packet(out_p5_a.output_dir)
+
+        llm_calls = 0
+        def _count_llm(backend, request):
+            nonlocal llm_calls
+            llm_calls += 1
+            return MockCarbonBackend.generate(backend, request)
+        # Use a separate workspace output/traces dir so run_id collides in memory_dir, not traces_dir
+        dup_ws = self.root / "dup_ws"
+        dup_ws.mkdir()
+        cfg_p5_dup = FrontierConfig(workspace_root=dup_ws, mode="evolving", memory_dir=mem_p5)
+        with patch.object(MockCarbonBackend, "generate", _count_llm):
+            out_dup = FrontierPipeline(cfg_p5_dup).run(CULTURE_CORPUS, run_id="m10-p2-5-dup")
+        self.assertEqual(out_dup.status, "FAILED")
+        self.assertEqual(llm_calls, 0)
+
+        cfg_p5 = FrontierConfig(workspace_root=self.root, mode="evolving", memory_dir=mem_p5)
+        with patch.object(EditorialMemory, "record_position", side_effect=OSError("disk full")):
+            out_p5 = FrontierPipeline(cfg_p5).run(CULTURE_CORPUS, run_id="m10-p2-5-postseal")
+        self.assertEqual(out_p5.status, "COMPLETED")
+        verify_packet(out_p5.output_dir)
+
+        # P2-6: kill_check inside memory lock prevents write when tripped
+        mem_p6 = EditorialMemory(self.root / "mem_p6")
+        def _trip():
+            raise KillSwitchTripped("stopped", "cli", "2026-11-01T00:00:00Z", "delivery", "commit editorial memory")
+        with self.assertRaises(KillSwitchTripped):
+            mem_p6.record_position(
+                run_id="kill-1", as_of_utc="2026-11-01T00:00:00Z", beat="markets",
+                topic="Kill test", title="Kill 1", thesis="Should not persist.",
+                key_evidence_hashes=(_HASH_A,), falsifier="N/A.",
+                kill_check=_trip,
+            )
+        self.assertEqual(mem_p6.load_positions(), [])
+
+        # P2-7: Symlinked default state/memory leaf rejected in config, EditorialMemory, and memory-status CLI
+        sym_ws = self.root / "sym_ws"
+        (sym_ws / "state").mkdir(parents=True)
+        outside_target = self.root / "outside_target"
+        outside_target.mkdir()
+        os.symlink(outside_target, sym_ws / "state" / "memory")
+        with self.assertRaises(ValueError):
+            FrontierConfig(workspace_root=sym_ws, mode="evolving")
+        with self.assertRaises(ValueError):
+            EditorialMemory(sym_ws / "state" / "memory")
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            code = main(["memory-status", "--memory-dir", str(sym_ws / "state" / "memory"), "--json"])
+        self.assertEqual(code, 1)
+
+        # P2-8: Private subscription Markdown heading/title blocked from persisting into memory!
+        priv_phrases = build_private_phrase_needles(["Secret Q3 Board Shakeup"])
+        mem_p8 = EditorialMemory(self.root / "mem_p8")
+        with self.assertRaises(ValueError):
+            mem_p8.record_position(
+                run_id="priv-title-1",
+                as_of_utc="2026-11-01T00:00:00Z",
+                beat="markets",
+                topic="Secret Q3 Board Shakeup",
+                title="Board Review",
+                thesis="Governance changes alter margins.",
+                key_evidence_hashes=(_HASH_A,),
+                falsifier="Margins stay flat.",
+                private_phrases=priv_phrases,
+            )
+        self.assertEqual(mem_p8.load_positions(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

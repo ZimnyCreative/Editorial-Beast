@@ -9,7 +9,7 @@ import threading
 from dataclasses import asdict
 from pathlib import Path
 
-from frontier._files import resolve_trusted_root
+from frontier._files import assert_non_symlink_dir, resolve_trusted_root
 from frontier.config import BACKENDS, BEATS, MODES, SEARCH_BACKENDS, FrontierConfig
 from frontier.desk import FrontierDeskRunner
 from frontier.doctor import run_doctor
@@ -237,7 +237,7 @@ def _run(args):
         max_llm_calls=args.max_llm_calls, enable_search_grounding=args.enable_search_grounding,
         reviewer_name=args.reviewer_name, voice=args.voice, beat=args.beat,
         mode=args.mode,
-        memory_dir=resolve_trusted_root(args.memory_dir) if args.memory_dir is not None else None,
+        memory_dir=assert_non_symlink_dir(args.memory_dir) if args.memory_dir is not None else None,
         profile_path=resolve_trusted_root(args.profile) if args.profile is not None else None,
         subscription_dir=resolve_trusted_root(args.subscription_dir) if args.subscription_dir is not None else None,
         state_dir=state_dir, output_dir=output_dir, traces_dir=traces_dir,
@@ -435,7 +435,7 @@ def main(argv=None) -> int:
                 if args.memory_dir is not None
                 else (args.state_dir / "memory")
             )
-            report = EditorialMemory(resolve_trusted_root(mem_target)).status()
+            report = EditorialMemory(assert_non_symlink_dir(mem_target)).status()
             if args.json:
                 _print_json(report)
             else:

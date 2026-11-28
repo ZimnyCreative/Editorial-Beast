@@ -8,11 +8,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from frontier._files import (
+    assert_non_symlink_dir,
     assert_path_within,
     directory_fd,
     open_regular_at,
     read_file,
-    resolve_trusted_root,
 )
 from frontier.safety.budget import CompetitionCaps, ModelPricing
 
@@ -187,17 +187,23 @@ class FrontierConfig:
             raw_mem = Path(self.memory_dir)
             if ".." in raw_mem.parts:
                 raise ValueError("Parent traversal in memory_dir")
-            mem_path = (
-                resolve_trusted_root(raw_mem)
-                if raw_mem.is_absolute()
-                else assert_path_within(raw_mem, raw_root)
-            )
+            mem_candidate = raw_mem if raw_mem.is_absolute() else (raw_root / raw_mem)
+            mem_path = assert_non_symlink_dir(mem_candidate)
+            if not raw_mem.is_absolute():
+                mem_path = assert_path_within(mem_path, raw_root)
             if mem_path == root or any(
                 mem_path.is_relative_to(other) or other.is_relative_to(mem_path)
                 for other in (self.output_dir, self.traces_dir, self.site_dir)
             ):
                 raise ValueError("memory_dir must be separate from workspace root, output, traces, and site")
             object.__setattr__(self, "memory_dir", mem_path)
+        elif self.mode == "evolving":
+            default_mem = assert_non_symlink_dir(self.state_dir / "memory")
+            if default_mem == root or any(
+                default_mem.is_relative_to(other) or other.is_relative_to(default_mem)
+                for other in (self.output_dir, self.traces_dir, self.site_dir)
+            ):
+                raise ValueError("memory_dir must be separate from workspace root, output, traces, and site")
         if not MODEL_NAME.fullmatch(self.model):
             raise ValueError("Invalid GEMINI_MODEL identifier")
         if self.thinking_level is None and self.thinking_budget is None:

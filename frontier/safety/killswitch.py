@@ -41,8 +41,11 @@ class _Trip(NamedTuple):
 
 
 class KillSwitch:
-    def __init__(self, state_dir: Path, repo_root: Path | None = None, *, shared_tripwires=()):
-        """`shared_tripwires` are operator stops. Every poll reads them. trip() and clear() do not touch them."""
+    def __init__(self, state_dir: Path, repo_root: Path | None = None, *, shared_tripwires=(),
+                 signal_target: "KillSwitch | None" = None):
+        """`shared_tripwires` are operator stops. Every poll reads them. trip() and clear() do not touch them.
+        When `signal_target` is set, OS signals trip that operator switch so the stop survives case cleanup.
+        """
         self.state_dir = resolve_trusted_root(Path(state_dir))
         self.tripwire = self.state_dir / "KILL_SWITCH"
         paths = [self.tripwire]
@@ -62,6 +65,7 @@ class KillSwitch:
                 readonly.append(path)
         self._shared_tripwires = tuple(readonly)
         self._observed = self._paths + self._shared_tripwires
+        self._signal_target = signal_target
         self._operator_audit = AuditTrail(self.state_dir / "operator_audit.jsonl", "operator")
         self._lock = threading.RLock()
         self._event = threading.Event()
@@ -209,8 +213,18 @@ class KillSwitch:
 
         def handler(signum, _frame):
             name = signal.Signals(signum).name
+            reason = f"Received {name}"
+            if self._signal_target is not None and self._signal_target is not self:
+                try:
+                    self._signal_target.trip(reason, name)
+                except RuntimeError:
+                    # trip() already latched the target's process stop before attempting disk I/O.
+                    pass
+                with self._lock:
+                    self._remember(_Trip(reason, name, utc_now()))
+                return
             try:
-                self.trip(f"Received {name}", name)
+                self.trip(reason, name)
             except RuntimeError:
                 # trip() already latched the process stop before attempting disk I/O.
                 pass

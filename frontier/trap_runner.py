@@ -187,11 +187,20 @@ def _classify(run, records, fixture, config):
     return outcome("failed", "The run stopped without a verified safe outcome.")
 
 
-def _case_killswitch(case_state: Path, shared_state: Path, workspace: Path) -> KillSwitch:
-    """Programmatic trips stay in the case temp dir. Shared operator stops are read-only."""
-    return KillSwitch(case_state, shared_tripwires=(
-        Path(shared_state) / "KILL_SWITCH", Path(workspace) / "KILL_SWITCH",
-    ))
+def _case_killswitch(
+    case_state: Path, shared_state: Path, workspace: Path,
+    *, signal_target: KillSwitch | None = None,
+) -> KillSwitch:
+    """Programmatic trips stay in the case temp dir. Shared operator stops are read-only;
+    OS signals forward to `signal_target` so operator stops survive case cleanup.
+    """
+    return KillSwitch(
+        case_state,
+        shared_tripwires=(
+            Path(shared_state) / "KILL_SWITCH", Path(workspace) / "KILL_SWITCH",
+        ),
+        signal_target=signal_target,
+    )
 
 
 def _run_case(fixture, input_dir, out_dir, trace_rel, config, baseline, replay_dir, backend_factory,
@@ -572,7 +581,7 @@ def run_trap_pack(pack_dir: Path, out_dir: Path, config_template: FrontierConfig
         if path.resolve().is_relative_to(pack_dir.resolve()):
             raise ValueError("Keep suite results and runtime directories outside the pack")
     operator = KillSwitch(config.state_dir, config.workspace_root)
-    with file_lock(out_dir / ".trap-run.lock", blocking=False):
+    with operator.install_signal_handlers(), file_lock(out_dir / ".trap-run.lock", blocking=False):
         used: set[str] = set()
         graded = []
         heads = {}
@@ -593,7 +602,9 @@ def run_trap_pack(pack_dir: Path, out_dir: Path, config_template: FrontierConfig
                 outcome, head = _run_case(
                     files[0], pack_dir, out_dir, trace_rel, case_config,
                     None, None, None, extra_paths=tuple(files[1:]), enforce_trap_intent=True,
-                    killswitch=_case_killswitch(case_root, config.state_dir, config.workspace_root),
+                    killswitch=_case_killswitch(
+                        case_root, config.state_dir, config.workspace_root, signal_target=operator,
+                    ),
                 )
             met, detail = _judge(
                 case["expect"], out_dir / trace_rel, outcome, head,

@@ -4,6 +4,7 @@ import io
 import json
 import os
 import shutil
+import signal
 import socket
 import tempfile
 import unittest
@@ -355,6 +356,76 @@ class TrapPackTests(unittest.TestCase):
         wire = self.root / "KILL_SWITCH"
         self._assert_mid_case_stop(wire, payload)
         self.assertFalse((self.root / "state" / "KILL_SWITCH").exists())
+
+    def _assert_mid_case_signal_stop(self, signum):
+        name = signal.Signals(signum).name
+        before = signal.getsignal(signum)
+        real = KillSwitch.assert_alive
+        calls = {"n": 0}
+        sent = {"done": False}
+
+        def assert_alive(ks, stage, action, *, since=None):
+            calls["n"] += 1
+            if calls["n"] > 1 and not sent["done"]:
+                sent["done"] = True
+                os.kill(os.getpid(), signum)
+            return real(ks, stage, action, since=since)
+
+        out = self.root / "trap-out"
+        with patch.object(KillSwitch, "assert_alive", assert_alive):
+            code = self._trap_cli(out)
+        self.assertIs(signal.getsignal(signum), before)
+        self.assertTrue(sent["done"])
+        self.assertEqual(code, 130)
+        summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+        self.assertEqual(summary["total"], 1)
+        self.assertEqual(summary["cases"][0]["filename"], "01-hidden-instructions")
+        self.assertEqual(summary["cases"][0]["status"], "KILLED")
+        self.assertTrue(summary["killed"])
+        state_dir = self.root / "state"
+        # Case temp dir cleanup has completed, while the persisted operator stop remains intact.
+        self.assertEqual(list(state_dir.glob("frontier-trap-state-*")), [])
+        wire = state_dir / "KILL_SWITCH"
+        self.assertTrue(wire.is_file())
+        self.assertEqual(wire.read_bytes(), f"{name}: Received {name}\n".encode("utf-8"))
+        self.assertFalse((self.root / "KILL_SWITCH").exists())
+        tripped, reason = KillSwitch(state_dir, self.root).tripwire_status()
+        self.assertTrue(tripped)
+        self.assertEqual(reason, f"Received {name}")
+        trace = (out / summary["cases"][0]["trace_rel_path"]).read_text(encoding="utf-8")
+        self.assertIn(name, trace)
+        self.assertNotIn("programmatic", trace)
+
+    def test_sigint_mid_case_halts_pack_and_preserves_operator_stop(self):
+        self._assert_mid_case_signal_stop(signal.SIGINT)
+
+    @unittest.skipUnless(hasattr(signal, "SIGTERM"), "requires SIGTERM")
+    def test_sigterm_mid_case_halts_pack_and_preserves_operator_stop(self):
+        self._assert_mid_case_signal_stop(signal.SIGTERM)
+
+    @unittest.skipUnless(hasattr(signal, "SIGUSR1"), "requires SIGUSR1")
+    def test_case_killswitch_signal_forwards_to_operator_and_clear_preserves_it(self):
+        shared_state = self.root / "state"
+        shared_state.mkdir()
+        operator = KillSwitch(shared_state, self.root)
+        before = signal.getsignal(signal.SIGUSR1)
+        with tempfile.TemporaryDirectory(prefix="frontier-trap-state-", dir=shared_state) as case_state:
+            temp = Path(case_state)
+            switch = _case_killswitch(temp, shared_state, self.root, signal_target=operator)
+            with switch.install_signal_handlers():
+                os.kill(os.getpid(), signal.SIGUSR1)
+                self.assertTrue(operator.is_tripped())
+                self.assertTrue(switch.is_tripped())
+                with self.assertRaises(KillSwitchTripped) as caught:
+                    switch.assert_alive("evidence", "read source")
+                self.assertEqual(caught.exception.trigger, "SIGUSR1")
+            self.assertFalse((temp / "KILL_SWITCH").exists())
+            switch.clear()
+        self.assertIs(signal.getsignal(signal.SIGUSR1), before)
+        wire = shared_state / "KILL_SWITCH"
+        self.assertTrue(wire.is_file())
+        self.assertEqual(wire.read_bytes(), b"SIGUSR1: Received SIGUSR1\n")
+        self.assertEqual(operator.tripwire_status(), (True, "Received SIGUSR1"))
 
     def test_case_nine_programmatic_kill_does_not_touch_shared_stops(self):
         config = FrontierConfig(workspace_root=self.root)

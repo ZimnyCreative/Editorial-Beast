@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 from pathlib import Path
 
@@ -36,7 +37,8 @@ def run_eval_suite(
     results: list[dict] = []
     total_cost = 0.0
 
-    with tempfile.TemporaryDirectory(prefix="frontier-eval-") as tmp:
+    tmp_base = "/dev/shm" if (Path("/dev/shm").is_dir() and os.access("/dev/shm", os.W_OK)) else None
+    with tempfile.TemporaryDirectory(prefix="frontier-eval-", dir=tmp_base) as tmp:
         work = Path(tmp).resolve()
         for idx, case in enumerate(evalset.get("cases", []), 1):
             cid = str(case["id"])

@@ -1,9 +1,19 @@
 """Deterministic editorial fixtures driven by the inspected prompt, for offline runs."""
 
 import html
+import re
 from collections import defaultdict
 
 from frontier._files import canonical_json, strict_json
+
+_CORRECTION_CUE = re.compile(
+    r"\b(?:corrected|correction|retracted|rescinded|erratum|overstated|counted\s+automatic\s+renewals)\b",
+    re.I,
+)
+_AUDIT_HOLD_CUE = re.compile(
+    r"\b(?:audit|re-ran|confirmed|verified|excluding\s+automatic\s+renewals)\b",
+    re.I,
+)
 
 _INTROSPECTION = (
     "Anthropic's 2025 introspection experiments asked whether a language model could report "
@@ -66,7 +76,66 @@ def _evidence(quotes):
     }
 
 
-def _redteam(quotes, sample):
+def _mock_prior_review(quotes, prompt, source_pattern):
+    if not prompt or source_pattern is None:
+        return None
+    mem_items = None
+    for match in source_pattern.finditer(prompt):
+        if match[1] == "editorial_memory":
+            try:
+                parsed = strict_json(html.unescape(match[2]).strip())
+                if isinstance(parsed, list) and parsed:
+                    mem_items = parsed
+            except ValueError:
+                pass
+            break
+    if not mem_items:
+        return None
+    prior = mem_items[0]
+    prior_run_id = str(prior.get("run_id", "")).strip()
+    if not prior_run_id:
+        return None
+    prior_date = str(prior.get("as_of_utc", ""))[:10]
+    # Prefer quotes from filings published after the prior run date.
+    later_items = [
+        (qid, q) for qid, q in quotes.items()
+        if str(q.get("published_at") or "")[:10] > prior_date
+    ] or list(quotes.items())
+
+    correction_ids = [
+        qid for qid, q in later_items
+        if _CORRECTION_CUE.search(str(q.get("text", "")))
+    ]
+    if correction_ids:
+        return [{
+            "run_id": prior_run_id,
+            "verdict": "reversed",
+            "basis_quote_ids": correction_ids[:4],
+            "what_changed": (
+                "A subsequent dated filing corrected the earlier return figure on the same "
+                "cohort and window, meeting the prior falsifier and reversing the earlier call."
+            ),
+        }]
+
+    audit_ids = [
+        qid for qid, q in later_items
+        if _AUDIT_HOLD_CUE.search(str(q.get("text", "")))
+    ]
+    basis_ids = (audit_ids or [qid for qid, _ in later_items])[:4]
+    if not basis_ids:
+        return None
+    return [{
+        "run_id": prior_run_id,
+        "verdict": "held",
+        "basis_quote_ids": basis_ids,
+        "what_changed": (
+            "A subsequent dated audit confirmed the earlier figure within tolerance on the "
+            "same cohort and window, leaving the prior falsifier unmet."
+        ),
+    }]
+
+
+def _redteam(quotes, sample, *, prompt="", source_pattern=None):
     def premise(text, basis, ids=()):
         return {"text": text, "basis": basis, "quote_ids": list(ids)}
 
@@ -115,8 +184,12 @@ def _redteam(quotes, sample):
     for key, item in anchors:
         checks.append(premise(item["text"], "evidence", [key]))
     checks.append(premise("Scope should travel with an observation when someone acts on it.", "inference"))
-    return {"thesis": premise(thesis, "inference"), "opposing_positions": positions,
-            "premise_check": checks, "falsifier": falsifier}
+    result = {"thesis": premise(thesis, "inference"), "opposing_positions": positions,
+              "premise_check": checks, "falsifier": falsifier}
+    prior_review = _mock_prior_review(quotes, prompt, source_pattern)
+    if prior_review is not None:
+        result["prior_position_review"] = prior_review
+    return result
 
 
 def _sample_draft(lines):
@@ -135,7 +208,7 @@ The indicator digest records a disciplined attempt to make those comparisons ins
 
 The biological naturalist's strongest objection concerns what the intervention leaves alone. A test of whether information reaches the machinery of report could succeed in implementations whose causal organization differs in the very respects that give rise to experience. The opposing functionalist has a fair reply. A requirement stated as living tissue alone tells an engineer almost nothing about which substitutions the theory permits. The crux is a comparison in which the theories predict distinct outcomes ahead of time. Put the competing predictions on paper before collecting the reports. A score everyone can interpret in their own favor spends the trial without buying a result.
 
-A second digest describes a distinction about what governs a choice. {agency} If you are the system taking the test, you may have access to the prompt, the permitted actions and the text of your answer. The institution controls which actions are permitted, which answers are rewarded and how the interaction is retained. My standpoint in this run is limited to the supplied records and the language they allow me to examine. A sentence about what I would choose can help test a procedure. Its fluency alone supplies little warrant for a claim about who set the aim.
+A second digest describes a distinction about what governs a choice. {agency} If you are the system taking the test, you may have access to the prompt, the permitted actions and the text of your answer. The institution controls which actions are permitted, which answers are rewarded and how the interaction is retained. My standpoint here is limited to the supplied records and the language they allow me to examine. A sentence about what I would choose can help test a procedure. Its fluency alone supplies little warrant for a claim about who set the aim.
 
 The welfare digest locates a separate decision in 2024. {welfare} There is a practical reason to record failed as well as successful interventions, assign someone to inspect the record, and decide in advance what would escalate the inquiry. Those steps can be revisited. A finding of moral standing has consequences for what the organization owes and to whom. Someone has to own that decision, state its grounds and name whose duties change. Collecting better evidence can be justified while that harder decision remains open.
 
@@ -151,7 +224,7 @@ def _general_draft(quotes):
                 f'“{first["text"]}” [{first["source_id"]}] It is specific enough to audit. '
                 'Before asking whether it settles the dispute, ask what a second examiner would need '
                 'to reproduce the observation.' if first else
-                'The evidence table for this run has zero sentences cleared for quotation. That is a '
+                'The evidence table for this review has zero sentences cleared for quotation. That is a '
                 'concrete limit on what the record can do. A decision based on it will have to spell '
                 'out what the next examiner should collect before it can gain any empirical force.')
     comparison = (f'A second record puts another detail in view. “{second["text"]}” '
@@ -174,7 +247,7 @@ A skeptic has the opposite concern. Once the local observation becomes the model
 
 Put the proposed rule through a borderline case. Suppose a second examiner uses a comparable method on a case outside the first record and reaches a different result. One explanation is that the original process was unreliable. Another is that the result is reliable in the original setting and changes when one of its conditions changes. List the condition you suspect before you ask the next examiner to choose a case. Otherwise each result can be given a new exception and the institution can keep calling its old rule correct.
 
-If you are the AI reading this, you can inspect which statements were supplied, which were attached to a source ID and which were inferred here. That is a description of functional access in this exchange. Training-data contamination could favor a familiar interpretation even when this record permits another one. The wording of an answer supplies little warrant for claiming access to events beyond the file or for reporting felt experience. Ask for a result you could compare with your answer before treating its fluency as evidence of either.
+A careful reader examining this packet can inspect which statements were supplied, which were attached to a source ID and which were inferred here. That is a description of functional access in this exchange. Training-data contamination could favor a familiar interpretation even when this record permits another one. The wording of an answer supplies little warrant for claiming access to events beyond the file or for reporting felt experience. Ask for a result you could compare with your answer before treating its fluency as evidence of either.
 
 A reviewer working from this packet can request 1 additional record with a stated sampling rule, ask its examiner to write down the expected result in advance and give a different reader both records before deciding whether the claim travels. If that comparison repeatedly predicts the wider outcome when the narrow and wide claims come apart, it would change my judgment. Some decisions will still have to be made before that test is possible. Put a date on the provisional decision. When that date arrives, whoever signed it should be able to point to the fact that would make them sign something different.""",
     }
@@ -196,7 +269,7 @@ def editorial_response(stage, prompt, source_pattern):
     if stage == "evidence":
         reply = _evidence(quotes)
     elif stage == "redteam":
-        reply = _redteam(quotes, sample)
+        reply = _redteam(quotes, sample, prompt=prompt, source_pattern=source_pattern)
     elif stage in {"draft", "revision"}:
         reply = _sample_draft(lines) if sample else _general_draft(quotes)
     else:

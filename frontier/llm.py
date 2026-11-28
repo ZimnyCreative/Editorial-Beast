@@ -33,6 +33,10 @@ from frontier.safety.killswitch import KillSwitch, KillSwitchTripped
 GEMINI_HOST = DEFAULT_GEMINI_HOST
 GEMINI_ORIGIN = f"https://{GEMINI_HOST}"
 EDITORIAL_PROTOCOL = "Frontier editorial protocol v2."
+GALLEY_RULE = (
+    "Galley rule: the essay body is prose for the reader; "
+    "every audit note belongs to the editor's memo."
+)
 _MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 _MAX_TRACE_BYTES = 64 * 1024 * 1024
 _POLL_SECONDS = 0.1
@@ -79,6 +83,60 @@ class GeminiApiError(RuntimeError):
     pass
 
 
+class StageDeadlineExceeded(GeminiApiError):
+    """Raised when a stage call exceeds its monotonic stage deadline (M11 §3.8)."""
+
+    def __init__(self, stage: str, dispatched: bool, attempts: int):
+        self.stage = stage
+        self.dispatched = dispatched
+        self.attempts = attempts
+        super().__init__(
+            f"Stage '{stage}' exceeded deadline after {attempts} attempt(s) "
+            f"(dispatched={dispatched})"
+        )
+
+
+class _Ticket:
+    """Idempotent reservation settlement wrapper so a late response can never double-settle."""
+
+    def __init__(self, budget: BudgetController, raw_ticket, audit: AuditTrail | None):
+        self._budget = budget
+        self._raw = raw_ticket
+        self._audit = audit
+        self._lock = threading.Lock()
+        self._closed = False
+        self.outcome: str | None = None
+
+    @property
+    def raw(self):
+        return self._raw
+
+    def mark_settled(self) -> bool:
+        with self._lock:
+            if self._closed:
+                return False
+            self._closed = True
+            self.outcome = "settled"
+            return True
+
+    def close(self, outcome: str, *, dispatched: bool | None = None, reason: str = "") -> bool:
+        with self._lock:
+            if self._closed:
+                return False
+            self._closed = True
+            self.outcome = outcome
+        settle = outcome == "settled_unknown"
+        was_dispatched = (outcome != "released") if dispatched is None else bool(dispatched)
+        self._budget.close_reservation(
+            self._raw,
+            settle=settle,
+            reason=reason or f"Reservation closed ({outcome})",
+            dispatched=was_dispatched,
+            audit=self._audit,
+        )
+        return True
+
+
 class _GeminiHTTPError(GeminiApiError):
     def __init__(self, status, usage_metadata=None):
         self.status = status
@@ -110,6 +168,7 @@ class _Cancellation:
     def __init__(self):
         self._lock = threading.Lock()
         self._cancelled = threading.Event()
+        self._sealed = False
         self._socket: socket.socket | None = None
         self.dispatched = False
 
@@ -119,7 +178,7 @@ class _Cancellation:
 
     def attach(self, sock: socket.socket) -> None:
         with self._lock:
-            if self.cancelled:
+            if self._sealed or self.cancelled:
                 sock.close()
                 raise OSError("Request was cancelled")
             self._socket = sock
@@ -144,16 +203,19 @@ class _Cancellation:
                 sock.close()
         raise last_error or OSError("Destination resolved to no usable addresses")
 
-    def begin_dispatch(self):
+    def begin_dispatch(self) -> None:
         with self._lock:
-            if self.cancelled:
+            if self._sealed or self.cancelled:
                 raise OSError("Request was cancelled")
             # sendall can fail after writing an unknown number of bytes.
             self.dispatched = True
 
-    def cancel(self) -> None:
+    def seal(self) -> bool:
+        """Atomically seal cancellation, close any active socket, and return whether dispatch began."""
         with self._lock:
+            self._sealed = True
             self._cancelled.set()
+            dispatched = self.dispatched
             sock = self._socket
             self._socket = None
             if sock is not None:
@@ -163,6 +225,10 @@ class _Cancellation:
                     pass
                 finally:
                     sock.close()
+            return dispatched
+
+    def cancel(self) -> None:
+        self.seal()
 
 
 class _NoRedirects(HTTPRedirectHandler):
@@ -306,6 +372,7 @@ def _read_recording(path: Path) -> list[dict]:
 
 class GeminiApiBackend(LLMBackend):
     backend = "gemini-api"
+    galley_strict = True
 
     def __init__(self, config, killswitch, budget, audit, *, recording_path=None,
                  transport=None, base_url=None, enable_search_grounding=None):
@@ -348,14 +415,21 @@ class GeminiApiBackend(LLMBackend):
     def _redact(self, value: str) -> str:
         return redact_secrets(value, extra_secrets=(self._api_key,))
 
-    def _call(self, request, payload, checkpoint, url, headers, cancellation):
+    def _call(
+        self, request, payload, checkpoint, url, headers, cancellation,
+        *, timeout_sec: float | None = None, deadline: float | None = None,
+    ):
         start = time.monotonic()
         result: Queue = Queue(maxsize=1)
-        timeout = self.config.step_timeout_sec
+        if deadline is not None:
+            end_deadline = deadline
+            timeout = max(0.01, end_deadline - start)
+        else:
+            timeout = self.config.step_timeout_sec if timeout_sec is None else max(0.01, float(timeout_sec))
+            end_deadline = start + timeout
 
         def request_worker():
             try:
-                self.killswitch.assert_alive(request.stage, "Gemini request", since=checkpoint)
                 if not self._tracks_dispatch:
                     cancellation.begin_dispatch()
                 body = self._transport(url, payload, headers, timeout, cancellation)
@@ -363,14 +437,20 @@ class GeminiApiBackend(LLMBackend):
             except Exception as error:
                 result.put((False, error))
 
+        # R2 P2 #6: Verify killswitch and deadline BEFORE starting worker thread so dispatched stays False.
+        self.killswitch.assert_alive(request.stage, "Gemini request", since=checkpoint)
+        if end_deadline - time.monotonic() <= 0:
+            raise StageDeadlineExceeded(request.stage, False, 1)
+
         worker = threading.Thread(target=request_worker, name="frontier-gemini", daemon=True)
         worker.start()
         try:
             while True:
                 self.killswitch.assert_alive(request.stage, "Gemini request", since=checkpoint)
-                remaining = start + timeout - time.monotonic()
+                remaining = end_deadline - time.monotonic()
                 if remaining <= 0:
-                    raise GeminiApiError("Gemini request exceeded the step timeout")
+                    dispatched = cancellation.seal()
+                    raise StageDeadlineExceeded(request.stage, dispatched, 1)
                 try:
                     ok, value = result.get(timeout=min(_POLL_SECONDS, remaining))
                 except Empty:
@@ -387,13 +467,15 @@ class GeminiApiBackend(LLMBackend):
                     raise GeminiApiError(self._redact(str(value))) from None
                 raise GeminiApiError("Gemini transport failed") from None
         finally:
-            cancellation.cancel()
+            cancellation.seal()
 
     def generate(self, request: LLMRequest) -> LLMResponse:
         checkpoint = self.killswitch.checkpoint(request.stage, "Gemini preflight")
         payload = self._payload(request)
         encoded = canonical_json(payload)
         started = time.monotonic()
+        stage_deadline = started + self.config.step_timeout_sec
+        call_cap = float(self.config.call_timeout_sec or self.config.step_timeout_sec)
         url = f"{self._base_url}/v1beta/models/{self.model}:generateContent"
         headers = {"Content-Type": "application/json", "Accept": "application/json",
                    "x-goog-api-key": self._api_key}
@@ -407,17 +489,43 @@ class GeminiApiBackend(LLMBackend):
             if not decision.allowed:
                 raise FirewallBlocked(decision.reason)
         with self.budget.paid_request_lock():
-            for retry in range(len(_RETRY_DELAYS) + 1):
+            http_retry = 0
+            timeout_retries = 0
+            attempts = 0
+            while True:
                 self.killswitch.assert_alive(request.stage, "reserve Gemini request", since=checkpoint)
+                now = time.monotonic()
+                remaining = stage_deadline - now
+                if remaining <= 0:
+                    raise StageDeadlineExceeded(request.stage, False, attempts)
+                attempts += 1
+                attempt_deadline = min(stage_deadline, now + call_cap)
                 try:
                     reply, candidates, usage = self._attempt(
                         request, encoded, checkpoint, url, headers, "tools" in payload,
+                        attempt_deadline=attempt_deadline,
                     )
                     break
+                except StageDeadlineExceeded as error:
+                    # M11 §3.8: Retry ONLY pre-dispatch (dispatched=False), once, with identical request & zero thinking downgrade!
+                    rem_after = stage_deadline - time.monotonic()
+                    if (not error.dispatched and timeout_retries == 0 and rem_after > 0):
+                        self.killswitch.assert_alive(request.stage, "retry Gemini request", since=checkpoint)
+                        timeout_retries += 1
+                        if self.audit is not None:
+                            self.audit.append(
+                                request.stage, "llm_retry", "llm", {"reason": "pre_dispatch_deadline"},
+                            )
+                        continue
+                    raise StageDeadlineExceeded(request.stage, error.dispatched, attempts) from None
                 except _GeminiHTTPError as error:
-                    if error.status not in _TRANSIENT_STATUS or retry == len(_RETRY_DELAYS):
+                    if error.status not in _TRANSIENT_STATUS or http_retry == len(_RETRY_DELAYS):
                         raise
-                    self._backoff(request.stage, checkpoint, _RETRY_DELAYS[retry])
+                    delay = min(_RETRY_DELAYS[http_retry], max(0.0, stage_deadline - time.monotonic()))
+                    http_retry += 1
+                    if delay <= 0:
+                        raise StageDeadlineExceeded(request.stage, False, attempts) from None
+                    self._backoff(request.stage, checkpoint, delay)
         self.killswitch.assert_alive(request.stage, "process Gemini response", since=checkpoint)
         try:
             candidate = candidates[0] if candidates else {}
@@ -456,20 +564,27 @@ class GeminiApiBackend(LLMBackend):
                 return
             time.sleep(min(_POLL_SECONDS, remaining))
 
-    def _attempt(self, request, encoded, checkpoint, url, headers, grounded):
+    def _attempt(
+        self, request, encoded, checkpoint, url, headers, grounded,
+        *, attempt_timeout: float | None = None, attempt_deadline: float | None = None,
+    ):
         started_utc = utc_now()
         estimated_input = max(1, (len(encoded) + 2) // 3)
-        ticket = self.budget.preflight_check(
+        raw_ticket = self.budget.preflight_check(
             request.stage, estimated_input, request.max_tokens, True, model=self.model,
             estimated_search_queries=int(grounded), shared_output_limit=True,
         )
+        ticket = _Ticket(self.budget, raw_ticket, self.audit)
         cancellation = _Cancellation()
         rejected = False
         reason = "Request failed before dispatch"
         try:
             if self.audit is not None and self._base_url == GEMINI_ORIGIN:
                 self.audit.append(request.stage, "outbound_allowed", "firewall", {"host": GEMINI_HOST})
-            body = self._call(request, encoded, checkpoint, url, headers, cancellation)
+            body = self._call(
+                request, encoded, checkpoint, url, headers, cancellation,
+                timeout_sec=attempt_timeout, deadline=attempt_deadline,
+            )
             try:
                 reply = strict_json(body)
                 candidates = reply.get("candidates", [])
@@ -477,16 +592,18 @@ class GeminiApiBackend(LLMBackend):
                 metadata = reply.get("usageMetadata")
                 if metadata is None:
                     settled = self.budget.close_reservation(
-                        ticket, settle=True, reason="Gemini response lacks usage metadata",
+                        ticket.raw, settle=True, reason="Gemini response lacks usage metadata",
                         audit=self.audit,
                     )
+                    ticket.mark_settled()
                     usage = UsageRecord(0, 0, 0, 0, settled["total_tokens"], settled["cost_usd"],
                                         self.model, self.backend, request.stage, started_utc, queries)
                 else:
                     usage = UsageRecord.from_gemini(metadata, model=self.model,
                                                     stage=request.stage, search_queries=queries)
                     usage = self.budget.record_usage(replace(usage, ts_utc=started_utc), self.audit,
-                                                     reservation=ticket)
+                                                     reservation=ticket.raw)
+                    ticket.mark_settled()
             except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
                 reason = "Invalid Gemini response or usage metadata"
                 raise GeminiApiError(reason) from None
@@ -505,15 +622,15 @@ class GeminiApiBackend(LLMBackend):
                     if usage.total_tokens:
                         rejected = False
                         self.budget.record_usage(replace(usage, ts_utc=started_utc), self.audit,
-                                                 reservation=ticket)
+                                                 reservation=ticket.raw)
+                        ticket.mark_settled()
             raise
         finally:
-            cancellation.cancel()
-            dispatched = cancellation.dispatched
+            dispatched = cancellation.seal()
             if dispatched and not rejected and reason == "Request failed before dispatch":
                 reason = "Request outcome unknown after dispatch"
-            self.budget.close_reservation(ticket, settle=dispatched and not rejected, reason=reason,
-                                          dispatched=dispatched, audit=self.audit)
+            outcome = "settled_unknown" if (dispatched and not rejected) else "released"
+            ticket.close(outcome, dispatched=dispatched, reason=reason)
 
     @staticmethod
     def _search_query_count(candidates: list) -> int:
@@ -683,6 +800,7 @@ def _replay_compatible(recorded_request: dict, request: LLMRequest) -> bool:
 
 class MockCarbonBackend(LLMBackend):
     backend = "mock"
+    galley_strict = False
 
     def generate(self, request: LLMRequest) -> LLMResponse:
         checkpoint = self.killswitch.checkpoint(request.stage, "mock generation")
@@ -751,6 +869,17 @@ class ReplayBackend(LLMBackend):
         self._index = 0
         self._lock = threading.Lock()
 
+    @property
+    def galley_strict(self) -> bool:
+        """G-I1: Strictness comes from the recording (GALLEY_RULE marker present), never backend type."""
+        return any(
+            isinstance(rec.get("request"), dict)
+            and (rec.get("stage") or rec["request"].get("stage")) in {"draft", "revision"}
+            and isinstance(rec["request"].get("system_prompt"), str)
+            and GALLEY_RULE in rec["request"]["system_prompt"]
+            for rec in self._entries
+        )
+
     def next_recorded_quote_ids(self) -> set[str] | None:
         """Peek the quote IDs recorded for the upcoming stage without advancing the cursor."""
         with self._lock:
@@ -804,6 +933,7 @@ class OpenAICompatibleBackend(LLMBackend):
     """Pure-stdlib OpenAI-compatible chat completions backend (Ollama, llama.cpp, vLLM, LM Studio)."""
 
     backend = "openai-compatible"
+    galley_strict = True
     default_url = "http://127.0.0.1:8080/v1/chat/completions"
 
     def __init__(self, config: FrontierConfig, killswitch: KillSwitch, budget: BudgetController,

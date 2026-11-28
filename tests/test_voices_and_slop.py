@@ -103,6 +103,10 @@ class DualVoicesAndSlopTests(unittest.TestCase):
         self.assertIn("[S003]", pol_draft.body)
         self.assertIn("G1", pol_draft.body)
         self.assertIn("G1", exp_draft.body)
+        # R2 P2 #10: Composer prose must not invent unconditional circularity/contradiction claims.
+        self.assertNotIn("circularity shows at once", pol_draft.body)
+        self.assertNotIn("teams pay twice", pol_draft.body)
+        self.assertNotIn("do not square at first glance", exp_draft.body)
 
         quotes_by_source = {"S001": {quotes[0]}, "S002": {quotes[1]}}
         for voice_name, draft in (("polemicist", pol_draft), ("explainer", exp_draft)):

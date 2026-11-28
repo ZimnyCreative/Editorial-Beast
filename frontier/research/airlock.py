@@ -137,6 +137,17 @@ class AirlockViolation(RuntimeError):
 
 
 @dataclass(frozen=True)
+class UserQuery:
+    """Explicit user-originated query wrapper constructed at CLI/operator boundaries (M11 §3.7)."""
+
+    text: str
+    site: str | None = None
+    exclude_domains: tuple[str, ...] = ()
+    published_after: str | None = None
+    published_before: str | None = None
+
+
+@dataclass(frozen=True)
 class AirlockQuery:
     """Validated, taint-free outbound query permitted across the research airlock."""
 
@@ -334,7 +345,7 @@ def shape_primary_query(
 
 
 def validate_outbound_query(
-    query: str,
+    query: UserQuery,
     *,
     max_results: int = 8,
     snippet_max_length: int = 600,
@@ -349,41 +360,28 @@ def validate_outbound_query(
     audit: AuditTrail | None = None,
     stage: str = "research_airlock",
 ) -> AirlockQuery:
-    """Validate a user-originated query before crossing the outbound Castle Gate.
-
-    Args:
-        query: Short user-originated search topic (<= 240 chars).
-        max_results: Maximum number of admitted grounding hits to return.
-        snippet_max_length: Maximum snippet length per admitted hit.
-        site: Optional plain hostname filter.
-        exclude_domains: Optional plain hostnames to exclude from admission.
-        published_after: Optional YYYY-MM-DD lower date filter.
-        published_before: Optional YYYY-MM-DD upper date filter.
-        untrusted_context: Must remain empty/None; any value fails closed.
-        private_context: Must remain empty/None; any value fails closed.
-        subscription_context: Must remain empty/None; any value fails closed.
-        extra_secrets: Caller-known secret values to reject if present.
-        audit: Optional hash-chained audit trail for block events.
-        stage: Audit stage label.
-
-    Returns:
-        Validated ``AirlockQuery`` ready for isolated grounding execution.
-
-    Raises:
-        AirlockViolation: On any taint, secret, canary, URL, blob, control char,
-            oversized query, or prompt-injection detection.
-    """
-    raw_for_hash = query if isinstance(query, str) else repr(query)
+    """Validate a user-originated UserQuery before crossing the outbound Castle Gate (M11 §3.7 + P2 #14)."""
+    raw_for_hash = query.text if isinstance(query, UserQuery) else repr(query)
 
     def block(reason: str) -> None:
         _record_outbound_block(audit, stage, reason, raw_for_hash)
         raise AirlockViolation(reason)
 
+    if not isinstance(query, UserQuery):
+        block("Airlock outbound query must be a UserQuery constructed at a CLI/operator boundary")
+
+    site = site if site is not None else query.site
+    exclude_domains = exclude_domains or query.exclude_domains
+    published_after = published_after if published_after is not None else query.published_after
+    published_before = published_before if published_before is not None else query.published_before
+    query_text = query.text
+
     if untrusted_context or private_context or subscription_context:
         block("Airlock blocked query carrying untrusted, private, or subscription taint context")
 
-    if not isinstance(query, str):
+    if not isinstance(query_text, str):
         block("Airlock query must be a plain string")
+    query = query_text
 
     if len(query) > MAX_AIRLOCK_QUERY_CHARS:
         block(f"Airlock query exceeds {MAX_AIRLOCK_QUERY_CHARS}-character limit")
@@ -436,8 +434,8 @@ def validate_outbound_query(
         if _looks_like_base64_or_opaque_blob(variant):
             block("Airlock blocked encoded base64 or opaque blob in outbound query")
 
-        inspection = inspect_untrusted_text("airlock_query", variant)
-        if inspection.status == "QUARANTINED":
+        inspection = inspect_untrusted_text("airlock_query", variant, strict=True)
+        if inspection.status != "CLEAN" or inspection.sanitized_text != variant:
             block("Airlock blocked directive or prompt-injection pattern in outbound query")
 
     clean_site: str | None = None
@@ -486,6 +484,10 @@ def validate_outbound_query(
         published_after=clean_after,
         published_before=clean_before,
     )
+    # M11 §3.7: The exact shaped string sent over the wire MUST be inspected strictly & remain unchanged!
+    shaped_check = inspect_untrusted_text("airlock_query_shaped", shaped, strict=True)
+    if shaped_check.status != "CLEAN" or shaped_check.sanitized_text != shaped:
+        block("Airlock blocked shaped outbound query failing strict inspection")
     return AirlockQuery(
         raw_query=query,
         clean_query=cleaned,
@@ -543,25 +545,45 @@ def _is_grounding_redirect_url(url: str) -> bool:
     )
 
 
-def _extract_support_snippet(segment: dict, encoded_parts: list[bytes | None]) -> str:
+def _extract_support_snippet(
+    part_text: str | None,
+    segment: dict,
+    *,
+    encoded_part: bytes | None = None,
+) -> tuple[str, str] | None:
+    """M11 §3.7: Strict UTF-8 byte-offset & text-only provenance extraction.
+
+    Returns ``(text, "offsets" | "text_only")`` or ``None`` if offsets/text fail verification.
+    """
     raw_seg_text = segment.get("text")
+    has_start = "startIndex" in segment and segment.get("startIndex") is not None
+    has_end = "endIndex" in segment and segment.get("endIndex") is not None
+    if has_start or has_end:
+        start_idx = segment.get("startIndex", 0)
+        end_idx = segment.get("endIndex")
+        if (
+            part_text is None
+            or type(start_idx) is not int
+            or type(end_idx) is not int
+            or not (0 <= start_idx < end_idx)
+        ):
+            return None
+        encoded = encoded_part if encoded_part is not None else part_text.encode("utf-8")
+        if end_idx > len(encoded):
+            return None
+        try:
+            sliced = encoded[start_idx:end_idx].decode("utf-8", errors="strict")
+        except UnicodeDecodeError:
+            return None
+        if isinstance(raw_seg_text, str) and raw_seg_text != sliced:
+            return None
+        return (sliced, "offsets") if sliced.strip() else None
+
     if isinstance(raw_seg_text, str) and raw_seg_text.strip():
-        return raw_seg_text
-    part_idx = segment.get("partIndex", 0)
-    start_idx = segment.get("startIndex", 0)
-    end_idx = segment.get("endIndex")
-    if (
-        type(part_idx) is int
-        and 0 <= part_idx < len(encoded_parts)
-        and encoded_parts[part_idx] is not None
-        and type(start_idx) is int
-        and type(end_idx) is int
-        and 0 <= start_idx < end_idx
-    ):
-        encoded = encoded_parts[part_idx]
-        if encoded is not None and end_idx <= len(encoded):
-            return encoded[start_idx:end_idx].decode("utf-8", errors="ignore")
-    return ""
+        if part_text is None or raw_seg_text not in part_text:
+            return None
+        return (raw_seg_text, "text_only")
+    return None
 
 
 def _record_inbound_quarantine(
@@ -578,33 +600,43 @@ def _record_inbound_quarantine(
     return detail
 
 
-def _host_excluded(url: str, title: str, exclude_domains: tuple[str, ...]) -> bool:
+def _host_excluded(
+    url: str,
+    is_redirect: bool,
+    exclude_domains: tuple[str, ...],
+    *,
+    verified_domain: str | None = None,
+) -> bool:
+    """M11 §3.7: Never treat untrusted title as hostname evidence; omit opaque redirects under exclusion."""
     if not exclude_domains:
         return False
-    parsed_host = (urlsplit(url).hostname or "").rstrip(".").lower()
-    title_host = title.strip().rstrip(".").lower()
-    for excluded in exclude_domains:
-        if parsed_host == excluded or parsed_host.endswith("." + excluded):
+    if is_redirect:
+        if not verified_domain or not _HOSTNAME_RE.fullmatch(verified_domain):
             return True
-        if _HOSTNAME_RE.fullmatch(title_host) and (
-            title_host == excluded or title_host.endswith("." + excluded)
-        ):
-            return True
-    return False
+        target_host = verified_domain.strip().rstrip(".").lower()
+    else:
+        target_host = (urlsplit(url).hostname or "").rstrip(".").lower()
+    return any(target_host == ex or target_host.endswith("." + ex) for ex in exclude_domains)
 
 
-def _host_matches_site(url: str, title: str, is_redirect: bool, site: str | None) -> bool:
-    """Enforce requested ``site`` domain filter on direct URLs and redirect hostname titles."""
+def _host_matches_site(
+    url: str,
+    is_redirect: bool,
+    site: str | None,
+    *,
+    verified_domain: str | None = None,
+) -> bool:
+    """M11 §3.7: Never treat untrusted title as hostname evidence; require direct URL or verified origin."""
     if not site:
         return True
     target = site.strip().rstrip(".").lower()
-    if not is_redirect:
-        parsed_host = (urlsplit(url).hostname or "").rstrip(".").lower()
-        return parsed_host == target or parsed_host.endswith("." + target)
-    title_host = title.strip().rstrip(".").lower()
-    if not _HOSTNAME_RE.fullmatch(title_host):
-        return False
-    return title_host == target or title_host.endswith("." + target)
+    if is_redirect:
+        if not verified_domain or not _HOSTNAME_RE.fullmatch(verified_domain):
+            return False
+        host = verified_domain.strip().rstrip(".").lower()
+        return host == target or host.endswith("." + target)
+    parsed_host = (urlsplit(url).hostname or "").rstrip(".").lower()
+    return parsed_host == target or parsed_host.endswith("." + target)
 
 
 def admit_grounding_response(
@@ -670,9 +702,31 @@ def admit_grounding_response(
                 and len(item) <= MAX_AIRLOCK_QUERY_CHARS * 2
                 and not _has_surrogate(item)
             ):
-                q_check = inspect_untrusted_text("airlock_search_query", item.strip())
-                if q_check.status != "QUARANTINED" and not contains_sensitive_or_canary_tokens(item):
-                    web_queries.append(q_check.sanitized_text.strip()[:MAX_AIRLOCK_QUERY_CHARS])
+                # M11 §3.7: Check raw, decoded variants, and final text against generic + extra_secrets.
+                q_variants = _outbound_scan_variants(item.strip())
+                leaked = False
+                for qv in q_variants:
+                    if (
+                        any(sec and (sec in qv or sec.casefold() in qv.casefold()) for sec in extra_secrets)
+                        or contains_sensitive_or_canary_tokens(qv)
+                        or has_secret_text(qv)
+                        or has_canary_text(qv)
+                    ):
+                        leaked = True
+                        break
+                if leaked:
+                    continue
+                q_check = inspect_untrusted_text("airlock_search_query", item.strip(), strict=True)
+                final_q = q_check.sanitized_text.strip()[:MAX_AIRLOCK_QUERY_CHARS]
+                if (
+                    q_check.status == "CLEAN"
+                    and final_q
+                    and not any(sec and sec.casefold() in final_q.casefold() for sec in extra_secrets)
+                    and not contains_sensitive_or_canary_tokens(final_q)
+                    and not has_secret_text(final_q)
+                    and not has_canary_text(final_q)
+                ):
+                    web_queries.append(final_q)
 
     raw_chunks = gm.get("groundingChunks")
     if not isinstance(raw_chunks, list) or not raw_chunks:
@@ -684,12 +738,15 @@ def admit_grounding_response(
         if isinstance(content, dict) and isinstance(content.get("parts"), list)
         else []
     )
+    part_texts: list[str | None] = []
     encoded_parts: list[bytes | None] = []
     for part in parts:
         text = part.get("text") if isinstance(part, dict) else None
         if isinstance(text, str) and not _has_surrogate(text):
+            part_texts.append(text)
             encoded_parts.append(text.encode("utf-8"))
         else:
+            part_texts.append(None)
             encoded_parts.append(None)
 
     supports_by_chunk: dict[int, list[str]] = {}
@@ -704,7 +761,11 @@ def admit_grounding_response(
             scores = support.get("confidenceScores")
             if not isinstance(segment, dict) or not isinstance(indices, list):
                 continue
-            seg_text = _extract_support_snippet(segment, encoded_parts)
+            part_idx = segment.get("partIndex", 0)
+            p_text = part_texts[part_idx] if (type(part_idx) is int and 0 <= part_idx < len(part_texts)) else None
+            p_enc = encoded_parts[part_idx] if (type(part_idx) is int and 0 <= part_idx < len(encoded_parts)) else None
+            extracted = _extract_support_snippet(p_text, segment, encoded_part=p_enc)
+            seg_text = extracted[0] if extracted is not None else ""
             for pos, chunk_idx in enumerate(indices[:_MAX_INBOUND_SUPPORT_INDICES]):
                 if type(chunk_idx) is not int or not (0 <= chunk_idx < _MAX_INBOUND_CHUNKS):
                     continue
@@ -813,9 +874,10 @@ def admit_grounding_response(
                 )
                 continue
 
-            if not _host_matches_site(clean_url, plain_title, is_redirect, site):
+            # P2 #13: NEVER trust inbound web["verified_domain"] from untrusted Gemini JSON.
+            if not _host_matches_site(clean_url, is_redirect, site, verified_domain=None):
                 continue
-            if _host_excluded(clean_url, plain_title, exclude_domains):
+            if _host_excluded(clean_url, is_redirect, exclude_domains, verified_domain=None):
                 continue
 
             secret_hit = any(
@@ -1083,7 +1145,7 @@ class GoogleGroundingAirlockBackend(SearchBackend):
 
     def search_with_report(
         self,
-        query: SearchQuery,
+        query: SearchQuery | UserQuery,
         *,
         untrusted_context: object = None,
         private_context: object = None,
@@ -1092,7 +1154,7 @@ class GoogleGroundingAirlockBackend(SearchBackend):
         """Execute one airlocked Google Search grounding call and return the full admission report.
 
         Args:
-            query: Caller ``SearchQuery``.
+            query: Caller ``SearchQuery`` (whose ``.query`` MUST be a ``UserQuery``) or direct ``UserQuery``.
             untrusted_context: Optional taint guard (any non-empty value fails closed).
             private_context: Optional taint guard (any non-empty value fails closed).
             subscription_context: Optional taint guard (any non-empty value fails closed).
@@ -1100,14 +1162,39 @@ class GoogleGroundingAirlockBackend(SearchBackend):
         Returns:
             ``AirlockAdmissionReport`` with admitted sanitized hits and quarantine metadata.
         """
+        # P2 #14: Enforce UserQuery from CLI/operator boundaries; NEVER fabricate UserQuery from raw str.
+        if isinstance(query, UserQuery):
+            user_q: object = query
+            max_results = 8
+            snippet_max_length = 600
+            site = query.site
+            exclude_domains = query.exclude_domains
+            published_after = query.published_after
+            published_before = query.published_before
+        elif isinstance(query, SearchQuery):
+            user_q = query.query
+            max_results = query.max_results
+            snippet_max_length = query.snippet_max_length
+            site = query.site
+            exclude_domains = query.exclude_domains
+            published_after = query.published_after
+            published_before = query.published_before
+        else:
+            user_q = query
+            max_results = 8
+            snippet_max_length = 600
+            site = None
+            exclude_domains = ()
+            published_after = None
+            published_before = None
         airlock_query = validate_outbound_query(
-            query.query,
-            max_results=query.max_results,
-            snippet_max_length=query.snippet_max_length,
-            site=query.site,
-            exclude_domains=query.exclude_domains,
-            published_after=query.published_after,
-            published_before=query.published_before,
+            user_q,  # type: ignore[arg-type]
+            max_results=max_results,
+            snippet_max_length=snippet_max_length,
+            site=site,
+            exclude_domains=exclude_domains,
+            published_after=published_after,
+            published_before=published_before,
             untrusted_context=untrusted_context,
             private_context=private_context,
             subscription_context=subscription_context,

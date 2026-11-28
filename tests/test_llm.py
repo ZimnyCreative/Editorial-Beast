@@ -25,7 +25,8 @@ from frontier.safety.killswitch import KillSwitch, KillSwitchTripped
 
 class BackendTests(unittest.TestCase):
     def setUp(self):
-        work = tempfile.TemporaryDirectory()
+        tmp_base = "/dev/shm" if (Path("/dev/shm").is_dir() and os.access("/dev/shm", os.W_OK)) else None
+        work = tempfile.TemporaryDirectory(dir=tmp_base)
         self.addCleanup(work.cleanup)
         self.root = Path(work.name)
         self.kill = KillSwitch(self.root / "state")
@@ -279,7 +280,7 @@ class BackendTests(unittest.TestCase):
     def test_response_timeout_settles_dispatched_request(self):
         url, seen, _ = self.server(stall=True)
         backend, budget = self.backend("gemini-api", base_url=url)
-        backend.config = replace(backend.config, step_timeout_sec=0.3)
+        backend.config = replace(backend.config, step_timeout_sec=0.8)
         with self.assertRaises(GeminiApiError):
             backend.generate(self.request)
         self.assertEqual(len(seen), 1)

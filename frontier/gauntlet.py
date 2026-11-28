@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 import time
 from pathlib import Path
@@ -36,7 +37,8 @@ def run_gauntlet(repo_root: Path | None = None) -> dict:
         "cost_usd": ev["total_cost_usd"],
     }
 
-    with tempfile.TemporaryDirectory(prefix="frontier-gauntlet-") as tmp:
+    tmp_base = "/dev/shm" if (Path("/dev/shm").is_dir() and os.access("/dev/shm", os.W_OK)) else None
+    with tempfile.TemporaryDirectory(prefix="frontier-gauntlet-", dir=tmp_base) as tmp:
         work = Path(tmp).resolve()
 
         # 3. Flagship #1 replay at $0.00

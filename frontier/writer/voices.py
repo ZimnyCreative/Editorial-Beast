@@ -10,6 +10,7 @@ from frontier.contracts import VOICES
 
 _INFLUENCE_LINE = re.compile(r"^-\s+([^:]+):\s*(\d+)%\s*[—–-]\s*(.+)$")
 _SPECIMEN_HEADING = re.compile(r"(?im)^##\s+Frozen Specimens\s*$")
+_REVISION_DESK_MARKER = "<!-- revision-desk -->"
 
 
 @dataclass(frozen=True)
@@ -20,6 +21,8 @@ class VoiceProfile:
     top_influence: str
     specimens: tuple[str, ...]
     raw_markdown: str
+    draft_markdown: str = ""
+    revision_markdown: str = ""
 
 
 def _read_voice_markdown(voice_name: str) -> str:
@@ -47,13 +50,17 @@ def load_voice_profile(voice_name: str) -> VoiceProfile:
     if sum(weights.values()) != 100:
         raise ValueError(f"Voice spec {voice_name!r} influence weights must sum to 100")
 
-    parts = _SPECIMEN_HEADING.split(raw, maxsplit=1)
+    draft_part, marker, rev_part = raw.partition(_REVISION_DESK_MARKER)
+    draft_md = draft_part.strip()
+    revision_md = rev_part.strip() if marker else ""
+
+    parts = _SPECIMEN_HEADING.split(draft_md, maxsplit=1)
     if len(parts) != 2:
         raise ValueError(f"Voice spec {voice_name!r} is missing a '## Frozen Specimens' section")
     specimens = tuple(
         block.strip()
         for block in re.split(r"\n\s*\n", parts[1].strip())
-        if block.strip() and not block.lstrip().startswith("#")
+        if block.strip() and not block.lstrip().startswith(("#", ">"))
     )
     if len(specimens) < 2:
         raise ValueError(f"Voice spec {voice_name!r} requires at least 2 frozen specimen paragraphs")
@@ -66,4 +73,6 @@ def load_voice_profile(voice_name: str) -> VoiceProfile:
         top_influence=top,
         specimens=specimens,
         raw_markdown=raw,
+        draft_markdown=draft_md,
+        revision_markdown=revision_md,
     )

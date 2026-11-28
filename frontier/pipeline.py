@@ -519,14 +519,19 @@ class FrontierPipeline:
             self._event("stage_completed", {})
             self._begin(3, "redteam")
             arguments = self._pressure_test(inquiry, quotes, evidence)
-            if self.config.backend != "replay":
-                expansion_query = " ".join(
-                    [item["question"] for item in evidence.get("cruxes", [])]
-                    + [item["strongest_objection"] + " " + item["crux"]
-                       for item in arguments.get("opposing_positions", [])]
-                )
-                expanded_quotes = _expand_quotes(selected, quotes, expansion_query)
-                if len(expanded_quotes) > len(quotes):
+            expansion_query = " ".join(
+                [item["question"] for item in evidence.get("cruxes", [])]
+                + [item["strongest_objection"] + " " + item["crux"]
+                   for item in arguments.get("opposing_positions", [])]
+            )
+            expanded_quotes = _expand_quotes(selected, quotes, expansion_query)
+            if len(expanded_quotes) > len(quotes):
+                apply_expansion = True
+                if self.config.backend == "replay" and hasattr(self.backend, "next_recorded_quote_ids"):
+                    recorded_ids = self.backend.next_recorded_quote_ids()
+                    if recorded_ids is not None and recorded_ids == set(quotes):
+                        apply_expansion = False
+                if apply_expansion:
                     self._event("evidence_expanded", {
                         "added_quotes": len(expanded_quotes) - len(quotes),
                         "total_quotes": len(expanded_quotes),

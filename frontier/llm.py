@@ -690,6 +690,19 @@ class ReplayBackend(LLMBackend):
         self._index = 0
         self._lock = threading.Lock()
 
+    def next_recorded_quote_ids(self) -> set[str] | None:
+        """Peek the quote IDs recorded for the upcoming stage without advancing the cursor."""
+        with self._lock:
+            if self._index >= len(self._entries):
+                return None
+            rec_req = self._entries[self._index].get("request")
+            if not isinstance(rec_req, dict) or not isinstance(rec_req.get("user_prompt"), str):
+                return None
+            payload = _extract_stage_payload(rec_req["user_prompt"])
+            if payload is None:
+                return None
+            return set(payload[1].keys())
+
     def generate(self, request: LLMRequest) -> LLMResponse:
         with self._lock:
             checkpoint = self.killswitch.checkpoint(request.stage, "read replay")

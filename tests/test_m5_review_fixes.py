@@ -467,6 +467,81 @@ class ReviewFixTests(unittest.TestCase):
         self.assertEqual(pub["articles_published"], 0)
         self.assertEqual(len(pub["skipped_unverified"]), 1)
 
+    # R3 #1: Record-then-replay works when _expand_quotes() adds >=1 quote on >24-quote corpus
+    def test_r3_1_record_then_replay_preserves_expanded_quotes(self):
+        from frontier._mock_editorial import editorial_response
+        from frontier.llm import GeminiApiBackend, _SOURCE
+
+        corpus = self.root / "large_corpus"
+        corpus.mkdir()
+        # 26 filler sentences + 2 rare crux sentences so Stage 1 takes 24 and _expand_quotes adds >=1!
+        filler = [
+            f"The municipal ferry authority logged routine weekday departure number {i} on route Alpha."
+            for i in range(1, 27)
+        ]
+        # Extra sentence matching mock redteam/evidence crux terms ("evidence", "claim", "mechanism")
+        filler.append("An independent mechanism audit tested whether the recorded claim holds across routes.")
+        (corpus / "survey.txt").write_text("\n\n".join(filler) + "\n", encoding="utf-8")
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                system = payload["systemInstruction"]["parts"][0]["text"]
+                stage = system.splitlines()[0].removeprefix("Stage: ")
+                user = payload["contents"][0]["parts"][0]["text"]
+                text = editorial_response(stage, user, _SOURCE)
+                reply = json.dumps({
+                    "candidates": [{"content": {"parts": [{"text": text}]}, "finishReason": "STOP"}],
+                    "usageMetadata": {
+                        "promptTokenCount": 100, "candidatesTokenCount": 400,
+                        "thoughtsTokenCount": 0, "totalTokenCount": 500,
+                    },
+                }).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(reply)))
+                self.end_headers()
+                self.wfile.write(reply)
+
+        url = self._start_server(Handler)
+        rec = self.root / "traces" / "expanded_live.jsonl"
+        cfg_live = FrontierConfig(
+            workspace_root=self.root, backend="gemini-api", gemini_api_key="fixture-key",
+            state_dir=self.root / "state", output_dir=self.root / "output", traces_dir=self.root / "traces",
+        )
+        live = FrontierPipeline(
+            cfg_live,
+            backend_factory=lambda *a: GeminiApiBackend(*a, base_url=url, recording_path=rec),
+        ).run(corpus, run_id="live-exp")
+        self.assertEqual(live.status, "COMPLETED")
+        self.assertIn("evidence_expanded", live.trace_path.read_text(encoding="utf-8"))
+
+        cfg_rep = FrontierConfig(
+            workspace_root=self.root, backend="replay",
+            state_dir=self.root / "state", output_dir=self.root / "output", traces_dir=self.root / "traces",
+        )
+        rep = FrontierPipeline(cfg_rep).run(corpus, run_id="replay-exp", replay_file=rec)
+        self.assertEqual(rep.status, "COMPLETED")
+        self.assertIn("evidence_expanded", rep.trace_path.read_text(encoding="utf-8"))
+
+    # R3 #2: CSS parenthesized pseudo-selectors (:not(.a, .keep), div:not(.a .b)) must not hide visible text
+    def test_r3_2_css_parenthesized_pseudo_selectors_preserve_visible_text(self):
+        html_doc = (
+            "<html><head><style>"
+            ":not(.a, .keep){display:none}"
+            "div:not(.a .b){display:none}"
+            "</style></head><body>"
+            '<p class="keep">Visible paragraph in keep class.</p>'
+            '<div class="b">Visible div in b class.</div>'
+            "</body></html>"
+        )
+        view = document_view(".html", html_doc.encode("utf-8"), html_doc)
+        self.assertIn("Visible paragraph in keep class.", view.text)
+        self.assertIn("Visible div in b class.", view.text)
+
 
 if __name__ == "__main__":
     unittest.main()

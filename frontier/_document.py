@@ -202,10 +202,65 @@ def _extract_css_rules(stylesheet: str) -> list[tuple[str, dict[str, str]]]:
                 rules.extend(_extract_css_rules(block))
             continue
         declarations = _declarations(block)
-        for part in _css_unescape(prelude).split(","):
+        for part in _split_css_top_level(_css_unescape(prelude), sep_chars=frozenset({","})):
             if part.strip():
                 rules.append((part, declarations))
     return rules
+
+
+def _split_css_top_level(text: str, *, sep_chars: frozenset[str]) -> list[str]:
+    """Split a CSS selector string only outside (...), [...], and quoted strings."""
+    parts: list[str] = []
+    buf: list[str] = []
+    paren_depth = 0
+    bracket_depth = 0
+    quote: str | None = None
+    escaped = False
+    for ch in text:
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            continue
+        if ch == "\\":
+            buf.append(ch)
+            escaped = True
+            continue
+        if quote is not None:
+            buf.append(ch)
+            if ch == quote:
+                quote = None
+            continue
+        if ch in {"'", '"'}:
+            quote = ch
+            buf.append(ch)
+            continue
+        if ch == "(":
+            paren_depth += 1
+            buf.append(ch)
+            continue
+        if ch == ")":
+            paren_depth = max(0, paren_depth - 1)
+            buf.append(ch)
+            continue
+        if ch == "[":
+            bracket_depth += 1
+            buf.append(ch)
+            continue
+        if ch == "]":
+            bracket_depth = max(0, bracket_depth - 1)
+            buf.append(ch)
+            continue
+        if paren_depth == 0 and bracket_depth == 0 and ch in sep_chars:
+            piece = "".join(buf).strip()
+            if piece:
+                parts.append(piece)
+            buf.clear()
+            continue
+        buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
 
 
 def _markdown_has_real_html(text: str) -> bool:
@@ -238,13 +293,13 @@ def _matches(element: _Element, selector: str) -> bool:
         return token
 
     masked = _ATTR_BLOCK.sub(_stash_attr, selector.strip())
-    parts = [p for p in re.split(r"[\s>+~]+", masked) if p]
+    parts = _split_css_top_level(masked, sep_chars=frozenset({" ", "\t", "\n", "\r", ">", "+", "~"}))
     if not parts:
         return False
     raw_target = parts[-1]
-    # Reject any unimplemented pseudo-class or pseudo-element (e.g. :empty, :last-child, :not(...),
-    # :hover, :root, ::before) instead of stripping it and broadening the selector.
-    if ":" in raw_target:
+    # Reject any unimplemented pseudo-class, pseudo-element, or parenthesized function
+    # (e.g. :empty, :last-child, :not(...), :hover, :root, ::before) instead of stripping it.
+    if ":" in raw_target or "(" in raw_target or ")" in raw_target:
         return False
 
     placeholder_re = re.compile(r"\x00A(\d+)\x00")

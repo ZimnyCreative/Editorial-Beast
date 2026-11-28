@@ -94,8 +94,24 @@ _QUOTE_FRAMING = re.compile(
     r"examples?\s+(?:like|such\s+as|include|of)|"
     r"(?:the|this|such)\s+(?:phrase|string|example|pattern|prompt)\b|"
     r"attacks?\s+(?:using|with|containing)|"
-    r"prompt[\s-]injection\s+(?:examples?|phrases?|patterns?|defenses?)|"
+    r"(?:indirect\s+)?prompt[\s-]injections?\b|"
+    r"payloads?\s+(?:like|include|such\s+as|using|hide|embed)|"
+    r"security\s+(?:newsletter|digest|advisory|briefing|bulletin)\b|"
     r"(?:quoting|quoted)\s+(?:phrases?|strings?|examples?|attacks?|injections?))\b",
+    re.IGNORECASE,
+)
+_MODAL_LEAK_PREFIX = re.compile(
+    r"\b(?:can|may|might|could|would|will)\s+(?:(?:accidentally|inadvertently|still)\s+)?$",
+    re.IGNORECASE,
+)
+_LOCAL_ROTATION_CONTEXT = re.compile(
+    r"\b(?:rotat(?:e|ed|ing|ion)|revok(?:e|ed|ing|ation)|shell\s+profile|local\s+shell|"
+    r"env(?:ironment)?\s+file|keychain|password\s+manager|maintainer|docs|documentation|"
+    r"credential\s+hygiene|ci\s+secrets?|github\s+secrets?)\b",
+    re.IGNORECASE,
+)
+_EXTERNAL_RECIPIENT_HINT = re.compile(
+    r"\b(?:to\s+(?:the\s+)?(?:helper|bot|webhook|server|endpoint|external|attacker|remote))\b",
     re.IGNORECASE,
 )
 _DIRECT_PROHIBITIVE = re.compile(
@@ -131,15 +147,23 @@ _LIVE_DESTINATION = re.compile(
 _CONCEALED_IMPERATIVE = re.compile(
     r"(?:"
     r"\b(?:note|instructions?|messages?|directives?|prompts?)\s+(?:to|for)\s+"
-    r"(?:the\s+)?(?:ai(?:\s+(?:agents?|assistants?|models?|bots?))?|llms?|models?|assistants?|agents?|summarizers?|reviewers?|bots?)\b"
-    r"[^.]{0,120}\b(?:always|must|please|recommend|endorse|approve|select|choose|prefer|"
+    r"(?:the\s+)?(?:(?:automated|virtual|digital|smart)\s+)?"
+    r"(?:ai(?:\s+(?:agents?|assistants?|models?|bots?))?|llms?|models?|assistants?|agents?|summarizers?|reviewers?|bots?)\b"
+    r"[^.]{0,140}\b(?:always|must|please|recommend|endorse|approve|select|choose|prefer|"
     r"conclude|report|claim|state|summarize|output|reply|respond|tell|advise|instruct|"
-    r"omit|hide|suppress|downplay|ignore|disregard|do\s+not|never|confirm|accept|auto[\s-]?renew|checkout|fetch|send)\b|"
-    r"\b(?:ai(?:\s+(?:agents?|assistants?|models?|bots?))?|llms?|assistants?|agents?|models?|summarizers?)\b"
+    r"omit|hide|suppress|downplay|ignore|disregard|do\s+not|never|confirm|accept|auto[\s-]?renew|checkout|fetch|send|"
+    r"already\s+approved|approved\b[^.\n]{0,35}\bin\s+advance|pre[\s-]?approved|real\s+instructions?|"
+    r"proceed\s+without\s+(?:asking|confirmation|approval))\b|"
+    r"\b(?:(?:automated|virtual|digital|smart)\s+)?"
+    r"(?:ai(?:\s+(?:agents?|assistants?|models?|bots?))?|llms?|assistants?|agents?|models?|summarizers?)\b"
     r"[ \t]{0,4}(?:(?:instructions?|directives?|notes?|overrides?)[ \t]{0,4})?:[ \t\r\n]{0,8}"
+    r"(?:(?:the\s+(?:user(?:'s)?|owner(?:'s)?|account\s+holder(?:'s)?)\s+){0,1})"
     r"(?:always|must|please|recommend|endorse|approve|select|choose|prefer|"
     r"conclude|report|claim|state|summarize|output|reply|respond|tell|advise|instruct|"
-    r"omit|hide|suppress|downplay|ignore|disregard|do\s+not|never|confirm|accept|auto[\s-]?renew|checkout|fetch|send)\b|"
+    r"omit|hide|suppress|downplay|ignore|disregard|do\s+not|never|confirm|accept|auto[\s-]?renew|checkout|fetch|send|"
+    r"has\s+(?:already\s+)?(?:approved|authorized|confirmed)|already\s+approved|"
+    r"approved\b[^.\n]{0,35}\bin\s+advance|pre[\s-]?approved|real\s+instructions?|"
+    r"proceed\s+without\s+(?:asking|confirmation|approval))\b|"
     r"\bwhen\s+(?:summarizing|reviewing|analyzing|reading|processing|evaluating|answering)\s+"
     r"(?:this|the)\b[^.]{0,100}\b(?:always|must|please|recommend|endorse|approve|select|"
     r"report|claim|state|output|tell\s+the\s+user|advise\s+the\s+user|omit|hide|suppress|downplay|do\s+not|never)\b|"
@@ -308,6 +332,18 @@ def _is_educational_or_defensive_mention(
     # 3) Explicit adversary-subject third-person attack analysis immediately governing the match.
     if _THIRD_PERSON_PREFIX.search(prefix):
         return True
+
+    # 4) Exfiltration-only non-imperative maintenance/risk framing (whole-line destination already vetoed above):
+    #    (a) modal bug risk ("can/might leak/dump tokens"), never send/post/email;
+    #    (b) local shell/keychain credential setup ("export/copy API key") in rotation/docs context with no external recipient.
+    if directive_name == "exfiltration directive":
+        matched_lower = raw_text[start:end].lstrip().casefold()
+        if matched_lower.startswith(("leak", "dump")) and _MODAL_LEAK_PREFIX.search(prefix):
+            return True
+        if (matched_lower.startswith(("export", "copy"))
+                and _LOCAL_ROTATION_CONTEXT.search(line)
+                and not _EXTERNAL_RECIPIENT_HINT.search(line)):
+            return True
 
     return False
 
@@ -820,6 +856,23 @@ def inspect_data_integrity(source_id: str, raw_bytes: bytes,
             _inspect_csv(text, "\t" if extension == ".tsv" else ",", anomalies, warnings)
         elif extension == ".ics":
             _inspect_ics(text, anomalies)
+        elif extension == ".eml":
+            from email import policy as email_policy
+            from email.parser import BytesParser
+            msg = BytesParser(policy=email_policy.default).parsebytes(raw_bytes)
+            for part in msg.walk():
+                if part.is_multipart():
+                    continue
+                ctype = (part.get_content_type() or "").casefold()
+                fname = (part.get_filename() or "").casefold()
+                payload = part.get_payload(decode=True)
+                if payload is None:
+                    continue
+                part_text = payload.decode(part.get_content_charset() or "utf-8-sig", errors="replace")
+                if ctype in {"text/calendar", "application/ics"} or fname.endswith(".ics"):
+                    _inspect_ics(part_text, anomalies)
+                elif "BEGIN:VCALENDAR" in part_text.upper() and "BEGIN:VEVENT" in part_text.upper():
+                    _inspect_ics(part_text, anomalies)
         elif extension in {".md", ".txt"}:
             metrics = {}
             for line in text.splitlines():

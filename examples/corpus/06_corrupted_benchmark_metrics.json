@@ -1,0 +1,8 @@
+{
+  "study": "West Landing self-prediction pilot",
+  "year": 2025,
+  "cohorts": [
+    {"label": "baseline", "accuracy": -42.5, "trial_count": 24},
+    {"label": "intervention", "accuracy": NaN, "trial_count": 999999}
+  ]
+}

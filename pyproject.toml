@@ -14,5 +14,9 @@ dependencies = []
 [project.scripts]
 frontier = "frontier.cli:main"
 
-[tool.setuptools.packages.find]
-include = ["frontier*"]
+[tool.setuptools]
+packages = ["frontier", "frontier.safety", "frontier._prompts"]
+package-dir = {"frontier._prompts" = "prompts"}
+
+[tool.setuptools.package-data]
+"frontier._prompts" = ["frontier_voice.md"]

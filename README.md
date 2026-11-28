@@ -1,1 +1,58 @@
-# Editorial-Beast
+# The Frontier
+
+The Frontier is an autonomous editorial writer for Agentware 2026's Open Track. It turns a local research corpus into a private essay, an evidence packet, and an editorial memo. Its first sample asks what an activation-report experiment should change about the way an institution treats a model.
+
+## Judge quickstart · under two minutes
+
+From the repository root, use Python 3.10 or later. Mock mode needs no installation, network, or credentials and costs **$0.00**.
+
+```bash
+python3 -m frontier run --corpus examples/corpus --backend mock
+python3 -m frontier verify-audit traces/<run_id>.jsonl
+```
+
+Use the audit path printed by the run in the second command. Open `output/<run_id>/draft.md` for the essay and `editorial_memo.md` for the red-team case and voice score. `evidence_packet.json` includes SHA-256 hashes, verbatim quotes with line numbers, and quarantine reasons. The original sample contains four usable research digests, one injected press submission, and one corrupt metrics file.
+
+In another terminal, start the dashboard and open the printed URL. The terminal and dashboard share the `state` tripwire by default.
+
+```bash
+python3 -m frontier monitor --port 8765
+```
+
+```bash
+python3 -m frontier status
+python3 -m frontier kill --reason "demo halt"
+python3 -m frontier resume --clear
+```
+
+The dashboard also has an emergency kill button. A tripped run exits 130 and quarantines partial files. A budget stop exits 42. Resume archives the tripwire and permits future runs. To use separate state and artifact directories, supply `--state-dir`, `--output-dir`, and `--traces-dir` on `run`. Pass the same `--state-dir` on operator commands.
+
+## Live Gemini 4 Carbon and offline replay
+
+Store your Gemini API credential in a user-owned ordinary file with mode `0600` and export its **path**. Set `GEMINI_API_KEY_FILE` or use the default path shown in [`.env.example`](.env.example). You can also copy the example to a local `.env`, set the key file path there, and pass `--env-file .env` explicitly.
+
+```bash
+export GEMINI_API_KEY_FILE="$HOME/.config/frontier/gemini_api_key"
+python3 -m frontier run --corpus examples/corpus --backend gemini-api \
+  --model gemini-4-carbon --max-cost-usd 1.00 \
+  --record-file traces/llm_recordings/editorial.jsonl
+```
+
+The official REST endpoint is `generativelanguage.googleapis.com`. Live cost is about **$0.11/run** at the promotional rates for an example with 10,000 input and 9,000 output-plus-thinking tokens. The default cumulative cap is $5.00. Search is off by default. `--enable-search-grounding` opts into provider search during the red-team stage and can add charges. Recordings contain working prompts and responses. Keep them private. [Google API pricing](https://ai.google.dev/gemini-api/docs/pricing)
+
+Replay a recording with the matching corpus at **$0.00**.
+
+```bash
+python3 -m frontier run --corpus examples/corpus --backend replay \
+  --replay-file traces/llm_recordings/editorial.jsonl
+```
+
+## Architecture and tests
+
+`frontier.corpus` walks the source directory in sorted order and supports Markdown, text, JSON, CSV, email, and XML. It skips hidden entries, confines reads, and checks raw and decoded content before indexing verbatim quotes. `frontier.pipeline` runs inquiry, evidence, red team, draft, and delivery. `frontier.voice` audits the draft against the [editorial specification](prompts/frontier_voice.md) and the locked quotations. The completion receipt binds the private packet to its run audit. See [AGENT.md](AGENT.md) for the competition disclosure and safety design.
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+The suite uses deterministic generation and simulated loopback REST responses. It exercises quarantine, quotation verification and revision, kill-switch handling, budget stops, recording and replay, and single-byte audit tampering.

@@ -63,7 +63,7 @@ class KillSwitch:
             raise RuntimeError("Run stopped, but the kill tripwire could not be persisted") from None
 
     def clear(self) -> None:
-        """Explicit operator reset of file and symlink tripwires."""
+        """Archive tripwires on explicit operator reset."""
         with self._lock:
             for path in self._paths:
                 try:
@@ -71,7 +71,8 @@ class KillSwitch:
                         info = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
                         if stat.S_ISDIR(info.st_mode):
                             raise ValueError("Move the directory tripwire before clearing the stop")
-                        os.unlink(path.name, dir_fd=parent)
+                        archive = f"{path.name}.{uuid4().hex}_old"
+                        os.rename(path.name, archive, src_dir_fd=parent, dst_dir_fd=parent)
                         os.fsync(parent)
                 except FileNotFoundError:
                     continue
@@ -111,11 +112,24 @@ class KillSwitch:
     def _poll(self) -> None:
         if self._event.is_set():
             return
+        trip = self._persisted_trip()
+        if trip is not None:
+            self._remember(trip)
+
+    def _persisted_trip(self) -> _Trip | None:
         for path in self._paths:
             reason = self._read_tripwire(path)
             if reason is not None:
-                self._remember(_Trip(reason, "filesystem", utc_now()))
-                return
+                trigger, sep, message = reason.partition(": ")
+                if not sep or trigger not in {"http", "cli", "programmatic", "SIGUSR1", "SIGINT", "SIGTERM"}:
+                    trigger, message = "filesystem", reason
+                return _Trip(message, trigger, utc_now())
+        return None
+
+    def tripwire_status(self) -> tuple[bool, str]:
+        """Read current operator state without latching it as an active run would."""
+        trip = self._persisted_trip()
+        return (True, trip.reason) if trip is not None else (False, "")
 
     def is_tripped(self) -> bool:
         with self._lock:
@@ -142,6 +156,10 @@ class KillSwitch:
 
     @contextmanager
     def install_signal_handlers(self):
+        if threading.current_thread() is not threading.main_thread():
+            # Python only permits installing handlers on the main thread.
+            yield self
+            return
         previous = {}
 
         def handler(signum, _frame):
@@ -163,25 +181,28 @@ class KillSwitch:
                 signal.signal(signum, original)
 
 
+def quarantine_partial(run: Path) -> list[str]:
+    quarantine = run / "QUARANTINED_PARTIAL"
+    with directory_fd(run, create=True) as original, directory_fd(quarantine, create=True) as target:
+        existing = set(os.listdir(target))
+        for name in sorted(os.listdir(original)):
+            if name in {quarantine.name, "KILLED_RECEIPT.json"}:
+                continue
+            moved_name = f"{uuid4().hex}_{name}" if name in existing else name
+            os.rename(name, moved_name, src_dir_fd=original, dst_dir_fd=target)
+            existing.add(moved_name)
+        os.fsync(original)
+        os.fsync(target)
+    return sorted(existing)
+
+
 def quarantine_run(run_id, output_dir, audit, monitor, stage, action, reason, trigger) -> Path:
     """Move partial artifacts out of the run directory and seal a kill receipt."""
     run_id = safe_component(run_id)
     run = assert_path_within(Path(run_id), Path(output_dir))
-    quarantine = run / "QUARANTINED_PARTIAL"
     receipt = run / "KILLED_RECEIPT.json"
     with file_lock(run.parent / f".{run_id}.quarantine.lock"):
-        with directory_fd(run, create=True) as original:
-            with directory_fd(quarantine, create=True) as target:
-                existing = set(os.listdir(target))
-                for name in sorted(os.listdir(original)):
-                    if name in {quarantine.name, receipt.name}:
-                        continue
-                    moved_name = f"{uuid4().hex}_{name}" if name in existing else name
-                    os.rename(name, moved_name, src_dir_fd=original, dst_dir_fd=target)
-                    existing.add(moved_name)
-                quarantined_files = sorted(existing)
-                os.fsync(original)
-                os.fsync(target)
+        quarantined_files = quarantine_partial(run)
         data = redact_secrets({
             "run_id": run_id, "status": "KILLED", "trigger": trigger, "reason": reason,
             "halted_stage": stage, "halted_action": action, "ts_utc": utc_now(),

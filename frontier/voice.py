@@ -1,0 +1,129 @@
+"""Reproducible editorial checks over Markdown prose and locked source quotations."""
+
+import html
+import re
+from dataclasses import dataclass
+
+_WORD = re.compile(r"\b\w+(?:[’'-]\w+)*\b")
+_QUOTE = re.compile(r'"([^"]+)"|“([^”]+)”|‘(.+?)’(?!\w)', re.S)
+_BLOCK = re.compile(r"^\s*(?:[-+*]\s|\d+[.)]\s|>\s|\||```|~~~)")
+_BANNED = (
+    r"\b(?:delv(?:e[sd]?|ing)|tapestr(?:y|ies)|testament|landscapes?|realms?|pivotal|"
+    r"crucial|robust(?:ly)?|seamless(?:ly)?|navigat(?:e[sd]?|ing))\b",
+    r"\bin today['’]s fast-paced world\b",
+    r"\b(?:here['’]s the thing\s*:|let that sink in|the truth is\b)",
+    r"\bnot\s+[^,.;!?\n]{1,70},\s+but\b|\bit(?:['’]s| is) not just\b",
+    r"\b(?:as an ai\s*,?\s+i cannot|i have no feelings)\b",
+)
+_CLICHES = re.compile("|".join(f"(?:{item})" for item in _BANNED), re.I)
+_HEDGE = re.compile(r"\b(?:it could be argued that perhaps|it (?:might|may) (?:perhaps|possibly)|"
+                    r"perhaps it (?:might|may|could)|(?:may|might|could) (?:perhaps|possibly))\b", re.I)
+_SPECIFIC = re.compile(r"\b\d[\d,.]*\b|\[(?:S\d{3,}|\d+|[^\]\n]+\s\d{4})\]|"
+                       r"\b[A-Z][a-z]+\s+[A-Z][a-z]+\b|\b[A-Z]{2,}\b")
+_FOOTER = re.compile(r"(?im)^\s*#{1,6}\s+Sources\s*(?:&|and)\s*Provenance\s*$")
+_SENTENCE_END = re.compile(r"(?<=[.!?])(?:[”’\"])?\s+(?!\[)")
+
+
+@dataclass(frozen=True)
+class VoiceAuditResult:
+    score: int
+    max_score: int
+    passed: bool
+    dimensions: dict[str, int]
+    violations: list[str]
+    warnings: list[str]
+    verified_quotes_found: int
+    unverified_quotes: list[str]
+
+
+def prose_issues(body: str) -> list[str]:
+    words = len(_WORD.findall(body))
+    issues = []
+    if not 600 <= words <= 1100:
+        issues.append(f"Essay has {words} words. Use 600–1100 words.")
+    if any(_BLOCK.match(line) for line in body.splitlines()):
+        issues.append("Use prose paragraphs throughout the essay body.")
+    return issues
+
+
+def audit_editorial_draft(draft_md: str, verified_quotes: list[str]) -> VoiceAuditResult:
+    draft_md = html.unescape(draft_md).replace(r'\"', '"')
+    body = _FOOTER.split(draft_md, maxsplit=1)[0]
+    violations = []
+    warnings = []
+    verified_count = 0
+    unverified = []
+    for match in _QUOTE.finditer(draft_md):
+        quoted = next(group for group in match.groups() if group is not None)
+        if any(quoted in verified for verified in verified_quotes):
+            verified_count += 1
+        elif len(quoted) >= 24:
+            unverified.append(quoted)
+            violations.append(f"HARD: Unverified quotation: {quoted}")
+
+    prose = "\n".join(line for line in body.splitlines() if not line.lstrip().startswith("#"))
+    # Quoting an evidenced phrase does not make its wording the author's tic.
+    author_text = _QUOTE.sub(
+        lambda match: " " if any(next(group for group in match.groups() if group is not None)
+                                 in verified for verified in verified_quotes) else match[0],
+        body,
+    )
+    slop = [match[0] for match in _CLICHES.finditer(author_text)]
+    violations.extend(f"Slop: {text}" for text in dict.fromkeys(slop))
+    paragraphs = [part.strip() for part in re.split(r"\n\s*\n", prose)
+                  if len(_WORD.findall(part)) >= 12 and not _BLOCK.match(part)]
+    specific = sum(bool(_SPECIFIC.search(part)) for part in paragraphs)
+    evidence_score = 3 + min(5, round(8 * specific / max(1, len(paragraphs))))
+    if verified_count:
+        evidence_score += 2
+    if specific * 2 < len(paragraphs) or not specific:
+        warnings.append("Anchor more argument paragraphs in names, dates, cited records or measurements.")
+    if unverified:
+        evidence_score = 0
+
+    block_lines = sum(bool(_BLOCK.match(line)) for line in prose.splitlines())
+    labels = re.findall(r"(?m)^\s*\*\*[^*\n]+\*\*\s*:?", prose)
+    if block_lines:
+        violations.append("Structure: List or block formatting interrupts the essay.")
+    if labels:
+        violations.append("Structure: Fold bold-label lead-ins into prose.")
+    sentence_lengths = [len(_WORD.findall(sentence)) for paragraph in paragraphs
+                        for sentence in _SENTENCE_END.split(paragraph)]
+    sentence_lengths = [length for length in sentence_lengths if length]
+    paragraph_lengths = [len(_WORD.findall(part)) for part in paragraphs]
+    cadence = 10 - min(5, block_lines * 2 + len(labels) * 2)
+    if len(paragraphs) < 4:
+        cadence -= 3
+        warnings.append("Give the argument room to move through several prose paragraphs.")
+    if (not sentence_lengths or max(sentence_lengths) - min(sentence_lengths) < 12
+            or max(paragraph_lengths) - min(paragraph_lengths) < 20):
+        cadence -= 2
+        warnings.append("Vary sentence and paragraph lengths where the argument warrants it.")
+
+    checks = (r"\b(?:oppos\w+|critics?|rival|skeptics?|objection)\b",
+              r"\b(?:strongest|serious objection|strong case|best case)\b",
+              r"\b(?:crux|would change|would count against|testable|would weaken)\b")
+    epistemic = 4 + 2 * sum(bool(re.search(pattern, author_text, re.I)) for pattern in checks)
+    if epistemic < 10:
+        warnings.append("Show the strongest opposing case and identify what would change the conclusion.")
+    hedges = _HEDGE.findall(author_text)
+    if hedges:
+        violations.append("Epistemic rigor: Replace stacked hedging with a bounded claim.")
+        epistemic -= min(4, 2 * len(hedges))
+
+    balance = 10
+    all_lengths = [len(_WORD.findall(sentence)) for sentence in _SENTENCE_END.split(prose.strip())]
+    all_lengths = [length for length in all_lengths if length]
+    if len(all_lengths) >= 5 and sum(length <= 8 for length in all_lengths) / len(all_lengths) >= .7:
+        balance = 3
+        warnings.append("Overcorrection: Short sentences dominate. Restore syntax and causal links.")
+    dimensions = {
+        "slop_hygiene": max(0, 10 - 3 * len(slop)),
+        "evidence_and_quotes": evidence_score,
+        "cadence_and_structure": max(0, cadence),
+        "epistemic_rigor": epistemic,
+        "overcorrection_balance": balance,
+    }
+    score = sum(dimensions.values())
+    return VoiceAuditResult(score, 50, score >= 35 and not unverified, dimensions, violations,
+                            warnings, verified_count, unverified)

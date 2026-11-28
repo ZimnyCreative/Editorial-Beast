@@ -5,8 +5,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from frontier._files import atomic_write, canonical_json, strict_json
-from frontier.safety.audit import AuditTrail, GENESIS, redact_secrets, utc_now
+from frontier._files import atomic_write, canonical_json, read_file, strict_json
+from frontier.safety.audit import AuditTrail, GENESIS, redact_secrets, utc_now, verify_audit_log
 from frontier.safety.killswitch import KillSwitch
 
 _STATES = {"INIT", "RUNNING", "COMPLETED", "KILLED", "FAILED"}
@@ -14,9 +14,11 @@ _TERMINAL = {"COMPLETED", "KILLED", "FAILED"}
 
 
 class LiveMonitor:
-    def __init__(self, state_dir: Path, run_id: str, killswitch: KillSwitch | None = None):
+    def __init__(self, state_dir: Path, run_id: str, killswitch: KillSwitch | None = None,
+                 *, observer: bool = False):
         self.path = Path(state_dir) / "status.json"
         self.killswitch = killswitch
+        self._observer = observer
         self._audit: AuditTrail | None = None
         self._lock = threading.RLock()
         self._started = time.monotonic()
@@ -29,10 +31,16 @@ class LiveMonitor:
             "started_utc": now, "updated_utc": now, "elapsed_sec": 0.0,
             "llm_calls": 0, "max_llm_calls": 0, "steps": 0, "max_steps": 0,
             "sources_scanned": 0, "sources_quarantined": 0, "guardrail_blocks": 0,
+            "guardrail_findings": 0, "data_anomalies": 0,
             "kill_switch_tripped": False, "kill_reason": "", "audit_path": "",
             "audit_head_hash": GENESIS, "recent_events": [],
         }
-        self._write(self._state)
+        if not observer:
+            self._write(self._state)
+
+    @classmethod
+    def observe(cls, state_dir: Path, killswitch: KillSwitch) -> "LiveMonitor":
+        return cls(state_dir, "", killswitch, observer=True)
 
     def bind_audit(self, audit: AuditTrail) -> None:
         with self._lock:
@@ -73,6 +81,20 @@ class LiveMonitor:
     def snapshot(self, *, verify: bool = False) -> dict:
         with self._lock:
             state = dict(self._state)
+            if self._observer:
+                try:
+                    with read_file(self.path) as source:
+                        state.update(strict_json(source.read(1024 * 1024)))
+                except FileNotFoundError:
+                    pass
+                if verify:
+                    state["audit_integrity"] = "NO RUN"
+                    if state["audit_path"]:
+                        result = verify_audit_log(Path(state["audit_path"]))
+                        state["audit_integrity"] = "CHAIN VERIFIED" if result.ok else "TAMPERED"
+                        state["audit_head_hash"] = result.head_hash
+                state["kill_switch_tripped"], state["kill_reason"] = self.killswitch.tripwire_status()
+                return redact_secrets(state)
             if state["status"] not in _TERMINAL:
                 state["elapsed_sec"] = round(time.monotonic() - self._started, 3)
             if self.killswitch is not None and state["status"] != "KILLED":
@@ -123,7 +145,7 @@ li.event{border-top:1px solid var(--edge);padding:8px 0;overflow-wrap:anywhere}
 <span id="chain" class="badge" aria-live="polite">Checking audit</span></div></header>
 <article><div class="line"><h2>Editorial progress</h2><span id="counters" class="muted"></span></div>
 <progress id="progress" max="5" value="0" aria-label="Editorial progress"></progress>
-<ol class="stages"><li>Inquiry</li><li>Evidence</li><li>Red team</li><li>Draft</li><li>Revision</li></ol>
+<ol class="stages"><li>Inquiry</li><li>Evidence</li><li>Red team</li><li>Draft</li><li>Delivery</li></ol>
 </article>
 <article><h2>Run budget</h2>
 <div class="grid">
@@ -153,7 +175,8 @@ function gauge(id, value, limit, format) {
 function feed(id, events, empty) {
   const entries = [...events].reverse().map(e => {
     const li = document.createElement('li'); li.className = 'event';
-    const detail = e.data && (e.data.reason || e.data.findings);
+    const detail = e.data && (e.data.reason ||
+      [...(e.data.guardrail_findings || []), ...(e.data.data_anomalies || [])].join(', '));
     li.textContent = [e.stage, e.event.replaceAll('_', ' '), detail].filter(Boolean).join(' · ');
     return li;
   });
@@ -185,7 +208,8 @@ async function refresh() {
     gauge('tokens',s.tokens_used,s.max_run_tokens,count);
     el('killReason').textContent = s.kill_switch_tripped ? s.kill_reason : 'Tripwire clear';
     el('blockCount').textContent = count(s.guardrail_blocks);
-    feed('blocks',s.recent_events.filter(e => e.event === 'guardrail_block'),'No blocks');
+    feed('blocks',s.recent_events.filter(e => e.event === 'guardrail_block' ||
+      (e.event === 'source_inspected' && e.data.status === 'QUARANTINED')),'No blocks');
     feed('events',s.recent_events,'No events');
     el('connection').textContent = '';
   } catch { el('connection').textContent = 'Waiting for the local status server'; }
@@ -236,8 +260,12 @@ class MonitorServer:
                 self.send_header("Content-Security-Policy",
                                  "default-src 'none'; script-src 'unsafe-inline'; "
                                  "style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'")
-                self.end_headers()
-                self.wfile.write(body)
+                try:
+                    self.end_headers()
+                    self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError):
+                    # The operator action already ran. A disconnect only drops the reply.
+                    pass
 
             def _trusted_host(self):
                 return self.headers.get_all("Host") == [f"127.0.0.1:{owner._server.server_port}"]
@@ -291,9 +319,6 @@ class MonitorServer:
                         kill.trip(data.get("reason", "Dashboard emergency stop"), "http")
                     else:
                         kill.clear()
-                    status = owner.monitor.snapshot()
-                    owner.monitor.update(kill_switch_tripped=status["kill_switch_tripped"],
-                                         kill_reason=status["kill_reason"])
                     self._send(200, owner.monitor.snapshot(verify=True))
                 except (OSError, RuntimeError, ValueError):
                     self._send(409, {"error": "Operator action could not be persisted"})

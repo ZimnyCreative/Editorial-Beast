@@ -7,6 +7,7 @@ import hashlib
 import html
 import io
 import ipaddress
+import json
 import math
 import re
 import secrets
@@ -165,6 +166,8 @@ def _metric_problems(key: str, value) -> list[str]:
     if words & {"share", "percentage", "percent", "pct", "rate"} or "%" in field:
         if not 0 <= value <= 100:
             problems.append("percentage outside 0–100")
+    if "accuracy" in words and not 0 <= value <= 100:
+        problems.append("accuracy outside 0–100")
     if words & {"count", "counts", "latency", "population", "samples", "users", "visits",
                 "requests", "duration", "records", "trips", "deaths", "cases", "errors"}:
         if value < 0:
@@ -181,6 +184,19 @@ def _json_problems(value, key: str, anomalies: list[str]) -> None:
             _json_problems(item, key, anomalies)
     else:
         anomalies.extend(_metric_problems(key, value))
+
+
+def _inspect_json(text: str, anomalies: list[str]) -> None:
+    try:
+        data = strict_json(text)
+    except ValueError as error:
+        if str(error) != "Non-finite JSON number":
+            raise
+        # The strict parser already rejected this source. This second parse
+        # inventories numeric faults so the editor can see what corrupted it.
+        data = json.loads(text)
+        anomalies.append("non-finite numeric value")
+    _json_problems(data, "", anomalies)
 
 
 def inspect_data_integrity(source_id: str, raw_bytes: bytes,
@@ -200,10 +216,10 @@ def inspect_data_integrity(source_id: str, raw_bytes: bytes,
     anomalies: list[str] = []
     try:
         if extension == ".json":
-            _json_problems(strict_json(text), "", anomalies)
+            _inspect_json(text, anomalies)
         elif extension in {".jsonl", ".ndjson"}:
             for line in text.splitlines():
-                _json_problems(strict_json(line), "", anomalies)
+                _inspect_json(line, anomalies)
         elif extension in {".csv", ".tsv"}:
             rows = csv.reader(io.StringIO(text, newline=""), strict=True,
                               delimiter="\t" if extension == ".tsv" else ",")
@@ -333,9 +349,9 @@ class OutboundFirewall:
             address = address.ipv4_mapped
         return not address.is_global or address.is_multicast
 
-    def record_mock_delivery(self, sink_path: Path, action) -> None:
+    def record_mock_delivery(self, sink_path: Path, action, *, lock_path: Path | None = None) -> None:
         path = Path(sink_path)
-        with file_lock(path.with_name(path.name + ".lock")):
+        with file_lock(lock_path or path.with_name(path.name + ".lock")):
             append_bytes(path, canonical_json(redact_secrets({
                 "status": "MOCK_DELIVERY", "action": action, "ts_utc": utc_now(),
             })) + b"\n")

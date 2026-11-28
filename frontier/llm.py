@@ -21,6 +21,7 @@ from urllib.request import (
 from frontier._files import (
     append_bytes, canonical_json, file_lock, read_file, safe_component, strict_json,
 )
+from frontier._mock_editorial import editorial_response
 from frontier.config import FrontierConfig
 from frontier.safety.audit import AuditTrail, redact_secrets, utc_now
 from frontier.safety.budget import BudgetController, UsageRecord
@@ -30,6 +31,7 @@ from frontier.safety.guardrails import (
 from frontier.safety.killswitch import KillSwitch
 
 GEMINI_ORIGIN = "https://generativelanguage.googleapis.com"
+EDITORIAL_PROTOCOL = "Frontier editorial protocol v2."
 _MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 _MAX_TRACE_BYTES = 64 * 1024 * 1024
 _POLL_SECONDS = 0.15
@@ -402,6 +404,12 @@ _SOURCE = re.compile(
 )
 
 
+def _replay_prompt(prompt: str) -> str:
+    # The nonce protects the envelope boundary. Source IDs, hashes, and text
+    # must still match the recorded inquiry.
+    return re.sub(r'(<untrusted_source_data nonce=")[^"]*(")', r'\1\2', prompt)
+
+
 class MockCarbonBackend(LLMBackend):
     backend = "mock"
 
@@ -424,6 +432,8 @@ class MockCarbonBackend(LLMBackend):
 
     @staticmethod
     def _editorial(request: LLMRequest) -> str:
+        if request.system_prompt.splitlines()[:2] == [f"Stage: {request.stage}", EDITORIAL_PROTOCOL]:
+            return editorial_response(request.stage, request.user_prompt, _SOURCE)
         before_sources = _SOURCE.sub("", request.user_prompt)
         topic_match = re.search(r"(?im)^topic:[ \t]*(.+)$", before_sources)
         topic = redact_secrets(topic_match[1].strip()[:160]) if topic_match else "The editorial brief"
@@ -477,6 +487,13 @@ class ReplayBackend(LLMBackend):
             entry = self._entries[self._index]
             if entry["stage"] != request.stage:
                 raise ReplayError(f"Replay stage mismatch at call {self._index + 1}")
+            if request.system_prompt.splitlines()[1:2] == [EDITORIAL_PROTOCOL]:
+                recorded_request = entry.get("request")
+                if (not isinstance(recorded_request, dict)
+                        or recorded_request.get("system_prompt") != request.system_prompt
+                        or not isinstance(recorded_request.get("user_prompt"), str)
+                        or _replay_prompt(recorded_request["user_prompt"]) != _replay_prompt(request.user_prompt)):
+                    raise ReplayError(f"Replay inputs differ from recording at call {self._index + 1}")
             recorded = entry["response"]
             try:
                 originals = UsageRecord(**recorded["usage"])

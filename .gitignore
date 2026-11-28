@@ -5,6 +5,9 @@ __pycache__/
 output/
 state/
 traces/
+llm_recordings/
+KILL_SWITCH
+KILL_SWITCH.*_old
 .pytest_cache/
 build/
 dist/

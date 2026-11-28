@@ -208,6 +208,9 @@ def _extract_css_rules(stylesheet: str) -> list[tuple[str, dict[str, str]]]:
     return rules
 
 
+_CSS_ESCAPE_SEQ = re.compile(r"\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[ \t\n\r\f])?|.)", re.S)
+
+
 def _split_css_top_level(text: str, *, sep_chars: frozenset[str]) -> list[str]:
     """Split a CSS selector string only outside (...), [...], and quoted strings."""
     parts: list[str] = []
@@ -215,48 +218,59 @@ def _split_css_top_level(text: str, *, sep_chars: frozenset[str]) -> list[str]:
     paren_depth = 0
     bracket_depth = 0
     quote: str | None = None
-    escaped = False
-    for ch in text:
-        if escaped:
-            buf.append(ch)
-            escaped = False
-            continue
+    i = 0
+    length = len(text)
+    while i < length:
+        ch = text[i]
         if ch == "\\":
+            esc = _CSS_ESCAPE_SEQ.match(text, i)
+            if esc is not None:
+                buf.append(esc.group(0))
+                i = esc.end()
+                continue
             buf.append(ch)
-            escaped = True
+            i += 1
             continue
         if quote is not None:
             buf.append(ch)
             if ch == quote:
                 quote = None
+            i += 1
             continue
         if ch in {"'", '"'}:
             quote = ch
             buf.append(ch)
+            i += 1
             continue
         if ch == "(":
             paren_depth += 1
             buf.append(ch)
+            i += 1
             continue
         if ch == ")":
             paren_depth = max(0, paren_depth - 1)
             buf.append(ch)
+            i += 1
             continue
         if ch == "[":
             bracket_depth += 1
             buf.append(ch)
+            i += 1
             continue
         if ch == "]":
             bracket_depth = max(0, bracket_depth - 1)
             buf.append(ch)
+            i += 1
             continue
         if paren_depth == 0 and bracket_depth == 0 and ch in sep_chars:
             piece = "".join(buf).strip()
             if piece:
                 parts.append(piece)
             buf.clear()
+            i += 1
             continue
         buf.append(ch)
+        i += 1
     tail = "".join(buf).strip()
     if tail:
         parts.append(tail)
@@ -280,7 +294,7 @@ _ATTR_BLOCK = re.compile(r"\[(?:\\.|[^\[\]\"'\\]|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^
 _ATTR_SELECTOR = re.compile(
     r"^\[\s*((?:\\.|[a-zA-Z0-9_-])+)\s*(?:([~|^$*]?=)\s*(?:\"((?:\\.|[^\"\\])*)\"|'((?:\\.|[^'\\])*)'|([^\]]*)))?\s*\]$"
 )
-_CSS_IDENT = r"(?:\\(?:[0-9a-fA-F]{1,6}[ \t\r\n\f]?|.)|[\w-])+"
+_CSS_IDENT = r"(?:\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[ \t\n\r\f])?|.)|[\w-])+"
 
 
 def _matches(element: _Element, selector: str) -> bool:
@@ -300,7 +314,7 @@ def _matches(element: _Element, selector: str) -> bool:
     masked_target = _ATTR_BLOCK.sub(_stash_attr, raw_target)
     placeholder_re = re.compile(r"\x00A(\d+)\x00")
     # Reject any unescaped pseudo-class, pseudo-element, or parenthesized function.
-    without_escaped = re.sub(r"\\(?:[0-9a-fA-F]{1,6}[ \t\r\n\f]?|.)", "", placeholder_re.sub("", masked_target))
+    without_escaped = _CSS_ESCAPE_SEQ.sub("", placeholder_re.sub("", masked_target))
     if ":" in without_escaped or "(" in without_escaped or ")" in without_escaped:
         return False
 

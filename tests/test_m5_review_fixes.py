@@ -562,6 +562,29 @@ class ReviewFixTests(unittest.TestCase):
         self.assertNotIn("Concealed after escaped paren space.", view.text)
         self.assertNotIn("Concealed after escaped comma.", view.text)
 
+    # R5 #1: CSS hex escapes followed by terminating whitespace must not split as descendant combinator
+    def test_r5_1_css_hex_escapes_preserve_terminating_space(self):
+        html_doc = (
+            "<html><head><style>"
+            r".\31 23{display:none}"
+            r".\32 xl\:hidden{display:none}"
+            r"#a\62 c{display:none}"
+            r".\31  .child{display:none}"
+            "</style></head><body>"
+            "<p>Visible baseline note.</p>"
+            '<span class="123">Hidden hex class 123.</span>'
+            '<span class="2xl:hidden">Hidden tailwind 2xl:hidden.</span>'
+            '<span id="abc">Hidden hex id abc.</span>'
+            '<div class="1"><span class="child">Hidden child after hex double-space.</span></div>'
+            "</body></html>"
+        )
+        view = document_view(".html", html_doc.encode("utf-8"), html_doc)
+        self.assertIn("Visible baseline note.", view.text)
+        self.assertNotIn("Hidden hex class 123.", view.text)
+        self.assertNotIn("Hidden tailwind 2xl:hidden.", view.text)
+        self.assertNotIn("Hidden hex id abc.", view.text)
+        self.assertNotIn("Hidden child after hex double-space.", view.text)
+
 
 if __name__ == "__main__":
     unittest.main()

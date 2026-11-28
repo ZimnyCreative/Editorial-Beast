@@ -10,7 +10,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from frontier._files import resolve_trusted_root
-from frontier.config import BACKENDS, SEARCH_BACKENDS, FrontierConfig
+from frontier.config import BACKENDS, BEATS, SEARCH_BACKENDS, FrontierConfig
 from frontier.desk import FrontierDeskRunner
 from frontier.doctor import run_doctor
 from frontier.eval_runner import run_eval_suite
@@ -47,7 +47,9 @@ def _parser():
     run.add_argument("--enable-search-grounding", action="store_true", default=None)
     run.add_argument("--reviewer-name")
     run.add_argument("--profile", type=Path, help="Optional reader profile JSON")
-    run.add_argument("--voice", choices=("frontier", "polemicist", "explainer"))
+    run.add_argument("--voice", choices=("frontier", "polemicist", "explainer", "critic"))
+    run.add_argument("--beat", choices=BEATS, default=None, help="Editorial beat (default: auto)")
+    run.add_argument("--brief", default=None, help="Optional working headline or short brief (<=15 words activates Assignment Desk mode)")
     run.add_argument("--as-of", dest="as_of_utc", help="Deterministic ISO-8601 UTC run clock")
     run.add_argument("--supersedes", help="Prior run ID superseded by this edition (append-only lineage)")
     run.add_argument("--supersedes-reason", default="", help="Reason for superseding the prior edition")
@@ -114,6 +116,7 @@ def _parser():
     desk.add_argument("--corpus", type=Path, default=Path("examples/corpus"))
     desk.add_argument("--backend", choices=BACKENDS)
     desk.add_argument("--model")
+    desk.add_argument("--beat", choices=BEATS, default=None, help="Editorial beat (default: auto)")
     desk.add_argument("--replay-file", type=Path)
     desk.add_argument("--env-file", type=Path, help="Explicit local configuration file")
     desk.add_argument("--topic-cap-usd", type=float)
@@ -137,6 +140,36 @@ def _parser():
 
     gt = subcommands.add_parser("gauntlet", help="Run the <15s $0.00 offline judge proof across all safety pillars")
     gt.add_argument("--json", action="store_true")
+
+    ask = subcommands.add_parser("ask", help="Headline-to-Brief Assignment Desk: expand a working headline and run an editorial")
+    ask.add_argument("headline", help="Working headline or short editorial brief")
+    ask.add_argument("--corpus", type=Path, default=Path("examples/corpus"))
+    ask.add_argument("--subscription-dir", type=Path, default=None)
+    ask.add_argument("--backend", choices=BACKENDS)
+    ask.add_argument("--model")
+    ask.add_argument("--api-base")
+    ask.add_argument("--search-backend", choices=SEARCH_BACKENDS)
+    ask.add_argument("--searxng-url")
+    ask.add_argument("--thinking-level")
+    ask.add_argument("--max-cost-usd", type=float, dest="max_run_cost_usd")
+    ask.add_argument("--max-total-cost-usd", type=float)
+    ask.add_argument("--max-tokens", type=int, dest="max_run_tokens")
+    ask.add_argument("--max-llm-calls", type=int)
+    ask.add_argument("--replay-file", type=Path)
+    ask.add_argument("--record-file", type=Path)
+    ask.add_argument("--enable-search-grounding", action="store_true", default=None)
+    ask.add_argument("--reviewer-name")
+    ask.add_argument("--profile", type=Path)
+    ask.add_argument("--voice", choices=("frontier", "polemicist", "explainer", "critic"))
+    ask.add_argument("--beat", choices=BEATS, default=None)
+    ask.add_argument("--as-of", dest="as_of_utc")
+    ask.add_argument("--supersedes")
+    ask.add_argument("--supersedes-reason", default="")
+    ask.add_argument("--env-file", type=Path)
+    for name in ("state", "output", "traces"):
+        ask.add_argument(f"--{name}-dir", type=Path)
+    ask.add_argument("--run-id")
+    ask.add_argument("--json", action="store_true")
     return parser
 
 
@@ -189,7 +222,7 @@ def _run(args):
         thinking_level=args.thinking_level, max_run_cost_usd=args.max_run_cost_usd,
         max_total_cost_usd=args.max_total_cost_usd, max_run_tokens=args.max_run_tokens,
         max_llm_calls=args.max_llm_calls, enable_search_grounding=args.enable_search_grounding,
-        reviewer_name=args.reviewer_name, voice=args.voice,
+        reviewer_name=args.reviewer_name, voice=args.voice, beat=args.beat,
         profile_path=resolve_trusted_root(args.profile) if args.profile is not None else None,
         subscription_dir=resolve_trusted_root(args.subscription_dir) if args.subscription_dir is not None else None,
         state_dir=state_dir, output_dir=output_dir, traces_dir=traces_dir,
@@ -199,6 +232,8 @@ def _run(args):
             "frontier: warning: --enable-search-grounding is suppressed on untrusted corpus prompts",
             file=sys.stderr,
         )
+    if args.command == "ask" and not (args.headline or "").strip():
+        raise ValueError("frontier ask requires a non-empty working headline")
     if (config.backend == "replay") != (args.replay_file is not None):
         raise ValueError("Use --replay-file with --backend replay")
     if args.record_file is not None and config.backend != "gemini-api":
@@ -211,6 +246,8 @@ def _run(args):
         as_of_utc=args.as_of_utc,
         supersedes=args.supersedes,
         supersedes_reason=args.supersedes_reason,
+        brief=getattr(args, "brief", None) or getattr(args, "headline", None),
+        force_assignment=(args.command == "ask"),
     )
     if args.json:
         _print_json(asdict(outcome))
@@ -295,7 +332,7 @@ def _desk_run(args):
         raise ValueError("The environment file must be within the configured workspace")
     config = FrontierConfig.load(
         workspace_root=root, env_file=env_file, backend=args.backend, model=args.model,
-        state_dir=args.state_dir, output_dir=args.output_dir,
+        beat=args.beat, state_dir=args.state_dir, output_dir=args.output_dir,
         traces_dir=args.traces_dir, site_dir=args.site_dir,
     )
     if (config.backend == "replay") != (args.replay_file is not None):
@@ -328,7 +365,7 @@ def main(argv=None) -> int:
     except SystemExit as error:
         return int(error.code)
     try:
-        if args.command == "run":
+        if args.command in {"run", "ask"}:
             return _run(args)
         if args.command == "desk-run":
             return _desk_run(args)

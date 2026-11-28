@@ -46,9 +46,16 @@ python3 -m frontier run --corpus examples/corpus --backend ollama --model qwen2.
 python3 -m frontier run --corpus examples/corpus --backend openai-compatible \
   --api-base http://127.0.0.1:8080/v1/chat/completions --model local-model
 
-# Deterministic offline mock pipeline ($0.00) — including World Politics showcase & optional local subscriber clips
+# Deterministic offline mock pipeline ($0.00) — including World Politics & Culture/Media showcases
 python3 -m frontier run --corpus examples/corpus_world_politics --backend mock \
-  --profile config/profiles/policy_staffer.json --voice explainer --as-of 2026-11-28T00:00:00Z
+  --profile config/profiles/policy_staffer.json --voice explainer --beat auto --as-of 2026-11-28T00:00:00Z
+
+python3 -m frontier run --corpus examples/corpus_culture_media --backend mock \
+  --voice critic --beat auto --as-of 2026-11-28T00:00:00Z
+
+# Headline-to-Brief Assignment Desk (expands working headlines autonomously with loaded-premise counter-checks)
+python3 -m frontier ask 'Why streaming buyouts ruined independent cinema' \
+  --corpus examples/corpus_culture_media --backend mock
 ```
 
 ### Search Backends (`--search-backend`, default `local` $0.00)

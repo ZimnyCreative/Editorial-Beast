@@ -19,6 +19,8 @@ meta_harness_command = "python3 evals/meta_harness/inner_loop.py --json"
 audit_verify_command = "python3 -m frontier verify-audit traces/<run_id>.jsonl"
 packet_freshness_command = "python3 -m frontier verify-packet output/<run_id> --check-freshness --stale-days 30"
 socratic_command = "python3 -m frontier socratic --packet output/<run_id>"
+culture_showcase_command = "python3 -m frontier run --corpus examples/corpus_culture_media --backend mock --voice critic --beat auto"
+ask_command = "python3 -m frontier ask 'Streaming buyouts?' --corpus examples/corpus_culture_media --backend mock"
 trap_pack_command = "python3 -m frontier trap-run --input-dir <fixtures> --out-dir tests/trap-pack --backend mock"
 test_command = "python3 -m unittest discover -s tests -v"
 

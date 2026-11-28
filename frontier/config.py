@@ -12,6 +12,7 @@ from frontier.safety.budget import CompetitionCaps, ModelPricing
 
 BACKENDS = ("mock", "replay", "gemini-api", "ollama", "openai-compatible")
 SEARCH_BACKENDS = ("local", "searxng", "keenable-public", "keenable", "tavily")
+BEATS = ("auto", "politics", "markets", "culture", "law", "science", "tech", "general")
 THINKING_LEVELS = frozenset({"minimal", "low", "medium", "high"})
 DEFAULT_GEMINI_HOST = "generativelanguage.googleapis.com"
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434/v1/chat/completions"
@@ -138,6 +139,7 @@ class FrontierConfig:
     traces_dir: Path = Path("traces")
     site_dir: Path = Path("site")
     voice: str = "frontier"
+    beat: str = "auto"
     profile_path: Path | None = None
     subscription_dir: Path | None = None
     monthly_hard_cap_usd: float = 70.0
@@ -168,6 +170,8 @@ class FrontierConfig:
             raise ValueError("Unknown FRONTIER_BACKEND")
         if self.search_backend not in SEARCH_BACKENDS:
             raise ValueError("Unknown FRONTIER_SEARCH_BACKEND")
+        if self.beat not in BEATS:
+            raise ValueError(f"Unknown FRONTIER_BEAT (choose from {BEATS})")
         if not MODEL_NAME.fullmatch(self.model):
             raise ValueError("Invalid GEMINI_MODEL identifier")
         if self.thinking_level is None and self.thinking_budget is None:
@@ -259,6 +263,7 @@ class FrontierConfig:
             "allowed_domains": frozenset(domain.strip().lower() for domain in
                                          get("FRONTIER_ALLOWED_DOMAINS", DEFAULT_GEMINI_HOST).split(",") if domain.strip()),
             "reviewer_name": get("FRONTIER_REVIEWER_NAME", "Human Editor"),
+            "beat": (get("FRONTIER_BEAT", "auto") or "auto").strip().lower(),
         }
         for name, default, parse in (
             ("max_run_cost_usd", 1.0, float), ("max_total_cost_usd", 35.0, float),

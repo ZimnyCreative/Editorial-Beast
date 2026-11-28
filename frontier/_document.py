@@ -48,7 +48,7 @@ _SENSITIVE_ATTRS = _URL_ATTRS | {
     "aria-label", "title", "alt", "placeholder", "content", "style", "srcdoc", "srcset",
 }
 _CSS_COMMENT = re.compile(r"/\*.*?(?:\*/|\Z)", re.S)
-_CSS_ESCAPE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})\s?|([^\n\r\f]))")
+_CSS_ESCAPE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})(?:\r\n|[ \t\n\r\f])?|([^\n\r\f]))")
 _CSS_URL = re.compile(r"url\(\s*(['\"]?)(.*?)\1\s*\)", re.I | re.S)
 _ZERO = re.compile(r"[+-]?(?:0+(?:\.0+)?|\.0+)(?:[a-z%]+)?\Z")
 _OFFSET = re.compile(r"(-?(?:\d+(?:\.\d+)?|\.\d+))(px|rem|em|vw|vh|%)?\Z")
@@ -73,6 +73,82 @@ def _declarations(text: str) -> dict[str, str]:
             for item in clean.split(";") for name, sep, value in (item.partition(":"),) if sep}
 
 
+_NAMED_COLORS = {
+    "white": (255, 255, 255), "black": (0, 0, 0), "red": (255, 0, 0),
+    "green": (0, 128, 0), "blue": (0, 0, 255), "gray": (128, 128, 128),
+    "grey": (128, 128, 128), "silver": (192, 192, 192), "yellow": (255, 255, 0),
+}
+_FONT_SIZE = re.compile(r"([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*(px|pt|em|rem|%)?\Z")
+_CLIP_HIDE = re.compile(r"(?:inset\(\s*(?:[5-9]\d|100)%|circle\(\s*0|polygon\(\s*0|rect\(\s*0)", re.I)
+_SCALE_ZERO = re.compile(r"scale(?:[xy]|3d)?\(\s*0+(?:\.0+)?(?:\s*[,)])", re.I)
+_HTML_TAG_OR_COMMENT = re.compile(r"<!--|<[a-zA-Z!/][^>\n]*>")
+_MD_CODE_FENCE_STRIP = re.compile(r"(?m)^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[ \t]*$|\Z)")
+_MD_INLINE_CODE_STRIP = re.compile(r"`+[^`\n]+`+")
+
+
+def _parse_color(raw: str) -> tuple[tuple[int, int, int] | None, float]:
+    val = raw.strip().casefold()
+    if not val:
+        return None, 1.0
+    if val == "transparent":
+        return None, 0.0
+    if val in _NAMED_COLORS:
+        return _NAMED_COLORS[val], 1.0
+    compact = val.replace(" ", "")
+    if m := re.fullmatch(r"#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})", compact):
+        h = m[1]
+        if len(h) in {3, 4}:
+            rgb = (int(h[0] * 2, 16), int(h[1] * 2, 16), int(h[2] * 2, 16))
+            alpha = int(h[3] * 2, 16) / 255.0 if len(h) == 4 else 1.0
+            return rgb, alpha
+        rgb = (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+        alpha = int(h[6:8], 16) / 255.0 if len(h) == 8 else 1.0
+        return rgb, alpha
+    if m := re.fullmatch(r"rgba?\(([^)]+)\)", val):
+        parts = [p.strip() for p in re.split(r"[,/\s]+", m[1].strip()) if p.strip()]
+        if len(parts) >= 3:
+            try:
+                rgb_vals = []
+                for p in parts[:3]:
+                    rgb_vals.append(round(float(p[:-1]) * 2.55) if p.endswith("%") else int(float(p)))
+                alpha = 1.0
+                if len(parts) >= 4:
+                    alpha = float(parts[3][:-1]) / 100.0 if parts[3].endswith("%") else float(parts[3])
+                return (rgb_vals[0], rgb_vals[1], rgb_vals[2]), alpha
+            except ValueError:
+                return None, 1.0
+    if m := re.fullmatch(r"hsla?\(([^)]+)\)", val):
+        parts = [p.strip() for p in re.split(r"[,/\s]+", m[1].strip()) if p.strip()]
+        if len(parts) >= 4:
+            try:
+                alpha = float(parts[3][:-1]) / 100.0 if parts[3].endswith("%") else float(parts[3])
+                return None, alpha
+            except ValueError:
+                return None, 1.0
+    return None, 1.0
+
+
+def _tiny_font(value: str) -> bool:
+    match = _FONT_SIZE.fullmatch(value.strip())
+    if not match:
+        return False
+    num = float(match[1])
+    unit = match[2] or "px"
+    thresholds = {"px": 4.0, "pt": 3.0, "em": 0.25, "rem": 0.25, "%": 25.0}
+    return num < thresholds.get(unit, 4.0)
+
+
+def _low_opacity(value: str) -> bool:
+    val = value.strip()
+    if not val:
+        return False
+    try:
+        num = float(val[:-1]) / 100.0 if val.endswith("%") else float(val)
+    except ValueError:
+        return False
+    return num < 0.05
+
+
 def _hidden_style(style: dict[str, str]) -> bool:
     def offscreen(value):
         match = _OFFSET.fullmatch(value)
@@ -82,16 +158,129 @@ def _hidden_style(style: dict[str, str]) -> bool:
         return float(match[1]) <= -threshold
 
     background = style.get("background-color", style.get("background", ""))
-    white = {"white", "#fff", "#ffffff", "rgb(255,255,255)", "rgb(255255255)", "rgb(100%,100%,100%)"}
+    fg_rgb, fg_alpha = _parse_color(style.get("color", ""))
+    bg_rgb, _ = _parse_color(background)
     return (style.get("display") == "none" or style.get("visibility") in {"hidden", "collapse"}
-            or style.get("content-visibility") == "hidden" or style.get("color") == "transparent"
+            or style.get("content-visibility") == "hidden"
+            or fg_alpha < 0.05
+            or _low_opacity(style.get("opacity", ""))
+            or _tiny_font(style.get("font-size", ""))
             or any(_ZERO.fullmatch(style.get(name, ""))
-                   for name in ("opacity", "font-size", "height", "width", "max-height", "max-width"))
+                   for name in ("height", "width", "max-height", "max-width"))
+            or bool(_CLIP_HIDE.search(style.get("clip-path", "")) or _CLIP_HIDE.search(style.get("clip", "")))
+            or bool(_SCALE_ZERO.search(style.get("transform", "")))
             or offscreen(style.get("text-indent", ""))
             or (style.get("position") in {"absolute", "fixed", "relative"}
                 and any(offscreen(style.get(side, "")) for side in ("left", "right", "top", "bottom")))
-            or (style.get("color", "").replace(" ", "") in white
-                and background.replace(" ", "") in white))
+            or (fg_rgb is not None and bg_rgb is not None and fg_rgb == bg_rgb))
+
+
+def _extract_css_rules(stylesheet: str) -> list[tuple[str, dict[str, str]]]:
+    """Brace-aware CSS rule extractor that unwraps @media/@supports/@layer/@container blocks."""
+    cleaned = _CSS_COMMENT.sub("", stylesheet)
+    rules: list[tuple[str, dict[str, str]]] = []
+    pos = 0
+    length = len(cleaned)
+    while pos < length:
+        brace = cleaned.find("{", pos)
+        if brace == -1:
+            break
+        prelude = cleaned[pos:brace].strip()
+        depth = 1
+        idx = brace + 1
+        while idx < length and depth > 0:
+            ch = cleaned[idx]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+            idx += 1
+        block = cleaned[brace + 1:idx - 1]
+        pos = idx
+        if prelude.startswith("@"):
+            if prelude.casefold().startswith(("@media", "@supports", "@layer", "@container")):
+                rules.extend(_extract_css_rules(block))
+            continue
+        declarations = _declarations(block)
+        for part in _split_css_top_level(prelude, sep_chars=frozenset({","})):
+            if part.strip():
+                rules.append((part, declarations))
+    return rules
+
+
+_CSS_ESCAPE_SEQ = re.compile(r"\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[ \t\n\r\f])?|.)", re.S)
+
+
+def _split_css_top_level(text: str, *, sep_chars: frozenset[str]) -> list[str]:
+    """Split a CSS selector string only outside (...), [...], and quoted strings."""
+    parts: list[str] = []
+    buf: list[str] = []
+    paren_depth = 0
+    bracket_depth = 0
+    quote: str | None = None
+    i = 0
+    length = len(text)
+    while i < length:
+        ch = text[i]
+        if ch == "\\":
+            esc = _CSS_ESCAPE_SEQ.match(text, i)
+            if esc is not None:
+                buf.append(esc.group(0))
+                i = esc.end()
+                continue
+            buf.append(ch)
+            i += 1
+            continue
+        if quote is not None:
+            buf.append(ch)
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in {"'", '"'}:
+            quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "(":
+            paren_depth += 1
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == ")":
+            paren_depth = max(0, paren_depth - 1)
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "[":
+            bracket_depth += 1
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "]":
+            bracket_depth = max(0, bracket_depth - 1)
+            buf.append(ch)
+            i += 1
+            continue
+        if paren_depth == 0 and bracket_depth == 0 and ch in sep_chars:
+            piece = "".join(buf).strip()
+            if piece:
+                parts.append(piece)
+            buf.clear()
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _markdown_has_real_html(text: str) -> bool:
+    stripped = _MD_CODE_FENCE_STRIP.sub("", text)
+    stripped = _MD_INLINE_CODE_STRIP.sub("", stripped)
+    return bool(_HTML_TAG_OR_COMMENT.search(stripped))
 
 
 @dataclass
@@ -101,14 +290,69 @@ class _Element:
     children: list = field(default_factory=list)
 
 
+_ATTR_BLOCK = re.compile(r"\[(?:\\.|[^\[\]\"'\\]|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*')*\]")
+_ATTR_SELECTOR = re.compile(
+    r"^\[\s*((?:\\.|[a-zA-Z0-9_-])+)\s*(?:([~|^$*]?=)\s*(?:\"((?:\\.|[^\"\\])*)\"|'((?:\\.|[^'\\])*)'|([^\]]*)))?\s*\]$"
+)
+_CSS_IDENT = r"(?:\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[ \t\n\r\f])?|.)|[\w-])+"
+
+
 def _matches(element: _Element, selector: str) -> bool:
-    # Approximate complex selectors by their rightmost tag, class, and ID.
-    # Unsupported details may hide additional text from the editorial view.
-    target = re.split(r"[\s>+~]+", re.sub(r"\[[^\]]*\]|:[\w-]+(?:\([^)]*\))?", "", selector).strip())[-1]
-    tag = re.match(r"[\w-]+", target)
-    ids = re.findall(r"#([\w-]+)", target)
-    classes = set(re.findall(r"\.([\w-]+)", target))
-    return ((tag is None or tag[0].casefold() == element.tag)
+    # Split combinators/spaces on the raw selector so backslash escapes (\(, \', \,)
+    # and [...] / (...) groups are respected before unescaping individual tokens.
+    parts = _split_css_top_level(selector.strip(), sep_chars=frozenset({" ", "\t", "\n", "\r", ">", "+", "~"}))
+    if not parts:
+        return False
+    raw_target = parts[-1]
+    attr_blocks: list[str] = []
+
+    def _stash_attr(match: re.Match[str]) -> str:
+        token = f"\x00A{len(attr_blocks)}\x00"
+        attr_blocks.append(match.group(0))
+        return token
+
+    masked_target = _ATTR_BLOCK.sub(_stash_attr, raw_target)
+    placeholder_re = re.compile(r"\x00A(\d+)\x00")
+    # Reject any unescaped pseudo-class, pseudo-element, or parenthesized function.
+    without_escaped = _CSS_ESCAPE_SEQ.sub("", placeholder_re.sub("", masked_target))
+    if ":" in without_escaped or "(" in without_escaped or ")" in without_escaped:
+        return False
+
+    attr_indices = [int(m.group(1)) for m in placeholder_re.finditer(masked_target)]
+    for idx in attr_indices:
+        attr_match = _ATTR_SELECTOR.fullmatch(attr_blocks[idx])
+        if attr_match is None:
+            return False
+        attr_name = _css_unescape(attr_match.group(1)).casefold()
+        op = attr_match.group(2)
+        raw_expected = next((g for g in attr_match.groups()[2:] if g is not None), None)
+        expected = _css_unescape(raw_expected) if raw_expected is not None else None
+        if attr_name not in element.attrs:
+            return False
+        if op is not None and expected is not None:
+            actual = element.attrs.get(attr_name) or ""
+            if op == "=" and actual != expected:
+                return False
+            if op == "~=" and expected not in actual.split():
+                return False
+            if op == "^=" and not actual.startswith(expected):
+                return False
+            if op == "$=" and not actual.endswith(expected):
+                return False
+            if op == "*=" and expected not in actual:
+                return False
+            if op == "|=" and actual != expected and not actual.startswith(expected + "-"):
+                return False
+    target = placeholder_re.sub("", masked_target).strip()
+    if target == "*":
+        return True
+    tag = re.match(_CSS_IDENT, target)
+    ids = [_css_unescape(val) for val in re.findall(rf"#({_CSS_IDENT})", target)]
+    classes = {_css_unescape(val) for val in re.findall(rf"\.({_CSS_IDENT})", target)}
+    if tag is None and not ids and not classes and not attr_indices:
+        return False
+    tag_name = _css_unescape(tag[0]).casefold() if tag is not None else None
+    return ((tag_name is None or tag_name == element.tag)
             and all(value == element.attrs.get("id") for value in ids)
             and classes.issubset((element.attrs.get("class") or "").split()))
 
@@ -187,9 +431,7 @@ class _HTMLDocument(HTMLParser):
     def finish(self):
         rules = []
         for stylesheet in self.stylesheets:
-            for selector, block in re.findall(r"([^{}]+)\{([^{}]*)\}", _CSS_COMMENT.sub("", stylesheet)):
-                declarations = _declarations(block)
-                rules.extend((part, declarations) for part in _css_unescape(selector).split(","))
+            rules.extend(_extract_css_rules(stylesheet))
 
         def render(element, inherited, parent_hidden=False):
             style = inherited.copy()
@@ -351,11 +593,24 @@ def document_view(extension: str, raw: bytes, text: str) -> DocumentView:
         findings: list[str] = []
         anomalies: list[str] = []
         duplicates = []
-        records = [text] if extension == ".json" else text.splitlines()
+        records = [text] if extension == ".json" else [line for line in text.splitlines() if line.strip()]
         data = [parse_corpus_json(record, anomalies, duplicates) for record in records]
         channels = list(_json_channels(data + duplicates, findings))
         channels.append(Channel("decoded JSON", json.dumps(data + duplicates, ensure_ascii=False)))
         return DocumentView(text, channels, findings, anomalies)
+    if extension == ".ics":
+        unfolded = re.sub(r"\r?\n[ \t]", "", text)
+        channels = []
+        visible_parts = []
+        for line in unfolded.splitlines():
+            if ":" in line:
+                prop, _, val = line.partition(":")
+                name = prop.split(";", 1)[0].strip().upper()
+                if name in {"SUMMARY", "DESCRIPTION", "LOCATION", "ORGANIZER", "ATTENDEE", "URL"}:
+                    channels.append(Channel(f"ICS {name}", val, name == "URL"))
+                if name in {"SUMMARY", "DESCRIPTION"} and val.strip():
+                    visible_parts.append(val.strip().replace("\\n", " ").replace("\\,", ","))
+        return DocumentView("\n".join(visible_parts), channels)
     if extension in {".csv", ".tsv"}:
         delimiter = "\t" if extension == ".tsv" else ","
         rows = csv.reader(io.StringIO(text, newline=""), strict=True, delimiter=delimiter)
@@ -364,6 +619,57 @@ def document_view(extension: str, raw: bytes, text: str) -> DocumentView:
             channels.extend(Channel("CSV cell", cell) for cell in row)
             channels.append(Channel("CSV row", " ".join(row)))
         return DocumentView(text, channels)
+    if extension in {".rss", ".atom"}:
+        if re.search(r"<!\s*(?:DOCTYPE|ENTITY)", text, re.I):
+            raise ValueError("Feed XML document type and entity declarations are disallowed")
+        root = ElementTree.fromstring(text)
+        view = DocumentView()
+        view.channels.extend(
+            Channel("XML markup", comment or instruction)
+            for comment, instruction in re.findall(r"<!--(.*?)-->|<\?(.*?)\?>", text, re.S)
+        )
+        parts: list[str] = []
+
+        def _local(tag: str) -> str:
+            return tag.rsplit("}", 1)[-1].lower()
+
+        entries = [node for node in root.iter() if _local(node.tag) in {"item", "entry"}]
+        for entry in entries:
+            title = date_str = link_val = ""
+            body_chunks: list[str] = []
+            for child in entry:
+                cname = _local(child.tag)
+                ctext = "".join(child.itertext()).strip()
+                if cname == "title" and ctext:
+                    title = ctext
+                elif cname in {"pubdate", "published", "updated"} and ctext and not date_str:
+                    date_str = ctext
+                elif cname == "link":
+                    href = child.attrib.get("href", "").strip() or ctext
+                    if href:
+                        link_val = href
+                        view.channels.append(Channel("feed link", href, True))
+                elif cname in {"description", "summary", "content", "encoded"} and ctext:
+                    if "<" in ctext and ">" in ctext:
+                        html_sub = _html_view(ctext)
+                        view.channels.extend(html_sub.channels)
+                        view.findings.extend(html_sub.findings)
+                        view.anomalies.extend(html_sub.anomalies)
+                        if html_sub.text.strip():
+                            body_chunks.append(html_sub.text.strip())
+                    else:
+                        body_chunks.append(ctext)
+            header = " ".join(x for x in (title, f"({date_str})" if date_str else "") if x)
+            if header:
+                parts.append(header)
+                view.channels.append(Channel("feed header", header))
+            for chunk in body_chunks:
+                parts.append(chunk)
+                view.channels.append(Channel("feed body", chunk))
+            if link_val and not body_chunks and not title:
+                parts.append(link_val)
+        view.text = "\n".join(parts)
+        return view
     if extension == ".xml":
         if re.search(r"<!\s*(?:DOCTYPE|ENTITY)", text, re.I):
             raise ValueError("XML document type and entity declarations are disallowed")
@@ -376,11 +682,11 @@ def document_view(extension: str, raw: bytes, text: str) -> DocumentView:
         channels.append(Channel("XML text", "".join(root.itertext())))
         return DocumentView(" ".join(root.itertext()), channels)
     if extension == ".md":
-        view = _html_view(text) if "<" in text or "&" in text else DocumentView(
+        view = _html_view(text) if _markdown_has_real_html(text) else DocumentView(
             text, lines=_visible_lines([(text, 1)]),
         )
         view.channels.extend(Channel("Markdown link", match[1], True)
                              for match in _MARKDOWN_URL.finditer(text))
         return view
-    channels = _html_view(text).channels if "<" in text else []
+    channels = _html_view(text).channels if _markdown_has_real_html(text) else []
     return DocumentView(text, channels, lines=_visible_lines([(text, 1)]))

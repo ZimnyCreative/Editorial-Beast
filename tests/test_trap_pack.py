@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 from frontier.cli import main
 from frontier.corpus import ingest_corpus
-from frontier.desk import (
+from frontier.trap_checks import (
     INTENT_FLOOR, dead_link_urls, famous_essay_match, review_sources, score_intent,
 )
 from frontier.safety.audit import AuditTrail, verify_audit_log

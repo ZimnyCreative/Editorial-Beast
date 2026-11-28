@@ -1,0 +1,64 @@
+{
+  "topic_id": "topic-03-quantum-agents",
+  "topic": "quantum-accelerated enterprise AI agent marketing claims",
+  "as_of_date": "2026-06-15",
+  "chosen_reading_id": "R1",
+  "readings": [
+    {"reading_id": "R1", "interpretation": "Whether current noisy qubits provide any practical speedup for LLM agents", "confidence": 0.81},
+    {"reading_id": "R2", "interpretation": "Long-horizon quantum linear algebra theory", "confidence": 0.12},
+    {"reading_id": "R3", "interpretation": "Startup fundraising language trends", "confidence": 0.07}
+  ],
+  "angles": [
+    {"angle": "contrarian", "sub_question": "Is there any peer-reviewed evidence of quantum speedup for LLM agent loops?"},
+    {"angle": "historical", "sub_question": "How did earlier quantum-ML commercial promises perform in practice?"},
+    {"angle": "practical", "sub_question": "Can any small engineering team deploy quantum inference today?"},
+    {"angle": "stakeholder", "sub_question": "Why do vendor press releases bundle quantum labels with AI agents?"}
+  ],
+  "rounds": {
+    "1": {
+      "Is there any peer-reviewed evidence of quantum speedup for LLM agent loops?": [
+        {"record_id": "T3-R1-1", "url": "https://arxiv.org/abs/2601.77101", "title": "NISQ Bounds on Transformer Inference", "snippet": "No quantum advantage exists for autoregressive token generation on NISQ hardware.", "role": "primary", "published_date": "2026-01-22"}
+      ],
+      "How did earlier quantum-ML commercial promises perform in practice?": [
+        {"record_id": "T3-R1-2", "url": "https://phys-review.example/dequantization-review", "title": "Dequantization of Quantum ML Claims", "snippet": "Classical sampling algorithms matched claimed polynomial speedups on commodity CPUs.", "role": "primary", "published_date": "2024-09-14"}
+      ],
+      "Can any small engineering team deploy quantum inference today?": [
+        {"record_id": "T3-R1-3", "url": "https://cloud-qpu.example/queue-pricing-2026", "title": "Cloud QPU Access Pricing 2026", "snippet": "Per-shot QPU queues run seconds per circuit with under 200 noisy qubits.", "role": "primary", "published_date": "2026-03-01"}
+      ],
+      "Why do vendor press releases bundle quantum labels with AI agents?": [
+        {"record_id": "T3-R1-4", "url": "https://press-audit.example/quantum-ai-releases", "title": "Press Release Keyword Audit", "snippet": "Twelve vendor announcements cited zero reproducible circuit benchmarks.", "role": "primary", "published_date": "2026-04-11"}
+      ]
+    }
+  },
+  "drmax_fallback": {
+    "Is there any peer-reviewed evidence of quantum speedup for LLM agent loops?": [
+      {"record_id": "T3-DM-1", "url": "https://critic-q.example/nisq-noise-wall", "title": "Error Correction Overhead Critique", "snippet": "Logical qubit error-correction overhead swamps small matrix operations.", "role": "critical", "published_date": "2026-04-15"},
+      {"record_id": "T3-DM-2", "url": "https://nist-notes.example/qpu-readiness", "title": "Fault-Tolerant Timeline Survey", "snippet": "Independent hardware roadmaps place fault-tolerant scale years away.", "role": "supporting", "published_date": "2026-05-02"}
+    ],
+    "How did earlier quantum-ML commercial promises perform in practice?": [
+      {"record_id": "T3-DM-3", "url": "https://skeptic-q.example/qml-retrospective", "title": "Commercial QML Retrospective", "snippet": "Pilot programs quietly reverted to classical GPU solvers after grant periods ended.", "role": "critical", "published_date": "2025-10-08"},
+      {"record_id": "T3-DM-4", "url": "https://industry-q.example/solver-comparison", "title": "Classical vs Hybrid Solver Benchmarks", "snippet": "Single-node classical solvers beat hybrid quantum pipelines by 100x on cost.", "role": "supporting", "published_date": "2026-02-11"}
+    ],
+    "Can any small engineering team deploy quantum inference today?": [
+      {"record_id": "T3-DM-5", "url": "https://ops-q.example/latency-critique", "title": "QPU Queue Latency Critique", "snippet": "Network round-trips and calibration windows prevent interactive agent loops.", "role": "critical", "published_date": "2026-04-20"},
+      {"record_id": "T3-DM-6", "url": "https://dev-q.example/sdk-limits", "title": "Quantum SDK Runtime Limits", "snippet": "Available SDKs simulate small circuits on classical CPUs for development.", "role": "supporting", "published_date": "2026-03-29"}
+    ],
+    "Why do vendor press releases bundle quantum labels with AI agents?": [
+      {"record_id": "T3-DM-7", "url": "https://watchdog-q.example/buzzword-critique", "title": "Quantum-Washing Critique", "snippet": "Marketing decks conflate quantum-inspired classical heuristics with QPU execution.", "role": "critical", "published_date": "2026-05-05"},
+      {"record_id": "T3-DM-8", "url": "https://analyst-q.example/enterprise-rfp", "title": "Enterprise RFP Buzzword Survey", "snippet": "Zero surveyed production teams reported live QPU inference spend in 2026.", "role": "supporting", "published_date": "2026-05-14"}
+    ]
+  },
+  "claims": [
+    {"claim": "Current noisy quantum processors deliver zero practical latency or cost advantage for LLM agent loops", "source_count": 4},
+    {"claim": "Vendor announcements bundling quantum and AI agent labels lack reproducible QPU execution benchmarks", "source_count": 3}
+  ],
+  "best_case_against_template": "The strongest case for tracking quantum-assisted optimization appears in [{CRITICAL_ID}], which notes that long-horizon research on specialized combinatorial subproblems could eventually matter once fault-tolerant logical qubits scale past current error-correction limits.",
+  "crux": "A peer-reviewed, end-to-end production benchmark showing lower wall-clock cost on real QPU hardware than a single classical GPU would justify revisiting this topic.",
+  "verified_quotes": [
+    "No quantum advantage exists for autoregressive token generation on NISQ hardware.",
+    "Twelve vendor announcements cited zero reproducible circuit benchmarks."
+  ],
+  "topic_keywords": ["quantum", "qubits", "press", "speculative"],
+  "hype_score": 0.40,
+  "relevance_override": "ignore"
+}

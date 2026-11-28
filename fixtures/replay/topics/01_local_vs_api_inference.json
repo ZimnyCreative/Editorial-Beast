@@ -1,0 +1,65 @@
+{
+  "topic_id": "topic-01-local-vs-api",
+  "topic": "local vs API inference economics for small teams",
+  "as_of_date": "2026-06-15",
+  "chosen_reading_id": "R1",
+  "readings": [
+    {"reading_id": "R1", "interpretation": "Break-even total cost of self-hosted GPUs vs metered API tokens", "confidence": 0.62},
+    {"reading_id": "R2", "interpretation": "Hardware supply chain and colocation lead times", "confidence": 0.22},
+    {"reading_id": "R3", "interpretation": "Data residency compliance mandates for hosted inference", "confidence": 0.16}
+  ],
+  "angles": [
+    {"angle": "contrarian", "sub_question": "When does self-hosting GPUs cost more than metered APIs?"},
+    {"angle": "historical", "sub_question": "How did earlier cloud versus on-prem cost curves resolve?"},
+    {"angle": "practical", "sub_question": "What sustained utilization reaches break-even for a 5-person team?"},
+    {"angle": "stakeholder", "sub_question": "How do API pricing tiers and contracts shape vendor lock-in?"}
+  ],
+  "rounds": {
+    "1": {
+      "When does self-hosting GPUs cost more than metered APIs?": [
+        {"record_id": "T1-R1-1", "url": "https://arxiv.org/abs/2602.11001?utm_source=feed", "title": "Small-Team GPU Utilization Study", "snippet": "Idle overnight GPU clusters erase 62% of nominal hardware discounts.", "role": "primary", "published_date": "2026-02-18", "origin_url": "https://arxiv.org/abs/2602.11001"},
+        {"record_id": "T1-R1-2", "url": "https://digest.example/gpu-study-recap", "title": "Syndicated GPU Study Recap", "snippet": "Recap of the February study on overnight idle clusters.", "role": "supporting", "published_date": "2026-02-20", "origin_url": "https://arxiv.org/abs/2602.11001"},
+        {"record_id": "T1-R1-3", "url": "https://ops-audit.example/tco-rebuttal", "title": "Hidden Ops Payroll in Self-Hosting", "snippet": "Driver patching and on-call hours double real cost below 40% utilization.", "role": "critical", "published_date": "2026-03-04"}
+      ],
+      "How did earlier cloud versus on-prem cost curves resolve?": [
+        {"record_id": "T1-R1-4", "url": "https://archive.example/cloud-repatriation-2023", "title": "Cloud Repatriation Ledger", "snippet": "Repatriation paid off only for steady 24/7 base load.", "role": "primary", "published_date": "2024-05-11"},
+        {"record_id": "T1-R1-5", "url": "https://critic-cloud.example/capex-trap", "title": "Hardware Depreciation Critique", "snippet": "Three-year GPU amortization outpaces annual API price drops.", "role": "critical", "published_date": "2025-11-19"}
+      ],
+      "What sustained utilization reaches break-even for a 5-person team?": [
+        {"record_id": "T1-R1-6", "url": "https://bench.example/vllm-breakeven", "title": "vLLM Production Cost Telemetry", "snippet": "Break-even required 45% average weekly utilization on H100 nodes.", "role": "primary", "published_date": "2026-03-10"},
+        {"record_id": "T1-R1-7", "url": "https://skeptic.example/ops-overhead", "title": "Why Five-Person Teams Miss Break-Even", "snippet": "Small teams average 22% utilization once weekend idle hours count.", "role": "critical", "published_date": "2026-03-22"}
+      ],
+      "How do API pricing tiers and contracts shape vendor lock-in?": [
+        {"record_id": "T1-R1-8", "url": "https://docs-audit.example/cache-lockin", "title": "Prompt Cache Portability Report", "snippet": "Provider-specific prompt caches raise switching costs by 28%.", "role": "primary", "published_date": "2026-04-02"},
+        {"record_id": "T1-R1-9", "url": "https://legal-tech.example/api-terms-critique", "title": "Enterprise API Lock-In Critique", "snippet": "Committed-use discounts trade flexibility for short-term rate cuts.", "role": "critical", "published_date": "2026-04-14"}
+      ]
+    },
+    "2": {
+      "When does self-hosting GPUs cost more than metered APIs?": [
+        {"record_id": "T1-R2-1", "url": "https://finops.example/inference-invoices-2026", "title": "FinOps Inference Invoice Survey", "snippet": "Metered APIs beat leased racks in 7 of 10 sampled teams under 10M tokens/day.", "role": "supporting", "published_date": "2026-04-28"}
+      ],
+      "How did earlier cloud versus on-prem cost curves resolve?": [
+        {"record_id": "T1-R2-2", "url": "https://systems.example/onprem-history", "title": "Decade of Repatriation Case Studies", "snippet": "Workloads with bursty daytime demand stayed cheaper on metered clouds.", "role": "supporting", "published_date": "2026-01-30"}
+      ],
+      "What sustained utilization reaches break-even for a 5-person team?": [
+        {"record_id": "T1-R2-3", "url": "https://colocost.example/rack-power-2026", "title": "Colocation Power and Cooling Ledger", "snippet": "Power and support add $1,450 per month per four-GPU server.", "role": "supporting", "published_date": "2026-04-05"}
+      ],
+      "How do API pricing tiers and contracts shape vendor lock-in?": [
+        {"record_id": "T1-R2-4", "url": "https://openrouter-bench.example/portability", "title": "Multi-Provider Routing Study", "snippet": "Standardized JSON contracts cut provider migration to under two days.", "role": "supporting", "published_date": "2026-05-01"}
+      ]
+    }
+  },
+  "claims": [
+    {"claim": "Self-hosted GPU clusters lose their cost edge below 40% sustained weekly utilization once ops overhead is priced", "source_count": 4},
+    {"claim": "Provider-specific prompt caches and committed-use tiers create measurable lock-in unless teams enforce portable schemas", "source_count": 3}
+  ],
+  "best_case_against_template": "The strongest case against staying on metered APIs comes from teams with steady 24/7 queues documented in [{CRITICAL_ID}], where continuous utilization amortizes fixed hardware across predictable daytime and overnight batch loads while insulating budgets from upstream price revisions.",
+  "crux": "Sustained weekly cluster utilization above 45% without adding dedicated infrastructure headcount would flip the call toward self-hosting.",
+  "verified_quotes": [
+    "Idle overnight GPU clusters erase 62% of nominal hardware discounts.",
+    "Metered APIs beat leased racks in 7 of 10 sampled teams under 10M tokens/day."
+  ],
+  "topic_keywords": ["inference", "economics", "lock-in", "architectural", "contracts", "budget", "benchmark"],
+  "hype_score": 0.15,
+  "relevance_override": "worth your attention"
+}

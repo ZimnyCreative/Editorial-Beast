@@ -179,8 +179,14 @@ A reviewer working from this packet can request 1 additional record with a state
 def editorial_response(stage, prompt, source_pattern):
     if stage == "inquiry":
         return canonical_json(_inquiry(prompt, source_pattern)).decode()
-    data = strict_json(prompt)
-    quotes = data["verified_quotes"]
+    quotes = None
+    for match in source_pattern.finditer(prompt):
+        if match[1] == "verified_quotes":
+            quotes = strict_json(html.unescape(match[2]).strip())
+            break
+    if quotes is None:
+        data = strict_json(prompt)
+        quotes = data["verified_quotes"]
     lines = {value["text"]: value for value in quotes.values()}
     sample = all(line in lines for line in _SAMPLE)
     if stage == "evidence":

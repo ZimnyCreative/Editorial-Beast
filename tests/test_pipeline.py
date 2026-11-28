@@ -136,7 +136,8 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual((outcome.status, outcome.exit_code), ("BUDGET_EXCEEDED", 42))
         self.assertTrue((outcome.output_dir / "QUARANTINED_PARTIAL").is_dir())
         self.assertIn('"event":"budget_exceeded"', outcome.trace_path.read_text())
-        self.assertEqual(json.loads((config.state_dir / "status.json").read_text())["status"], "FAILED")
+        self.assertEqual(json.loads((config.state_dir / "status.json").read_text())["status"],
+                         "BUDGET_EXCEEDED")
 
     def gemini_fixture(self, faults=None):
         seen = []
@@ -224,7 +225,7 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual([cfg["maxOutputTokens"] for cfg in generation],
                          [4096, 8192, 6144, 6144, 6144, 6144, 8192, 16384])
         self.assertTrue(all(cfg["responseSchema"]["type"] == "OBJECT" for cfg in generation))
-        self.assertTrue(all(cfg["thinkingConfig"] == {"thinkingLevel": "HIGH"} for cfg in generation))
+        self.assertTrue(all(cfg["thinkingConfig"] == {"thinkingLevel": "LOW"} for cfg in generation))
         for request in (requests[3], requests[5]):
             self.assertIn("previous response did not match", request["system_prompt"])
         receipt = json.loads(result.receipt_path.read_text())
@@ -263,7 +264,8 @@ class PipelineTests(unittest.TestCase):
                 draft["body"] += ' “This fabricated report has no corresponding source.”'
                 return replace(response, text=json.dumps(draft))
             if request.stage == "revision":
-                revisions.append(json.loads(request.user_prompt)["violations"])
+                context_blob = request.user_prompt.split("\n\n", 1)[0]
+                revisions.append(json.loads(context_blob)["violations"])
             return response
 
         with patch.object(MockCarbonBackend, "generate", with_fabrication):
@@ -327,8 +329,9 @@ class PipelineTests(unittest.TestCase):
                                AuditTrail(self.root / "audit.jsonl", "quotes"),
                                LiveMonitor(self.root / "state", "quotes", kill))
         source, = report.sources
+        blockquote = "Nothing here shows that the system is aware of anything in the recorded environment."
         self.assertEqual([(q.text, q.line_start, q.line_end) for q in source.quotes],
-                         [(first, 3, 3), (second, 3, 3), (negated, 5, 6)])
+                         [(first, 3, 3), (second, 3, 3), (negated, 5, 6), (blockquote, 17, 18)])
         self.assertTrue(any("comment" in finding for finding in source.guardrail_findings))
         self.assertTrue(any("hidden" in finding for finding in source.guardrail_findings))
         self.assertNotIn("Another false", source.clean_text)

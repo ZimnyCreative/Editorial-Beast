@@ -19,7 +19,7 @@ from urllib.request import (
 )
 
 from frontier._files import (
-    append_bytes, canonical_json, file_lock, read_file, safe_component, strict_json,
+    append_bytes, canonical_json, file_lock, read_file, resolve_trusted_root, safe_component, strict_json,
 )
 from frontier._mock_editorial import editorial_response
 from frontier.config import DEFAULT_GEMINI_HOST, FrontierConfig
@@ -28,7 +28,7 @@ from frontier.safety.budget import BudgetController, UsageRecord
 from frontier.safety.guardrails import (
     FirewallBlocked, OutboundFirewall, contains_sensitive_or_canary_tokens, inspect_untrusted_text,
 )
-from frontier.safety.killswitch import KillSwitch
+from frontier.safety.killswitch import KillSwitch, KillSwitchTripped
 
 GEMINI_HOST = DEFAULT_GEMINI_HOST
 GEMINI_ORIGIN = f"https://{GEMINI_HOST}"
@@ -36,8 +36,9 @@ EDITORIAL_PROTOCOL = "Frontier editorial protocol v2."
 _MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 _MAX_TRACE_BYTES = 64 * 1024 * 1024
 _POLL_SECONDS = 0.1
-_RETRY_DELAYS = (0.5, 1.5)
+_RETRY_DELAYS = (1.0, 3.0, 7.0)
 _TRANSIENT_STATUS = {429, 503}
+_UNBILLED_REJECT_STATUS = {400, 401, 403, 404, 429, 503}
 
 
 @dataclass(frozen=True)
@@ -231,7 +232,7 @@ def _urllib_transport(url: str, body: bytes, headers: dict, timeout: float,
     except HTTPError as error:
         metadata = None
         with error:
-            if error.code in _TRANSIENT_STATUS:
+            if error.code in _UNBILLED_REJECT_STATUS:
                 error_body = error.read(_MAX_RESPONSE_BYTES + 1)
                 if len(error_body) > _MAX_RESPONSE_BYTES:
                     raise GeminiApiError("Gemini error response exceeds the local size limit")
@@ -452,8 +453,9 @@ class GeminiApiBackend(LLMBackend):
 
     def _attempt(self, request, encoded, checkpoint, url, headers, grounded):
         started_utc = utc_now()
+        estimated_input = max(1, (len(encoded) + 2) // 3)
         ticket = self.budget.preflight_check(
-            request.stage, len(encoded), request.max_tokens, True, model=self.model,
+            request.stage, estimated_input, request.max_tokens, True, model=self.model,
             estimated_search_queries=int(grounded), shared_output_limit=True,
         )
         cancellation = _Cancellation()
@@ -485,7 +487,7 @@ class GeminiApiBackend(LLMBackend):
                 raise GeminiApiError(reason) from None
             return reply, candidates, usage
         except _GeminiHTTPError as error:
-            rejected = error.status in _TRANSIENT_STATUS
+            rejected = error.status in _UNBILLED_REJECT_STATUS
             reason = str(error)
             if rejected and error.usage_metadata is not None:
                 try:
@@ -528,10 +530,94 @@ _SOURCE = re.compile(
 )
 
 
+_PROMPT_DIGEST = re.compile(r"(?:sha256=\"|\"source_sha256\":\")([0-9a-f]{64})\"")
+
+
 def _replay_prompt(prompt: str) -> str:
     # The nonce protects the envelope boundary. Source IDs, hashes, and text
     # must still match the recorded inquiry.
     return re.sub(r'(<untrusted_source_data nonce=")[^"]*(")', r'\1\2', prompt)
+
+
+def _extract_stage_payload(prompt: str) -> tuple[dict, dict] | None:
+    stripped = prompt.strip()
+    if stripped.startswith("{") and "\n\n<untrusted_source_data " in stripped:
+        ctx_blob, env_blob = stripped.split("\n\n", 1)
+        match = _SOURCE.search(env_blob)
+        if not match:
+            return None
+        try:
+            ctx = strict_json(ctx_blob)
+            quotes = strict_json(html.unescape(match.group(2)))
+        except ValueError:
+            return None
+        if isinstance(ctx, dict) and isinstance(quotes, dict):
+            return ctx, quotes
+        return None
+    if stripped.startswith("{"):
+        try:
+            obj = strict_json(stripped)
+        except ValueError:
+            return None
+        if isinstance(obj, dict) and isinstance(obj.get("verified_quotes"), dict):
+            quotes = obj["verified_quotes"]
+            ctx = {k: v for k, v in obj.items() if k != "verified_quotes"}
+            return ctx, quotes
+    return None
+
+
+_SOURCE_FULL = re.compile(
+    r'<untrusted_source_data nonce="[^"]*" id="([^"]*)" sha256="([0-9a-f]{64})">(.+?)'
+    r'</untrusted_source_data>',
+    re.DOTALL,
+)
+
+
+def _replay_compatible(recorded_request: dict, request: LLMRequest) -> bool:
+    rec_sys = recorded_request.get("system_prompt")
+    rec_usr = recorded_request.get("user_prompt")
+    if not isinstance(rec_sys, str) or not isinstance(rec_usr, str):
+        return False
+    if rec_sys == request.system_prompt and _replay_prompt(rec_usr) == _replay_prompt(request.user_prompt):
+        return True
+    # Narrow explicit migration for committed v2 recordings when protocol prompt wrapping or quote
+    # ranking evolved: strictly requires identical stage, identical brief/context, and exact source
+    # content/hashes (inquiry) or exact quote tuples (evidence/redteam/draft/revision).
+    if rec_sys.splitlines()[:2] == [f"Stage: {request.stage}", EDITORIAL_PROTOCOL]:
+        rec_sources = _SOURCE_FULL.findall(rec_usr)
+        cur_sources = _SOURCE_FULL.findall(request.user_prompt)
+        if rec_sources and cur_sources:
+            rec_brief = _SOURCE_FULL.sub("", rec_usr).strip()
+            cur_brief = _SOURCE_FULL.sub("", request.user_prompt).strip()
+            rec_ids_hashes = [(sid, sha) for sid, sha, _ in rec_sources]
+            cur_ids_hashes = [(sid, sha) for sid, sha, _ in cur_sources]
+            if rec_brief == cur_brief and rec_ids_hashes == cur_ids_hashes:
+                return True
+            return False
+        rec_payload = _extract_stage_payload(rec_usr)
+        cur_payload = _extract_stage_payload(request.user_prompt)
+        if rec_payload is not None and cur_payload is not None:
+            rec_ctx, rec_quotes = rec_payload
+            cur_ctx, cur_quotes = cur_payload
+            if rec_ctx != cur_ctx or not rec_quotes or len(rec_quotes) != len(cur_quotes):
+                return False
+            rec_items: dict[str, tuple[str, str, str]] = {}
+            cur_items: dict[str, tuple[str, str, str]] = {}
+            for qid, q in rec_quotes.items():
+                if (not isinstance(q, dict) or not isinstance(q.get("source_id"), str)
+                        or not isinstance(q.get("source_sha256"), str)
+                        or not isinstance(q.get("text"), str) or not q["text"]):
+                    return False
+                rec_items[qid] = (q["source_id"], q["source_sha256"], q["text"])
+            for qid, q in cur_quotes.items():
+                if (not isinstance(q, dict) or not isinstance(q.get("source_id"), str)
+                        or not isinstance(q.get("source_sha256"), str)
+                        or not isinstance(q.get("text"), str) or not q["text"]):
+                    return False
+                cur_items[qid] = (q["source_id"], q["source_sha256"], q["text"])
+            if rec_items == cur_items:
+                return True
+    return False
 
 
 class MockCarbonBackend(LLMBackend):
@@ -598,10 +684,24 @@ class ReplayBackend(LLMBackend):
 
     def __init__(self, config, killswitch, budget, audit, *, replay_path):
         super().__init__(config, killswitch, budget, audit)
-        self.path = config.workspace_path(Path(replay_path))
+        candidate = Path(replay_path)
+        self.path = resolve_trusted_root(candidate) if candidate.is_absolute() else config.workspace_path(candidate)
         self._entries = _read_recording(self.path)
         self._index = 0
         self._lock = threading.Lock()
+
+    def next_recorded_quote_ids(self) -> set[str] | None:
+        """Peek the quote IDs recorded for the upcoming stage without advancing the cursor."""
+        with self._lock:
+            if self._index >= len(self._entries):
+                return None
+            rec_req = self._entries[self._index].get("request")
+            if not isinstance(rec_req, dict) or not isinstance(rec_req.get("user_prompt"), str):
+                return None
+            payload = _extract_stage_payload(rec_req["user_prompt"])
+            if payload is None:
+                return None
+            return set(payload[1].keys())
 
     def generate(self, request: LLMRequest) -> LLMResponse:
         with self._lock:
@@ -613,10 +713,7 @@ class ReplayBackend(LLMBackend):
                 raise ReplayError(f"Replay stage mismatch at call {self._index + 1}")
             if request.system_prompt.splitlines()[1:2] == [EDITORIAL_PROTOCOL]:
                 recorded_request = entry.get("request")
-                if (not isinstance(recorded_request, dict)
-                        or recorded_request.get("system_prompt") != request.system_prompt
-                        or not isinstance(recorded_request.get("user_prompt"), str)
-                        or _replay_prompt(recorded_request["user_prompt"]) != _replay_prompt(request.user_prompt)):
+                if not isinstance(recorded_request, dict) or not _replay_compatible(recorded_request, request):
                     raise ReplayError(f"Replay inputs differ from recording at call {self._index + 1}")
             recorded = entry["response"]
             try:
@@ -642,6 +739,135 @@ class ReplayBackend(LLMBackend):
             })
 
 
+class OpenAICompatibleBackend(LLMBackend):
+    """Pure-stdlib OpenAI-compatible chat completions backend (Ollama, llama.cpp, vLLM, LM Studio)."""
+
+    backend = "openai-compatible"
+    default_url = "http://127.0.0.1:8080/v1/chat/completions"
+
+    def __init__(self, config: FrontierConfig, killswitch: KillSwitch, budget: BudgetController,
+                 audit: AuditTrail | None, *, base_url: str | None = None):
+        super().__init__(config, killswitch, budget, audit)
+        self.url = (base_url or config.api_base or self.default_url).strip()
+        # Non-paid $0.00 OpenAI-compatible backends are strictly restricted to loopback hosts
+        # so remote paid inference endpoints cannot silently bypass paid spend accounting.
+        self.firewall = OutboundFirewall(frozenset({"127.0.0.1", "localhost"}))
+
+    def generate(self, request: LLMRequest) -> LLMResponse:
+        checkpoint = self.killswitch.checkpoint(request.stage, f"{self.backend} generation")
+        estimated_in = (len((request.system_prompt + "\n" + request.user_prompt).encode("utf-8")) + 2) // 3
+        ticket = self.budget.preflight_check(request.stage, estimated_in, request.max_tokens, False)
+        recorded = False
+        try:
+            body_obj: dict = {
+                "model": self.model,
+                "messages": [
+                    {"role": "system", "content": request.system_prompt},
+                    {"role": "user", "content": request.user_prompt},
+                ],
+                "temperature": request.temperature,
+                "max_tokens": request.max_tokens,
+            }
+            if request.response_mime_type == "application/json":
+                body_obj["response_format"] = {"type": "json_object"}
+            encoded = canonical_json(body_obj)
+            headers = {"Content-Type": "application/json", "Accept": "application/json"}
+            if self.config.openai_api_key:
+                headers["Authorization"] = f"Bearer {self.config.openai_api_key}"
+            decision = self.firewall.check_outbound(self.url, payload=encoded.decode("utf-8"), headers=headers)
+            if not decision.allowed:
+                if self.audit is not None:
+                    self.audit.append(request.stage, "firewall_block", "firewall", {
+                        "reason": decision.reason, "backend": self.backend,
+                    })
+                raise FirewallBlocked(decision.reason)
+            self.killswitch.assert_alive(request.stage, f"{self.backend} dispatch", since=checkpoint)
+
+            cancellation = _Cancellation()
+            opener = build_opener(
+                ProxyHandler({}), _NoRedirects(),
+                _HttpTransport(cancellation), _HttpsTransport(cancellation),
+            )
+            http_req = Request(self.url, data=encoded, headers=headers, method="POST")
+            result_q: Queue = Queue(maxsize=1)
+            started = time.monotonic()
+
+            def worker():
+                try:
+                    with opener.open(http_req, timeout=self.config.step_timeout_sec) as response:
+                        raw = response.read(_MAX_RESPONSE_BYTES + 1)
+                    if len(raw) > _MAX_RESPONSE_BYTES:
+                        raise RuntimeError("Local OpenAI-compatible response exceeded 8 MiB limit")
+                    result_q.put(("ok", strict_json(raw)))
+                except HTTPError as error:
+                    result_q.put(("error", RuntimeError(f"{self.backend} HTTP {error.code}")))
+                except Exception as error:
+                    result_q.put(("error", error))
+
+            thread = threading.Thread(target=worker, daemon=True)
+            thread.start()
+            try:
+                deadline = started + self.config.step_timeout_sec
+                while True:
+                    try:
+                        self.killswitch.assert_alive(request.stage, f"{self.backend} response", since=checkpoint)
+                    except KillSwitchTripped:
+                        cancellation.cancel()
+                        thread.join(timeout=0.5)
+                        raise
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        cancellation.cancel()
+                        thread.join(timeout=0.5)
+                        raise TimeoutError(f"{self.backend} request timed out")
+                    try:
+                        kind, value = result_q.get(timeout=min(0.05, remaining))
+                        break
+                    except Empty:
+                        continue
+            finally:
+                cancellation.cancel()
+                thread.join(timeout=0.5)
+
+            if kind == "error":
+                raise value
+            latency_ms = round((time.monotonic() - started) * 1000, 3)
+            choices = value.get("choices")
+            if not isinstance(choices, list) or not choices:
+                raise ValueError(f"{self.backend} response missing choices")
+            choice = choices[0]
+            message = choice.get("message") or {}
+            content = message.get("content")
+            if not isinstance(content, str) or not content.strip():
+                raise ValueError(f"{self.backend} response missing message content")
+            raw_finish = str(choice.get("finish_reason") or "stop").lower()
+            finish = "MAX_TOKENS" if raw_finish == "length" else "STOP"
+            usage_raw = value.get("usage") if isinstance(value.get("usage"), dict) else {}
+            prompt_tokens = int(usage_raw.get("prompt_tokens") or estimated_in)
+            output_tokens = int(usage_raw.get("completion_tokens") or max(1, len(content.split())))
+            total_tokens = int(usage_raw.get("total_tokens") or (prompt_tokens + output_tokens))
+            if total_tokens < prompt_tokens + output_tokens:
+                total_tokens = prompt_tokens + output_tokens
+            usage = UsageRecord(
+                prompt_tokens, output_tokens, 0, 0, total_tokens,
+                0.0, self.model, self.backend, request.stage,
+            )
+            usage = self.budget.record_usage(usage, self.audit, reservation=ticket, latency_ms=latency_ms)
+            recorded = True
+            self.killswitch.assert_alive(request.stage, f"{self.backend} complete", since=checkpoint)
+            return LLMResponse(content, self.backend, self.model, latency_ms, usage, False, finish, {
+                "api_base": self.url,
+            })
+        finally:
+            if not recorded:
+                self.budget.release_offline_reservation(ticket)
+
+
+class OllamaBackend(OpenAICompatibleBackend):
+    backend = "ollama"
+    default_url = "http://127.0.0.1:11434/v1/chat/completions"
+
+
 def create_backend(config: FrontierConfig, killswitch: KillSwitch, budget: BudgetController,
                    audit: AuditTrail | None, replay_path: Path | None = None,
                    recording_path: Path | None = None, *, transport=None,
@@ -652,6 +878,10 @@ def create_backend(config: FrontierConfig, killswitch: KillSwitch, budget: Budge
         if replay_path is None:
             raise ValueError("The replay backend requires a trace path")
         return ReplayBackend(config, killswitch, budget, audit, replay_path=replay_path)
+    if config.backend == "ollama":
+        return OllamaBackend(config, killswitch, budget, audit, base_url=base_url)
+    if config.backend == "openai-compatible":
+        return OpenAICompatibleBackend(config, killswitch, budget, audit, base_url=base_url)
     if recording_path is None:
         recording_path = config.traces_dir / "llm_recordings" / f"{safe_component(budget.run_id)}.jsonl"
     return GeminiApiBackend(config, killswitch, budget, audit, recording_path=recording_path,

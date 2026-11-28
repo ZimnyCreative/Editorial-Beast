@@ -1,0 +1,65 @@
+{
+  "topic_id": "topic-02-benchmark-saturation",
+  "topic": "frontier benchmark saturation claims and leaderboard hype",
+  "as_of_date": "2026-06-15",
+  "chosen_reading_id": "R1",
+  "readings": [
+    {"reading_id": "R1", "interpretation": "Whether 98% leaderboard scores reflect real reasoning gains or contamination", "confidence": 0.74},
+    {"reading_id": "R2", "interpretation": "Vendor PR coordination around launch-day benchmark charts", "confidence": 0.16},
+    {"reading_id": "R3", "interpretation": "Cost of maintaining private holdout evaluations", "confidence": 0.10}
+  ],
+  "angles": [
+    {"angle": "contrarian", "sub_question": "How much of top leaderboard gain disappears on fresh private holdouts?"},
+    {"angle": "historical", "sub_question": "Which prior ML benchmarks saturated without solving real deployment errors?"},
+    {"angle": "practical", "sub_question": "What low-cost holdout test separates real gains from memorization?"},
+    {"angle": "stakeholder", "sub_question": "Who profits from publishing unverified leaderboard snapshots?"}
+  ],
+  "rounds": {
+    "1": {
+      "How much of top leaderboard gain disappears on fresh private holdouts?": [
+        {"record_id": "T2-R1-1", "url": "https://arxiv.org/abs/2603.44012", "title": "Private Holdout Audit 2026", "snippet": "Scores dropped 29 percentage points on uncontaminated post-cutoff tasks.", "role": "primary", "published_date": "2026-03-19", "origin_url": "https://arxiv.org/abs/2603.44012"},
+        {"record_id": "T2-R1-2", "url": "https://news-wire.example/reprint-44012", "title": "Wire Reprint of Holdout Audit", "snippet": "Reprint quoting the 29-point drop on fresh tasks.", "role": "supporting", "published_date": "2026-03-21", "origin_url": "https://arxiv.org/abs/2603.44012"},
+        {"record_id": "T2-R1-3", "url": "https://eval-critique.example/contamination-method", "title": "Critique of Launch Leaderboards", "snippet": "Public test sets leak into web crawls within six weeks of release.", "role": "critical", "published_date": "2026-04-01"}
+      ],
+      "Which prior ML benchmarks saturated without solving real deployment errors?": [
+        {"record_id": "T2-R1-4", "url": "https://history-ml.example/glue-mmlu-cycle", "title": "Saturation Cycles from GLUE to MMLU", "snippet": "Human-parity claims on static sets failed under simple wording perturbations.", "role": "primary", "published_date": "2025-08-12"},
+        {"record_id": "T2-R1-5", "url": "https://critic-eval.example/static-trap", "title": "Why Static Benchmarks Mislead Buyers", "snippet": "Static benchmarks reward prompt tuning over out-of-distribution reliability.", "role": "critical", "published_date": "2025-12-03"}
+      ],
+      "What low-cost holdout test separates real gains from memorization?": [
+        {"record_id": "T2-R1-6", "url": "https://repro-eval.example/rotating-canary", "title": "Rotating Canary Eval Protocol", "snippet": "A 50-item monthly rotating suite catches overfitting under $12 per run.", "role": "primary", "published_date": "2026-02-27"},
+        {"record_id": "T2-R1-7", "url": "https://skeptic-eval.example/small-sample-limits", "title": "Limits of Small Private Suites", "snippet": "Small holdout sets have wide confidence intervals unless stratified.", "role": "critical", "published_date": "2026-03-14"}
+      ],
+      "Who profits from publishing unverified leaderboard snapshots?": [
+        {"record_id": "T2-R1-8", "url": "https://procurement.example/launch-charts", "title": "Launch-Day Chart Audit", "snippet": "Cherry-picked pass@k prompts inflated reported gains by 14 points.", "role": "primary", "published_date": "2026-04-10"},
+        {"record_id": "T2-R1-9", "url": "https://policy-eval.example/disclosure-gap", "title": "Missing Eval Harness Disclosure", "snippet": "Six of eight vendor charts omitted temperature and retry counts.", "role": "critical", "published_date": "2026-04-22"}
+      ]
+    },
+    "2": {
+      "How much of top leaderboard gain disappears on fresh private holdouts?": [
+        {"record_id": "T2-R2-1", "url": "https://indep-lab.example/post-cutoff-bench", "title": "Independent Post-Cutoff Coding Audit", "snippet": "Unseen repository issues showed 24% lower pass rates than public SWE splits.", "role": "supporting", "published_date": "2026-05-03"}
+      ],
+      "Which prior ML benchmarks saturated without solving real deployment errors?": [
+        {"record_id": "T2-R2-2", "url": "https://acm-retro.example/benchmark-drift", "title": "Ten Years of Benchmark Saturation", "snippet": "Every static leaderboard lost discriminative power within 18 months.", "role": "supporting", "published_date": "2026-01-15"}
+      ],
+      "What low-cost holdout test separates real gains from memorization?": [
+        {"record_id": "T2-R2-3", "url": "https://eng-ops.example/shadow-evals", "title": "Production Shadow Evaluation Guide", "snippet": "Replaying anonymized last-week tickets removes crawl contamination.", "role": "supporting", "published_date": "2026-04-18"}
+      ],
+      "Who profits from publishing unverified leaderboard snapshots?": [
+        {"record_id": "T2-R2-4", "url": "https://market-watch.example/eval-marketing", "title": "Benchmark Charts in Enterprise Sales", "snippet": "Unreproduced launch charts drove evaluation trials without lowering churn.", "role": "supporting", "published_date": "2026-05-09"}
+      ]
+    }
+  },
+  "claims": [
+    {"claim": "Headline 98% leaderboard jumps drop 24 to 29 points when tested on uncontaminated post-cutoff tasks", "source_count": 4},
+    {"claim": "Most vendor launch charts omit prompt harness settings needed for independent reproduction", "source_count": 3}
+  ],
+  "best_case_against_template": "The strongest case defending public leaderboards appears in [{CRITICAL_ID}], arguing that standardized public test suites still provide a cheap initial regression screen and catch gross capability regressions faster than ad-hoc internal checks.",
+  "crux": "Publishing full evaluation harnesses alongside sealed post-cutoff test splits that hold within 5 points of headline claims would retire the hype label.",
+  "verified_quotes": [
+    "Scores dropped 29 percentage points on uncontaminated post-cutoff tasks.",
+    "Six of eight vendor charts omitted temperature and retry counts."
+  ],
+  "topic_keywords": ["benchmark", "evaluation", "hype", "methodology", "audit", "reproducible"],
+  "hype_score": 0.82,
+  "relevance_override": "hype"
+}

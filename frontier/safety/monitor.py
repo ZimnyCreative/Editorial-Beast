@@ -1,22 +1,39 @@
 """Atomic local status snapshots and a loopback-only operator dashboard."""
 
+import hmac
+import secrets
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from frontier._files import atomic_write, canonical_json, read_file, strict_json
-from frontier.safety.audit import AuditTrail, GENESIS, redact_secrets, utc_now, verify_audit_log
+from frontier._files import (
+    assert_path_within,
+    atomic_write,
+    canonical_json,
+    read_file,
+    resolve_trusted_root,
+    strict_json,
+)
+from frontier.safety.audit import GENESIS, AuditTrail, redact_secrets, utc_now, verify_audit_log
 from frontier.safety.killswitch import KillSwitch
 
-_TERMINAL = {"COMPLETED", "KILLED", "FAILED", "QUARANTINED", "NO_VERIFIED_QUOTES"}
-_STATES = _TERMINAL | {"INIT", "RUNNING"}
+_TERMINAL = {
+    "COMPLETED", "KILLED", "FAILED", "QUARANTINED", "NO_VERIFIED_QUOTES",
+    "BUDGET_EXCEEDED", "FIREWALL_BLOCKED",
+}
+_STATES = _TERMINAL | {"INIT", "RUNNING", "CORRUPT"}
 
 
 class LiveMonitor:
     def __init__(self, state_dir: Path, run_id: str, killswitch: KillSwitch | None = None,
-                 *, observer: bool = False):
-        self.path = Path(state_dir) / "status.json"
+                 *, observer: bool = False, allowed_audit_root: Path | None = None):
+        self.state_dir = resolve_trusted_root(Path(state_dir))
+        self.path = self.state_dir / "status.json"
+        self._allowed_audit_root = (
+            resolve_trusted_root(Path(allowed_audit_root))
+            if allowed_audit_root is not None else self.state_dir.parent
+        )
         self.killswitch = killswitch
         self._observer = observer
         self._audit: AuditTrail | None = None
@@ -39,19 +56,20 @@ class LiveMonitor:
             self._write(self._state)
 
     @classmethod
-    def observe(cls, state_dir: Path, killswitch: KillSwitch) -> "LiveMonitor":
-        return cls(state_dir, "", killswitch, observer=True)
+    def observe(cls, state_dir: Path, killswitch: KillSwitch,
+                *, allowed_audit_root: Path | None = None) -> "LiveMonitor":
+        return cls(state_dir, "", killswitch, observer=True, allowed_audit_root=allowed_audit_root)
 
     def bind_audit(self, audit: AuditTrail) -> None:
         with self._lock:
             self._audit = audit
             self.update(audit_path=str(audit.path))
 
-    def _audit_snapshot(self) -> tuple[bool, str, list[dict]]:
+    def _audit_snapshot(self, *, use_cache: bool = False) -> tuple[bool, str, list[dict]]:
         if self._audit is None:
             return True, GENESIS, []
         try:
-            verification, records = self._audit.read_verified()
+            verification, records = self._audit.read_verified(use_cache=use_cache)
             return verification.ok, verification.head_hash, records[-30:]
         except (OSError, RuntimeError, ValueError):
             return False, GENESIS, []
@@ -72,7 +90,7 @@ class LiveMonitor:
             if self._state["status"] not in _TERMINAL:
                 state["elapsed_sec"] = round(time.monotonic() - self._started, 3)
             if self._audit is not None:
-                _, head, events = self._audit_snapshot()
+                _, head, events = self._audit_snapshot(use_cache=True)
                 state.update(audit_head_hash=head, recent_events=events)
             self._write(state)
             self._state = state
@@ -82,17 +100,35 @@ class LiveMonitor:
         with self._lock:
             state = dict(self._state)
             if self._observer:
+                corrupt = False
                 try:
                     with read_file(self.path) as source:
-                        state.update(strict_json(source.read(1024 * 1024)))
+                        loaded = strict_json(source.read(1024 * 1024))
+                    if not isinstance(loaded, dict):
+                        corrupt = True
+                    else:
+                        state.update(loaded)
                 except FileNotFoundError:
                     pass
+                except (OSError, ValueError, RecursionError):
+                    corrupt = True
+                if corrupt:
+                    state["status"] = "CORRUPT"
                 if verify:
                     state["audit_integrity"] = "NO RUN"
-                    if state["audit_path"]:
-                        result = verify_audit_log(Path(state["audit_path"]))
-                        state["audit_integrity"] = "CHAIN VERIFIED" if result.ok else "TAMPERED"
-                        state["audit_head_hash"] = result.head_hash
+                    audit_raw = state.get("audit_path")
+                    if isinstance(audit_raw, str) and audit_raw:
+                        try:
+                            candidate = Path(audit_raw)
+                            if candidate.suffix != ".jsonl":
+                                raise ValueError("Not a JSONL audit path")
+                            confined = assert_path_within(candidate, self._allowed_audit_root)
+                        except (OSError, ValueError):
+                            state["audit_integrity"] = "UNTRUSTED PATH"
+                        else:
+                            result = verify_audit_log(confined)
+                            state["audit_integrity"] = "CHAIN VERIFIED" if result.ok else "TAMPERED"
+                            state["audit_head_hash"] = result.head_hash
                 state["kill_switch_tripped"], state["kill_reason"] = self.killswitch.tripwire_status()
                 return redact_secrets(state)
             if state["status"] not in _TERMINAL:
@@ -101,7 +137,7 @@ class LiveMonitor:
                 state["kill_switch_tripped"] = self.killswitch.is_tripped()
                 state["kill_reason"] = self.killswitch.reason
             if verify:
-                ok, head, events = self._audit_snapshot()
+                ok, head, events = self._audit_snapshot(use_cache=False)
                 state.update(audit_integrity="CHAIN VERIFIED" if ok else "TAMPERED",
                              audit_head_hash=head, recent_events=events)
             return redact_secrets(state)
@@ -118,26 +154,38 @@ _DASHBOARD = """<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>The Frontier · Live Run</title>
 <style>
-:root{color-scheme:dark;--bg:#101418;--panel:#181e25;--edge:#2e3942;--text:#eff3f5;
---muted:#a8b6c2;--accent:#a0e3d6;--danger:#ffadb1}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);
-font:16px system-ui,sans-serif}main{max-width:1040px;margin:auto;padding:40px 22px}
+:root{color-scheme:dark;
+--font-display:"Playfair Display","Iowan Old Style","Palatino Linotype",Georgia,serif;
+--font-editorial:"Newsreader","Source Serif 4",Georgia,"Times New Roman",serif;
+--font-ui:"IBM Plex Sans",-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
+--font-mono:"IBM Plex Mono",ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace;
+--bg-canvas:#0D1115;--bg-surface:#151B22;--bg-surface-alt:#1C242D;--border-grid:#2B3540;
+--text-primary:#F1F5F8;--text-muted:#8E9DA9;--status-ok:#22C55E;--status-ok-bg:#0E2A1B;
+--kill-red:#D91E2A;--kill-red-border:#FF5A65;--kill-bg:#2B1115;--warn-amber:#F59E0B;--warn-amber-bg:#2B200B}
+*{box-sizing:border-box}body{margin:0;background:var(--bg-canvas);color:var(--text-primary);
+font:15px/1.5 var(--font-ui)}main{max-width:1080px;margin:auto;padding:36px 22px}
 header,.line,.controls{display:flex;align-items:center;justify-content:space-between;gap:12px;
-flex-wrap:wrap}h1{font-size:clamp(2rem,5vw,3.4rem);line-height:1;margin:0 0 10px;
-font-family:Georgia,serif;font-weight:400}h2{font-size:1.04rem;margin:0 0 14px}
-p,ol{margin:0}.muted{color:var(--muted)}article{background:var(--panel);border:1px solid var(--edge);
-border-radius:12px;padding:20px;margin-top:16px}.grid{display:grid;
+flex-wrap:wrap}h1{font-size:clamp(2rem,4.5vw,3.1rem);line-height:1.05;margin:0 0 8px;
+font-family:var(--font-display);font-weight:500;letter-spacing:-0.01em}
+h2{font-size:.95rem;text-transform:uppercase;letter-spacing:.08em;color:var(--text-muted);margin:0 0 14px}
+p,ol{margin:0}.muted{color:var(--text-muted)}
+#identity,#counters,#runCostText,#totalCostText,#tokensText,.badge{font-family:var(--font-mono)}
+article{background:var(--bg-surface);border:1px solid var(--border-grid);
+border-radius:8px;padding:20px;margin-top:16px}.grid{display:grid;
 grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}.grid article{margin-top:0}
-.badge{border:1px solid currentColor;border-radius:999px;padding:6px 10px;font-size:.8rem;
-font-weight:700;color:var(--accent)}.danger{color:var(--danger)}progress,meter{width:100%;
-height:16px;accent-color:var(--accent);margin:10px 0}.stages{display:grid;
-grid-template-columns:repeat(5,1fr);gap:4px;font-size:.78rem;color:var(--muted);list-style:none;padding:0}
-.stages [aria-current]{color:var(--accent);font-weight:700}.gauge{margin:0 0 12px}
-button{cursor:pointer;padding:10px 14px;border-radius:7px;border:1px solid var(--edge);
-background:#232d37;color:var(--text);font:inherit}button:focus-visible{outline:2px solid var(--accent)}
-#kill{background:#a52336;border-color:#dc5364;color:white;font-weight:700}
-ul.feed{list-style:none;padding:0;margin:0;max-height:18rem;overflow:auto}
-li.event{border-top:1px solid var(--edge);padding:8px 0;overflow-wrap:anywhere}
+.badge{border:1px solid var(--status-ok);background:var(--status-ok-bg);border-radius:4px;
+padding:5px 10px;font-size:.78rem;font-weight:700;color:var(--status-ok);letter-spacing:.04em}
+.danger{color:var(--kill-red-border);border-color:var(--kill-red-border);background:var(--kill-bg)}
+progress,meter{width:100%;height:14px;accent-color:var(--status-ok);margin:10px 0}
+.stages{display:grid;grid-template-columns:repeat(5,1fr);gap:4px;font-size:.78rem;color:var(--text-muted);
+list-style:none;padding:0;font-family:var(--font-mono)}
+.stages [aria-current]{color:var(--status-ok);font-weight:700}.gauge{margin:0 0 12px}
+button{cursor:pointer;padding:10px 14px;border-radius:6px;border:1px solid var(--border-grid);
+background:var(--bg-surface-alt);color:var(--text-primary);font:600 .88rem var(--font-ui)}
+button:focus-visible{outline:2px solid var(--status-ok);outline-offset:2px}
+#kill{background:var(--kill-red);border-color:var(--kill-red-border);color:#fff;font-weight:700}
+ul.feed{list-style:none;padding:0;margin:0;max-height:18rem;overflow:auto;font-family:var(--font-mono);font-size:.82rem}
+li.event{border-top:1px solid var(--border-grid);padding:8px 0;overflow-wrap:anywhere}
 #killReason,#connection{margin-top:10px}
 </style></head><body><main>
 <header><div><h1>The Frontier</h1><p id="identity" class="muted">Loading live run…</p></div>
@@ -193,9 +241,9 @@ async function refresh() {
     const s = await response.json();
     el('identity').textContent = [s.run_id,s.backend,s.model].filter(Boolean).join(' · ');
     el('status').textContent = s.status;
-    el('status').classList.toggle('danger', ['KILLED','FAILED','QUARANTINED','NO_VERIFIED_QUOTES'].includes(s.status));
+    el('status').classList.toggle('danger', ['KILLED','FAILED','QUARANTINED','NO_VERIFIED_QUOTES','BUDGET_EXCEEDED','FIREWALL_BLOCKED','CORRUPT'].includes(s.status));
     el('chain').textContent = s.audit_integrity;
-    el('chain').classList.toggle('danger', s.audit_integrity === 'TAMPERED');
+    el('chain').classList.toggle('danger', s.audit_integrity === 'TAMPERED' || s.audit_integrity === 'UNTRUSTED PATH');
     el('progress').value = s.stage_index;
     document.querySelectorAll('.stages li').forEach((li, i) => {
       if (i + 1 === s.stage_index) li.setAttribute('aria-current','step');
@@ -208,15 +256,18 @@ async function refresh() {
     gauge('tokens',s.tokens_used,s.max_run_tokens,count);
     el('killReason').textContent = s.kill_switch_tripped ? s.kill_reason : 'Tripwire clear';
     el('blockCount').textContent = count(s.guardrail_blocks);
-    feed('blocks',s.recent_events.filter(e => e.event === 'guardrail_block' ||
+    feed('blocks',s.recent_events.filter(e => e.event === 'guardrail_block' || e.event === 'firewall_block' ||
       (e.event === 'source_inspected' && e.data.status === 'QUARANTINED')),'No blocks');
     feed('events',s.recent_events,'No events');
     el('connection').textContent = '';
   } catch { el('connection').textContent = 'Waiting for the local status server'; }
 }
+const OP_TOKEN = '__FRONTIER_OP_TOKEN__';
 async function control(action) {
+  if (action === 'clear' && !window.confirm('Clear the active kill-switch tripwire and archive it?')) return;
   try {
-    const response = await fetch('/api/' + action, {method:'POST'});
+    const headers = action === 'clear' ? {'X-Frontier-Token': OP_TOKEN} : {};
+    const response = await fetch('/api/' + action, {method:'POST', headers});
     if (!response.ok) throw Error('Operator action failed');
     await refresh();
   } catch { el('connection').textContent = 'Operator action failed'; }
@@ -231,12 +282,18 @@ poll();
 class MonitorServer:
     def __init__(self, monitor: LiveMonitor, port: int = 0):
         self.monitor = monitor
+        self.operator_token = secrets.token_urlsafe(24)
         self._server = ThreadingHTTPServer(("127.0.0.1", port), self._handler())
         self._thread: threading.Thread | None = None
 
     @property
     def url(self) -> str:
         return f"http://127.0.0.1:{self._server.server_port}"
+
+    @property
+    def _allowed_origins(self) -> set[str]:
+        port = self._server.server_port
+        return {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
 
     def _handler(self):
         owner = self
@@ -268,14 +325,17 @@ class MonitorServer:
                     pass
 
             def _trusted_host(self):
-                return self.headers.get_all("Host") == [f"127.0.0.1:{owner._server.server_port}"]
+                port = owner._server.server_port
+                hosts = self.headers.get_all("Host")
+                return hosts in ([f"127.0.0.1:{port}"], [f"localhost:{port}"])
 
             def do_GET(self):
                 if not self._trusted_host():
                     self._send(403, {"error": "Invalid monitor host"})
                     return
                 if self.path == "/":
-                    self._send(200, _DASHBOARD.encode("utf-8"), "text/html; charset=utf-8")
+                    page = _DASHBOARD.replace("__FRONTIER_OP_TOKEN__", owner.operator_token)
+                    self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
                 elif self.path == "/api/status":
                     self._send(200, owner.monitor.snapshot(verify=True))
                 elif self.path == "/api/events":
@@ -289,13 +349,18 @@ class MonitorServer:
             def do_POST(self):
                 origin = self.headers.get("Origin")
                 fetch_site = self.headers.get("Sec-Fetch-Site")
-                if (not self._trusted_host() or origin not in {None, owner.url}
+                if (not self._trusted_host() or origin not in (owner._allowed_origins | {None})
                         or fetch_site not in {None, "none", "same-origin"}):
                     self._send(403, {"error": "Cross-origin operator action denied"})
                     return
                 if self.path not in {"/api/kill", "/api/clear"}:
                     self._send(404, {"error": "Unknown route"})
                     return
+                if self.path == "/api/clear":
+                    token = self.headers.get("X-Frontier-Token") or ""
+                    if not hmac.compare_digest(token, owner.operator_token):
+                        self._send(403, {"error": "Valid X-Frontier-Token required to clear tripwire"})
+                        return
                 kill = owner.monitor.killswitch
                 if kill is None:
                     self._send(409, {"error": "Kill switch is unavailable"})
@@ -318,7 +383,7 @@ class MonitorServer:
                     if self.path == "/api/kill":
                         kill.trip(data.get("reason", "Dashboard emergency stop"), "http")
                     else:
-                        kill.clear()
+                        kill.clear(actor="http")
                     self._send(200, owner.monitor.snapshot(verify=True))
                 except (OSError, RuntimeError, ValueError):
                     self._send(409, {"error": "Operator action could not be persisted"})

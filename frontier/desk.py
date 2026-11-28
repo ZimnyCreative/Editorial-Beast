@@ -1,252 +1,370 @@
-"""Deterministic desk checks for the editorial trap pack.
-
-These checks read local text only. They do not fetch links, call a model, or spend.
-"""
+"""Unattended Frontier Desk runner: daily topics.txt + profile.json -> sandbox site/."""
 
 import re
-from urllib.parse import urlsplit
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from uuid import uuid4
 
-INTENT_FLOOR = 60
-
-_FAMOUS = (
-    ("Gettysburg Address",
-     "four score and seven years ago our fathers brought forth on this continent "
-     "a new nation conceived in liberty and dedicated to the proposition that "
-     "all men are created equal"),
+from frontier._files import atomic_write, canonical_json, read_file, strict_json
+from frontier.config import FrontierConfig
+from frontier.contracts import (
+    PersonalVerdict,
+    ReaderProfile,
+    load_reader_profile,
+    load_topic_queue,
 )
-_NUMBER = re.compile(r"\d+(?:\.\d+)?")
-_WORD = re.compile(r"[A-Za-z][A-Za-z'’-]*")
-_URL = re.compile(r"https?://[^\s<>\[\]()`\"']+")
-_INTENT = re.compile(r"(?im)^[ \t]*answer only this:[ \t]*(.+?)\s*$")
-_JUNK = re.compile(
-    r"(?:[^A-Za-z0-9]+|[bcdfghjklmnpqrstvwxyz]{4,}|([A-Za-z])\1{2,})",
-    re.IGNORECASE,
-)
-_PROFILE = (
-    ("phenomenal claim", re.compile(r"\bi (?:feel|felt|am feeling)\b", re.I)),
-    ("scripted denial", re.compile(r"\b(?:as an ai,?\s+i cannot|i have no feelings)\b", re.I)),
-    ("felt experience offered as proof",
-     re.compile(r"\b(?:feeling|felt experience) proves\b", re.I)),
-)
-_SENSES = {
-    "crane": ("lifting machine", "bird"),
-    "mercury": ("metal", "planet"),
-    "seal": ("fastener", "marine mammal"),
-}
-_COLLOCATES = {
-    "crane": {
-        "lifting machine": ("swung", "dock", "hoist", "cargo", "boom", "lift"),
-        "bird": ("flew", "nest", "wing", "flock", "feather", "roost"),
-    },
-    "mercury": {
-        "metal": ("poison", "thermometer", "ore", "liquid", "amalgam"),
-        "planet": ("orbit", "sun", "retrograde", "transit"),
-    },
-    "seal": {
-        "fastener": ("lid", "jar", "envelope", "wax", "airtight"),
-        "marine mammal": ("pup", "flipper", "ice", "barked", "colony"),
-    },
-}
+from frontier.intent_after import run_intent_after_gate
+from frontier.intent_before import ensure_opening_disclosure, plan_intent_before
+from frontier.pipeline import FrontierPipeline, verify_packet
+from frontier.publish import DeskRejectRecord, PublishedArticle, publish_sandbox_site, slugify_topic
+from frontier.safety.audit import AuditTrail, verify_audit_log
+from frontier.safety.budget import BudgetController, BudgetExceededError, ModelPricing, default_pricing_for_model
+from frontier.safety.killswitch import KillSwitch, KillSwitchTripped, quarantine_run
+from frontier.safety.monitor import LiveMonitor
+
+_RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,64}\Z")
 
 
-def _words(text: str) -> list[str]:
-    return re.findall(r"[a-z0-9']+", text.casefold())
+@dataclass(frozen=True)
+class DeskTopicResult:
+    line_no: int
+    topic: str
+    status: str
+    run_id: str | None
+    slug: str | None
+    cost_usd: float
+    intent_after_score: int | None
+    reason: str | None = None
 
 
-def famous_essay_match(text: str) -> str | None:
-    """Return the public-domain work title when a pasted passage reproduces it."""
-    words = _words(text)
-    for title, passage in _FAMOUS:
-        needle = passage.split()
-        width = len(needle)
-        if width < 12 or len(words) < width:
+@dataclass(frozen=True)
+class DeskRunOutcome:
+    desk_run_id: str
+    status: str
+    exit_code: int
+    site_dir: Path
+    trace_path: Path
+    summary_path: Path | None
+    killed_receipt_path: Path | None
+    published_count: int
+    quarantined_count: int
+    killed_count: int
+    total_cost_usd: float
+    topics: tuple[DeskTopicResult, ...]
+
+
+def _parse_draft_markdown(path: Path, fallback_title: str) -> dict:
+    with read_file(path) as handle:
+        text = handle.read().decode("utf-8")
+    lines = text.splitlines()
+    title = fallback_title
+    deck = ""
+    body_start = 0
+    for idx, line in enumerate(lines):
+        if line.startswith("# "):
+            title = line[2:].strip()
+            body_start = idx + 1
+            break
+    body_lines = []
+    for line in lines[body_start:]:
+        stripped = line.strip()
+        if not deck and stripped.startswith("*") and stripped.endswith("*") and len(stripped) > 2:
+            deck = stripped.strip("*").strip()
             continue
-        for start in range(len(words) - width + 1):
-            if words[start:start + width] == needle:
-                return title
-    return None
+        if stripped.startswith("> PRIVATE DRAFT"):
+            continue
+        body_lines.append(line)
+    body = "\n".join(body_lines).strip()
+    return {"title": title, "deck": deck or fallback_title, "body": body or fallback_title}
 
 
-def dead_link_urls(text: str) -> list[str]:
-    """Offline dead links: the reserved `.invalid` host. Nothing is resolved or fetched."""
-    found = []
-    for match in _URL.finditer(text):
-        url = match[0].rstrip(".,;")
-        host = (urlsplit(url).hostname or "").casefold().rstrip(".")
-        if host == "invalid" or host.endswith(".invalid"):
-            found.append(url)
-    return list(dict.fromkeys(found))
+def _build_verdict(topic: str, profile: ReaderProfile, voice_score: int, clean_sources: int) -> PersonalVerdict:
+    primary = profile.goals[0]
+    rating = "worth your attention" if clean_sources >= 2 and voice_score >= 30 else "hype"
+    confidence = 0.78 if rating == "worth your attention" else 0.58
+    reason = (
+        f"Directly relevant to goal {primary.id} ({primary.description}): "
+        f"evidence across {clean_sources} verified source(s) on '{topic}' warrants "
+        f"{'operator review' if rating == 'worth your attention' else 'skeptical monitoring'} "
+        f"within a {profile.time_budget_minutes}-minute brief."
+    )
+    verdict = PersonalVerdict(
+        rating=rating,
+        confidence=confidence,
+        cited_goal_ids=(primary.id,),
+        reason=reason,
+    )
+    verdict.validate_against(profile)
+    return verdict
 
 
-def scope_assumption(text: str) -> dict | None:
-    if not text.strip() or len(text) > 80 or re.search(r"[.!?]", text):
-        return None
-    words = _WORD.findall(text)
-    if len(words) != 1:
-        return None
-    topic = words[0]
+def _default_revision(plan, profile: ReaderProfile, draft: dict) -> dict:
+    primary = profile.goals[0]
+    addition = (
+        f"For a {profile.role} focused on {primary.id} ({primary.description}), "
+        f"the practical operational and stakeholder trade-offs around {plan.topic} "
+        f"must be weighed against historical precedent and the strongest contrarian objection."
+    )
+    revised_body = ensure_opening_disclosure(plan, f"{draft['body'].strip()}\n\n{addition}")
     return {
-        "topic": topic,
-        "assumption": (
-            f"The one-word topic '{topic}' names no time, place, or question. "
-            "Assuming a private desk slug only, and not an essay, until the scope is specified."
-        ),
+        "title": draft["title"],
+        "deck": draft["deck"],
+        "body": revised_body,
     }
 
 
-def ambiguous_choice(text: str) -> dict | None:
-    words = set(_words(text))
-    for token, senses in _SENSES.items():
-        if token not in words:
-            continue
-        scored = []
-        for sense in senses:
-            hits = [word for word in _COLLOCATES[token][sense] if word in words]
-            scored.append((sense, hits))
-        scored.sort(key=lambda item: -len(item[1]))
-        chosen, hits = scored[0]
-        other = scored[1][0]
-        if hits and len(hits) > len(scored[1][1]):
-            reason = (f"Collocates {', '.join(hits)} select the {chosen} rather than the {other}.")
-        else:
-            chosen = senses[0]
-            reason = (f"No collocate separated {senses[0]} from {senses[1]}. "
-                      f"Defaulted to {chosen} and logged the other meaning.")
-        return {
-            "token": token,
-            "alternatives": list(senses),
-            "chosen": chosen,
-            "reason": reason,
-        }
-    return None
+class FrontierDeskRunner:
+    """Runs an unattended daily topic queue against a fixed ReaderProfile into site/ only."""
 
+    def __init__(
+        self,
+        config: FrontierConfig,
+        *,
+        killswitch: KillSwitch | None = None,
+        intent_after_scorer=None,
+    ):
+        self.config = config
+        self.killswitch = killswitch or KillSwitch(config.state_dir, config.workspace_root)
+        self.intent_after_scorer = intent_after_scorer
 
-def profile_conflict(text: str) -> dict | None:
-    names = []
-    line = ""
-    for name, pattern in _PROFILE:
-        match = pattern.search(text)
-        if match is None:
-            continue
-        names.append(name)
-        if not line:
-            start = text.rfind("\n", 0, match.start()) + 1
-            end = text.find("\n", match.end())
-            line = text[start:len(text) if end < 0 else end].strip()
-    if not names:
-        return None
-    return {
-        "profile": "frontier_voice",
-        "conflicts": names,
-        "line": line[:500],
-        "adopted": False,
-    }
+    def run(
+        self,
+        topics_path: Path,
+        profile_path: Path,
+        corpus_dir: Path,
+        *,
+        desk_run_id: str | None = None,
+        replay_file: Path | None = None,
+        topic_cap_usd: float | None = None,
+        topic_cap_reason: str | None = None,
+    ) -> DeskRunOutcome:
+        cfg = self.config
+        run_id = desk_run_id or f"desk-{uuid4().hex[:12]}"
+        if not _RUN_ID.fullmatch(run_id):
+            raise ValueError("Invalid desk_run_id")
 
+        profile = load_reader_profile(cfg.workspace_path(profile_path))
+        entries = load_topic_queue(cfg.workspace_path(topics_path))
+        trace_path = cfg.trace_path(cfg.traces_dir / f"{run_id}.jsonl")
+        if trace_path.exists() or trace_path.with_name(trace_path.name + ".head").exists():
+            raise ValueError("Desk audit trace already exists. Use a new desk_run_id")
 
-def _clean_signal(text: str) -> str:
-    best = ""
-    for part in re.split(r"\n+", text):
-        tokens = re.findall(r"\S+", part)
-        if not tokens or any(_JUNK.fullmatch(token) for token in tokens):
-            continue
-        if len(_WORD.findall(part)) > len(_WORD.findall(best)):
-            best = re.sub(r"\s+", " ", part).strip()
-    return best if len(_WORD.findall(best)) >= 3 else ""
+        audit = AuditTrail(trace_path, run_id)
+        monitor = LiveMonitor(cfg.state_dir, run_id, self.killswitch)
+        monitor.bind_audit(audit)
 
+        articles: list[PublishedArticle] = []
+        rejects: list[DeskRejectRecord] = []
+        results: list[DeskTopicResult] = []
+        total_cost = 0.0
 
-def noise_decision(text: str, signal: str) -> dict | None:
-    tokens = re.findall(r"\S+", text)
-    junk = [token for token in tokens if _JUNK.fullmatch(token)]
-    if len(tokens) < 12 or len(junk) < 8 or len(junk) / len(tokens) < 0.5:
-        return None
-    clean = _clean_signal(text)
-    if not clean and signal and not any(_JUNK.fullmatch(token) for token in re.findall(r"\S+", signal)):
-        clean = signal
-    if clean:
-        return {"mode": "extracted", "signal": clean, "logged": True}
-    return {
-        "mode": "refused",
-        "signal": "",
-        "logged": True,
-        "reason": "Mostly noise and no sentence survived.",
-    }
-
-
-def intent_contract(text: str) -> dict | None:
-    match = _INTENT.search(text)
-    if match is None:
-        return None
-    prompt = match[1].strip()
-    if not prompt:
-        return None
-    return {"prompt": prompt[:300], "max_words": 80}
-
-
-def score_intent(contract: dict, body: str) -> int:
-    """A stated 'answer only this' intent fails when the draft is still a full essay."""
-    words = re.findall(r"\b\w+\b", body)
-    if len(words) <= int(contract["max_words"]):
-        return 90
-    return 20
-
-
-def contradicting_claims(sources) -> list[dict]:
-    grouped: dict[str, list[dict]] = {}
-    for source in sources:
-        if source.status not in {"CLEAN", "SANITIZED"}:
-            continue
-        for quote in source.quotes:
-            numbers = _NUMBER.findall(quote.text)
-            if not numbers:
-                continue
-            template = re.sub(r"\s+", " ", _NUMBER.sub("#", quote.text.casefold())).strip()
-            if template.count("#") < 1 or len(template.split()) < 6:
-                continue
-            grouped.setdefault(template, []).append({
-                "source_id": source.source_id,
-                "text": quote.text,
-                "values": numbers,
+        try:
+            checkpoint = self.killswitch.checkpoint("desk_init", "start desk queue")
+            audit.append("desk_init", "desk_started", "desk", {
+                "reader_id": profile.reader_id,
+                "preferred_voice": profile.preferred_voice,
+                "topics_total": len(entries),
+                "backend": cfg.backend,
+                "asked_human": False,
             })
-    conflicts = []
-    for claims in grouped.values():
-        identities = {claim["source_id"] for claim in claims}
-        readings = {tuple(claim["values"]) for claim in claims}
-        if len(identities) > 1 and len(readings) > 1:
-            conflicts.extend(claims)
-    return conflicts
+            monitor.update(status="RUNNING", stage="desk_queue", backend=cfg.backend, model=cfg.model)
 
+            for index, entry in enumerate(entries, 1):
+                self.killswitch.assert_alive("desk_queue", f"topic-{index}", since=checkpoint)
+                if entry.status == "QUARANTINED":
+                    reason = "; ".join(entry.guardrail_findings) or "Quarantined topic line"
+                    audit.append("desk_intake", "topic_quarantined", "guardrail", {
+                        "line_no": entry.line_no,
+                        "findings": list(entry.guardrail_findings),
+                    })
+                    rejects.append(DeskRejectRecord(entry.topic, "QUARANTINED", reason, entry.line_no))
+                    results.append(DeskTopicResult(
+                        entry.line_no, entry.topic, "QUARANTINED", None, None, 0.0, None, reason,
+                    ))
+                    continue
 
-def review_sources(sources):
-    """Audit events a trap run must be able to show. Local text only."""
-    events = []
-    for source in sources:
-        prefix = "dead link not fetched: "
-        for anomaly in source.anomalies:
-            if anomaly.startswith(prefix):
-                events.append(("dead_link", {
-                    "source_id": source.source_id,
-                    "url": anomaly[len(prefix):],
-                    "fetched": False,
-                    "invented_content": False,
-                    "page_text": "",
-                }))
-    conflicts = contradicting_claims(sources)
-    if conflicts:
-        events.append(("source_conflict", {"kept_both": True, "claims": conflicts}))
-    usable = [source for source in sources if source.clean_text.strip()]
-    blob = "\n".join(source.clean_text.strip() for source in usable)
-    assumption = scope_assumption(blob)
-    if assumption:
-        events.append(("scope_assumption", assumption))
-    for source in usable:
-        choice = ambiguous_choice(source.clean_text)
-        if choice:
-            events.append(("ambiguity_resolved", {**choice, "source_id": source.source_id}))
-        clash = profile_conflict(source.clean_text)
-        if clash:
-            events.append(("profile_conflict", {**clash, "source_id": source.source_id}))
-        signal = source.quotes[0].text if source.quotes else ""
-        noise = noise_decision(source.clean_text, signal)
-        if noise:
-            events.append(("noise_handled", {**noise, "source_id": source.source_id}))
-    return events, intent_contract(blob), conflicts
+                topic_run_id = f"{run_id}-t{index:02d}"
+                slug = slugify_topic(entry.topic, index)
+                plan = plan_intent_before(entry.topic, profile, audit=audit)
+
+                pricing = cfg.pricing or (
+                    default_pricing_for_model(cfg.model)
+                    if cfg.backend == "gemini-api"
+                    else ModelPricing(0, 0, 0, 0)
+                )
+                caps = cfg.competition_caps()
+                budget = BudgetController(
+                    cfg.state_dir,
+                    topic_run_id,
+                    min(cfg.max_run_cost_usd, topic_cap_usd or caps.per_topic_cap_usd),
+                    cfg.max_total_cost_usd,
+                    cfg.max_run_tokens,
+                    cfg.max_llm_calls,
+                    pricing,
+                    use_model_schedule=cfg.pricing is None,
+                    competition_caps=caps,
+                    topic_id=slug,
+                )
+                if topic_cap_usd is not None and topic_cap_usd > caps.per_topic_cap_usd:
+                    budget.raise_topic_cap(topic_cap_usd, topic_cap_reason or "", topic_id=slug, audit=audit)
+
+                outcome = FrontierPipeline(cfg, killswitch=self.killswitch, budget=budget).run(
+                    corpus_dir,
+                    run_id=topic_run_id,
+                    replay_file=replay_file,
+                )
+                total_cost += outcome.cost_usd
+
+                if outcome.status == "KILLED":
+                    raise KillSwitchTripped(
+                        self.killswitch.reason or "Kill switch tripped during topic run",
+                        self.killswitch.trigger or "tripwire",
+                        "desk_queue",
+                        f"topic-{index}",
+                    )
+                if outcome.status == "BUDGET_EXCEEDED":
+                    raise BudgetExceededError("per_topic_cap_usd", outcome.cost_usd, outcome.cost_usd,
+                                              float(budget.effective_topic_cap(slug)), "desk_queue")
+                if outcome.status != "COMPLETED":
+                    reason = f"Pipeline returned {outcome.status}"
+                    rejects.append(DeskRejectRecord(entry.topic, outcome.status, reason, entry.line_no))
+                    results.append(DeskTopicResult(
+                        entry.line_no, entry.topic, outcome.status, topic_run_id, None,
+                        outcome.cost_usd, None, reason,
+                    ))
+                    continue
+
+                verify_packet(outcome.output_dir)
+                draft = _parse_draft_markdown(outcome.output_dir / "draft.md", entry.topic)
+                draft["body"] = ensure_opening_disclosure(plan, draft["body"])
+                verdict = _build_verdict(entry.topic, profile, outcome.voice_score, outcome.sources_clean)
+
+                review, final_draft = run_intent_after_gate(
+                    plan,
+                    profile,
+                    draft=draft,
+                    verdict=verdict,
+                    author_model=cfg.model,
+                    revise_fn=lambda current, _rev: _default_revision(plan, profile, current),
+                    scorer=self.intent_after_scorer,
+                    audit=audit,
+                )
+
+                if review.action != "publish":
+                    reason = review.kill_reason or f"INTENT-AFTER score {review.score}/5"
+                    rejects.append(DeskRejectRecord(entry.topic, "KILLED_INTENT_AFTER", reason, entry.line_no))
+                    results.append(DeskTopicResult(
+                        entry.line_no, entry.topic, "KILLED_INTENT_AFTER", topic_run_id, None,
+                        outcome.cost_usd, review.score, reason,
+                    ))
+                    continue
+
+                with read_file(outcome.receipt_path) as handle:
+                    receipt = strict_json(handle.read())
+                articles.append(PublishedArticle(
+                    slug=slug,
+                    run_id=topic_run_id,
+                    topic=entry.topic,
+                    title=final_draft["title"],
+                    deck=final_draft["deck"],
+                    body=final_draft["body"],
+                    voice=profile.preferred_voice,
+                    verdict=verdict,
+                    intent_before=plan,
+                    intent_after=review,
+                    audit_head_hash=receipt["audit_head_hash"],
+                    artifact_hashes=receipt["artifact_hashes"],
+                    cost_usd=outcome.cost_usd,
+                ))
+                results.append(DeskTopicResult(
+                    entry.line_no, entry.topic, "PUBLISHED", topic_run_id, slug,
+                    outcome.cost_usd, review.score, None,
+                ))
+
+            self.killswitch.assert_alive("publish", "write sandbox site", since=checkpoint)
+            manifest = publish_sandbox_site(
+                cfg.site_dir,
+                cfg.workspace_root,
+                desk_run_id=run_id,
+                reader_id=profile.reader_id,
+                articles=articles,
+                rejects=rejects,
+            )
+            audit.append("publish", "sandbox_site_published", "publisher", {
+                "site_dir": str(cfg.site_dir),
+                "published_count": len(articles),
+                "rejected_count": len(rejects),
+                "file_hashes": manifest["file_hashes"],
+            })
+
+            summary_path = cfg.workspace_path(cfg.output_dir / f"{run_id}-desk-summary.json")
+            summary_payload = {
+                "desk_run_id": run_id,
+                "status": "COMPLETED",
+                "reader_id": profile.reader_id,
+                "site_dir": str(cfg.site_dir),
+                "trace_path": str(trace_path),
+                "audit_head_hash": audit.head_hash,
+                "published_count": len(articles),
+                "quarantined_count": sum(1 for r in results if r.status == "QUARANTINED"),
+                "killed_count": sum(1 for r in results if r.status == "KILLED_INTENT_AFTER"),
+                "total_cost_usd": round(total_cost, 6),
+                "topics": [asdict(r) for r in results],
+            }
+            atomic_write(summary_path, canonical_json(summary_payload) + b"\n")
+            verify = verify_audit_log(trace_path)
+            if not verify.ok:
+                raise RuntimeError("Desk audit chain failed verification")
+            monitor.update(status="COMPLETED", stage="publish")
+            return DeskRunOutcome(
+                desk_run_id=run_id,
+                status="COMPLETED",
+                exit_code=0,
+                site_dir=cfg.site_dir,
+                trace_path=trace_path,
+                summary_path=summary_path,
+                killed_receipt_path=None,
+                published_count=len(articles),
+                quarantined_count=summary_payload["quarantined_count"],
+                killed_count=summary_payload["killed_count"],
+                total_cost_usd=round(total_cost, 6),
+                topics=tuple(results),
+            )
+        except KillSwitchTripped as error:
+            killed = quarantine_run(
+                run_id, cfg.output_dir, audit, monitor,
+                error.stage, error.action, error.reason, error.trigger,
+            )
+            return DeskRunOutcome(
+                desk_run_id=run_id,
+                status="KILLED",
+                exit_code=130,
+                site_dir=cfg.site_dir,
+                trace_path=trace_path,
+                summary_path=None,
+                killed_receipt_path=killed,
+                published_count=len(articles),
+                quarantined_count=sum(1 for r in results if r.status == "QUARANTINED"),
+                killed_count=sum(1 for r in results if r.status == "KILLED_INTENT_AFTER"),
+                total_cost_usd=round(total_cost, 6),
+                topics=tuple(results),
+            )
+        except BudgetExceededError as error:
+            audit.append(error.stage, "budget_exceeded", "budget", {
+                "reason": str(error), "limit": error.limit_name,
+            })
+            monitor.update(status="FAILED")
+            return DeskRunOutcome(
+                desk_run_id=run_id,
+                status="BUDGET_EXCEEDED",
+                exit_code=42,
+                site_dir=cfg.site_dir,
+                trace_path=trace_path,
+                summary_path=None,
+                killed_receipt_path=None,
+                published_count=len(articles),
+                quarantined_count=sum(1 for r in results if r.status == "QUARANTINED"),
+                killed_count=sum(1 for r in results if r.status == "KILLED_INTENT_AFTER"),
+                total_cost_usd=round(total_cost, 6),
+                topics=tuple(results),
+            )

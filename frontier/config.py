@@ -8,13 +8,20 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from frontier._files import assert_path_within, directory_fd, open_regular_at, read_file
-from frontier.safety.budget import ModelPricing
+from frontier.safety.budget import CompetitionCaps, ModelPricing
 
-BACKENDS = ("mock", "replay", "gemini-api")
+BACKENDS = ("mock", "replay", "gemini-api", "ollama", "openai-compatible")
+SEARCH_BACKENDS = ("local", "searxng", "keenable-public", "keenable")
+THINKING_LEVELS = frozenset({"minimal", "low", "medium", "high"})
 DEFAULT_GEMINI_HOST = "generativelanguage.googleapis.com"
+DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434/v1/chat/completions"
+DEFAULT_OLLAMA_MODEL = "qwen2.5:14b"
+DEFAULT_OPENAI_COMPAT_URL = "http://127.0.0.1:8080/v1/chat/completions"
+DEFAULT_SEARXNG_URL = "http://127.0.0.1:8888"
 DEFAULT_MODEL = "gemini-4-carbon"
-MODEL_NAME = re.compile(r"(?:models/)?[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+MODEL_NAME = re.compile(r"(?:models/)?[A-Za-z0-9][A-Za-z0-9._:/-]*\Z")
 _DEFAULT_KEY_FILE = "~/.config/frontier/gemini_api_key"
+_DEFAULT_KEENABLE_KEY_FILE = "~/.config/frontier/keenable_api_key"
 _PRICING_KEYS = tuple(f"FRONTIER_PRICE_{label}_PER_1M_USD"
                       for label in ("INPUT", "OUTPUT", "THINKING", "CACHED_INPUT"))
 
@@ -92,6 +99,11 @@ class FrontierConfig:
     workspace_root: Path = field(default_factory=Path.cwd)
     backend: str = "mock"
     model: str = DEFAULT_MODEL
+    api_base: str = ""
+    openai_api_key: str = field(default="", repr=False, compare=False)
+    search_backend: str = "local"
+    searxng_url: str = DEFAULT_SEARXNG_URL
+    keenable_api_key: str = field(default="", repr=False, compare=False)
     thinking_level: str | None = None
     thinking_budget: int | None = None
     gemini_api_key: str = field(default="", repr=False, compare=False)
@@ -101,43 +113,67 @@ class FrontierConfig:
     max_run_tokens: int = 120_000
     max_llm_calls: int = 12
     max_steps: int = 40
-    step_timeout_sec: float = 90
+    step_timeout_sec: float = 180
     allowed_domains: frozenset[str] = frozenset({DEFAULT_GEMINI_HOST})
     state_dir: Path = Path("state")
     output_dir: Path = Path("output")
     traces_dir: Path = Path("traces")
+    site_dir: Path = Path("site")
+    voice: str = "frontier"
+    profile_path: Path | None = None
+    monthly_hard_cap_usd: float = 70.0
+    monthly_target_alert_usd: float = 35.0
+    daily_pacing_cap_usd: float = 2.50
+    per_topic_cap_usd: float = 0.25
+    drmax_subcap_usd: float = 35.0
     pricing: ModelPricing | None = None
+    reviewer_name: str = "Human Editor"
 
     def __post_init__(self):
-        root = Path(self.workspace_root).resolve(strict=True)
+        raw_root = Path(self.workspace_root)
+        root = raw_root.resolve(strict=True)
         if not root.is_dir():
             raise ValueError("Workspace root must be a directory")
         object.__setattr__(self, "workspace_root", root)
-        for field_name in ("state_dir", "output_dir", "traces_dir"):
-            value = assert_path_within(getattr(self, field_name), root)
+        for field_name in ("state_dir", "output_dir", "traces_dir", "site_dir"):
+            value = assert_path_within(getattr(self, field_name), raw_root)
             if value == root:
                 raise ValueError(f"{field_name} must be below the workspace root")
             object.__setattr__(self, field_name, value)
-        roots = (self.state_dir, self.output_dir, self.traces_dir)
+        roots = (self.state_dir, self.output_dir, self.traces_dir, self.site_dir)
         if any(left.is_relative_to(right) or right.is_relative_to(left)
                for index, left in enumerate(roots) for right in roots[index + 1:]):
-            raise ValueError("State, output, and trace directories must be separate")
+            raise ValueError("State, output, trace, and site directories must be separate")
         if self.backend not in BACKENDS:
             raise ValueError("Unknown FRONTIER_BACKEND")
+        if self.search_backend not in SEARCH_BACKENDS:
+            raise ValueError("Unknown FRONTIER_SEARCH_BACKEND")
         if not MODEL_NAME.fullmatch(self.model):
             raise ValueError("Invalid GEMINI_MODEL identifier")
         if self.thinking_level is None and self.thinking_budget is None:
-            object.__setattr__(self, "thinking_level", "high")
-        if self.thinking_level and not re.fullmatch(r"[A-Za-z][A-Za-z_]*", self.thinking_level):
-            raise ValueError("Invalid GEMINI_THINKING_LEVEL")
+            object.__setattr__(self, "thinking_level", "low")
+        if self.thinking_level is not None:
+            normalized_level = self.thinking_level.strip().lower()
+            if normalized_level not in THINKING_LEVELS:
+                raise ValueError(f"Invalid GEMINI_THINKING_LEVEL (choose from {sorted(THINKING_LEVELS)})")
+            object.__setattr__(self, "thinking_level", normalized_level)
         if self.thinking_budget is not None and (
             (type(self.thinking_budget) is not int or self.thinking_budget < 0)
             or self.thinking_level
         ):
             raise ValueError("Configure one thinking level or a non-negative thinking budget")
-        for value in (self.max_run_cost_usd, self.max_total_cost_usd, self.step_timeout_sec):
+        reviewer = (self.reviewer_name or "").strip() or "Human Editor"
+        if len(reviewer) > 120 or "\n" in reviewer or "\r" in reviewer:
+            raise ValueError("Invalid FRONTIER_REVIEWER_NAME")
+        object.__setattr__(self, "reviewer_name", reviewer)
+        for value in (
+            self.max_run_cost_usd, self.max_total_cost_usd, self.step_timeout_sec,
+            self.monthly_hard_cap_usd, self.monthly_target_alert_usd,
+            self.daily_pacing_cap_usd, self.per_topic_cap_usd, self.drmax_subcap_usd,
+        ):
             if not math.isfinite(value) or value < 0:
                 raise ValueError("Costs and timeout must be finite and non-negative")
+        self.competition_caps()
         if not self.step_timeout_sec:
             raise ValueError("Step timeout must be positive")
         for value in (self.max_run_tokens, self.max_llm_calls, self.max_steps):
@@ -164,11 +200,25 @@ class FrontierConfig:
             key = key or get("GEMINI_API_KEY").strip()
             if not key:
                 raise ValueError("Set GEMINI_API_KEY_FILE or GEMINI_API_KEY for gemini-api")
+        search_backend = overrides.get("search_backend") or get("FRONTIER_SEARCH_BACKEND", "local")
+        keenable_key = ""
+        if search_backend == "keenable":
+            keenable_key = _load_key(get("KEENABLE_API_KEY_FILE", _DEFAULT_KEENABLE_KEY_FILE), root)
+            keenable_key = keenable_key or get("KEENABLE_API_KEY").strip()
+        default_model = DEFAULT_OLLAMA_MODEL if kind == "ollama" else DEFAULT_MODEL
+        model_val = get("OLLAMA_MODEL" if kind == "ollama" else "GEMINI_MODEL", "") or get("FRONTIER_MODEL", "") or default_model
+        default_api_base = (DEFAULT_OLLAMA_URL if kind == "ollama" else
+                            DEFAULT_OPENAI_COMPAT_URL if kind == "openai-compatible" else "")
+        api_base = get("FRONTIER_API_BASE") or get("OPENAI_API_BASE") or get("OLLAMA_API_BASE") or default_api_base
         pricing = None
         if any(get(name) for name in _PRICING_KEYS):
             pricing = ModelPricing(*(_numeric(get, name, "", float) for name in _PRICING_KEYS))
         config = {
-            "workspace_root": root, "backend": kind, "model": get("GEMINI_MODEL", DEFAULT_MODEL),
+            "workspace_root": root, "backend": kind, "model": model_val,
+            "api_base": api_base, "openai_api_key": get("OPENAI_API_KEY").strip(),
+            "search_backend": search_backend,
+            "searxng_url": get("SEARXNG_URL", DEFAULT_SEARXNG_URL),
+            "keenable_api_key": keenable_key,
             "thinking_level": get("GEMINI_THINKING_LEVEL") or None,
             "thinking_budget": (_numeric(get, "GEMINI_THINKING_BUDGET", "", int)
                                 if get("GEMINI_THINKING_BUDGET") else None),
@@ -176,17 +226,35 @@ class FrontierConfig:
             "enable_search_grounding": _bool(get("FRONTIER_ENABLE_SEARCH_GROUNDING", "false")),
             "allowed_domains": frozenset(domain.strip().lower() for domain in
                                          get("FRONTIER_ALLOWED_DOMAINS", DEFAULT_GEMINI_HOST).split(",") if domain.strip()),
+            "reviewer_name": get("FRONTIER_REVIEWER_NAME", "Human Editor"),
         }
         for name, default, parse in (
             ("max_run_cost_usd", 1.0, float), ("max_total_cost_usd", 35.0, float),
             ("max_run_tokens", 120_000, int), ("max_llm_calls", 12, int),
-            ("max_steps", 40, int), ("step_timeout_sec", 90, float),
+            ("max_steps", 40, int), ("step_timeout_sec", 180, float),
+            ("monthly_hard_cap_usd", 70.0, float), ("monthly_target_alert_usd", 35.0, float),
+            ("daily_pacing_cap_usd", 2.50, float), ("per_topic_cap_usd", 0.25, float),
+            ("drmax_subcap_usd", 35.0, float),
         ):
             config[name] = _numeric(get, f"FRONTIER_{name.upper()}", default, parse)
-        for name in ("state", "output", "traces"):
+        for name in ("state", "output", "traces", "site"):
             config[f"{name}_dir"] = Path(get(f"FRONTIER_{name.upper()}_DIR", name))
+        # Explicit CLI/override --thinking-level clears an ambient GEMINI_THINKING_BUDGET.
+        if overrides.get("thinking_level") is not None and overrides.get("thinking_budget") is None:
+            config["thinking_budget"] = None
+        if overrides.get("thinking_budget") is not None and overrides.get("thinking_level") is None:
+            config["thinking_level"] = None
         config.update({name: value for name, value in overrides.items() if value is not None})
         return cls(**config)
+
+    def competition_caps(self) -> CompetitionCaps:
+        return CompetitionCaps(
+            monthly_hard_cap_usd=self.monthly_hard_cap_usd,
+            monthly_target_alert_usd=self.monthly_target_alert_usd,
+            daily_pacing_cap_usd=self.daily_pacing_cap_usd,
+            per_topic_cap_usd=self.per_topic_cap_usd,
+            drmax_subcap_usd=self.drmax_subcap_usd,
+        )
 
     def workspace_path(self, path: Path) -> Path:
         return assert_path_within(path, self.workspace_root)

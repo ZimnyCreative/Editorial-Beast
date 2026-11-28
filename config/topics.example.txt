@@ -1,0 +1,4 @@
+# Daily topic queue for Editorial Beast (one topic per line; # comments and blank lines ignored)
+Do model self-report benchmarks measure introspection or rehearsed compliance?
+Are autonomous coding agents reducing maintenance burden or shifting it to review queues?
+Should small AI teams bet on open-weight local inference or metered frontier APIs in 2026?

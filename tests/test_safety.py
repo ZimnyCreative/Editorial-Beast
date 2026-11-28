@@ -244,7 +244,7 @@ class GuardrailTests(TemporaryWorkspace):
     def test_integrity(self):
         for name, data in (
             ("bad.json", b'{"count":'), ("bad.json", b'{"share":NaN}'),
-            ("bad.json", b'{"share":1e999}'), ("bad.json", b'{"year":1800}'),
+            ("bad.json", b'{"share":1e999}'), ("bad.json", b'{"year":9999}'),
             ("bad.json", b'{"count":-12}'), ("bad.json", b'{"rate_pct":101}'),
             ("bad.json", b'{"count":999999}'), ("bad.json", b'{"x":1,"x":2}'),
             ("bad.csv", b"count,share\n1\n"), ("bad.csv", b'field\n"unfinished'),
@@ -354,5 +354,9 @@ class MonitorTests(TemporaryWorkspace):
             call("/api/kill", "POST")
             self.assertTrue(kill.is_tripped())
             self.assertTrue(json.loads(call("/api/status"))["kill_switch_tripped"])
-            call("/api/clear", "POST")
+            with self.assertRaises(HTTPError) as missing_token:
+                call("/api/clear", "POST")
+            self.assertEqual(missing_token.exception.code, 403)
+            self.assertTrue(kill.is_tripped())
+            call("/api/clear", "POST", {"X-Frontier-Token": server.operator_token})
             self.assertFalse(kill.is_tripped())

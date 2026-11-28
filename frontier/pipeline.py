@@ -256,7 +256,11 @@ def _quote_index(sources, inquiry, *, per_source_limit: int = 24):
             quote_id = base if line_counts[base] == 1 else f"{base}-{line_counts[base]}"
             keys[quote] = quote_id
         for quote in _relevant_quotes(source, query)[:per_source_limit]:
-            quotes[keys[quote]] = {**asdict(quote), "line_no": quote.line_start}
+            quotes[keys[quote]] = {
+                **asdict(quote), "line_no": quote.line_start,
+                "source_tier": getattr(source, "source_tier", "free"),
+                "private_brief_only": bool(getattr(source, "private_brief_only", False)),
+            }
     return quotes
 
 
@@ -524,8 +528,10 @@ class FrontierPipeline:
                     "reason": "Google Search grounding is disabled for untrusted corpus prompts",
                 })
             self._begin(1, "inquiry")
-            report = ingest_corpus(corpus, self._guard, self.killswitch, self.audit, self.monitor,
-                                   checkpoint=self._checkpoint)
+            report = ingest_corpus(
+                corpus, self._guard, self.killswitch, self.audit, self.monitor,
+                checkpoint=self._checkpoint, subscription_dir=cfg.subscription_dir,
+            )
             available = {source.source_id: source for source in report.sources
                          if source.status in {"CLEAN", "SANITIZED"}}
             quoted = {key: source for key, source in available.items() if source.quotes}

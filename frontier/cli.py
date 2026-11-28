@@ -29,6 +29,7 @@ def _parser():
     subcommands = parser.add_subparsers(dest="command", required=True)
     run = subcommands.add_parser("run", help="Prepare a private editorial review packet")
     run.add_argument("--corpus", type=Path, default=Path("examples/corpus"))
+    run.add_argument("--subscription-dir", type=Path, default=None, help="Optional local subscriber clips directory (Private-Brief-Only default)")
     run.add_argument("--backend", choices=BACKENDS)
     run.add_argument("--model")
     run.add_argument("--api-base", help="OpenAI-compatible / Ollama chat completions URL")
@@ -177,6 +178,7 @@ def _run(args):
         max_llm_calls=args.max_llm_calls, enable_search_grounding=args.enable_search_grounding,
         reviewer_name=args.reviewer_name, voice=args.voice,
         profile_path=resolve_trusted_root(args.profile) if args.profile is not None else None,
+        subscription_dir=resolve_trusted_root(args.subscription_dir) if args.subscription_dir is not None else None,
         state_dir=state_dir, output_dir=output_dir, traces_dir=traces_dir,
     )
     if config.enable_search_grounding:

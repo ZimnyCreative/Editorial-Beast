@@ -104,18 +104,46 @@ def _verify_packet_hashes(run_dir: Path, artifact_hashes: object) -> bool:
 
 def _render_packet_article_html(packet: dict) -> str:
     esc = html.escape
-    paragraphs_html = "\n".join(f"<p>{esc(p)}</p>" for p in packet["paragraphs"])
+    # Defense-in-depth for Brainstorming Survivor R4 (Private-Brief-Only default):
+    # Never render verbatim quotes from private_brief_only subscription sources unless quotable=True.
+    non_quotable_texts = [
+        str(q.get("text", ""))
+        for q in packet["quotes"]
+        if (q.get("source_tier") == "subscription" or q.get("private_brief_only"))
+        and not q.get("quotable", True)
+        and q.get("text")
+    ]
+    safe_paragraphs = []
+    for para in packet["paragraphs"]:
+        cleaned = para
+        for hidden in non_quotable_texts:
+            if hidden in cleaned:
+                cleaned = cleaned.replace(hidden, "[attributed from Private-Brief-Only subscription source]")
+        safe_paragraphs.append(cleaned)
+    paragraphs_html = "\n".join(f"<p>{esc(p)}</p>" for p in safe_paragraphs)
     quote_items = []
     for q in packet["quotes"]:
         src_id = esc(str(q.get("source_id", "")))
         qid = esc(str(q.get("quote_id", "")))
         line_no = esc(str(q.get("line_start", q.get("line_no", ""))))
         sha = esc(str(q.get("source_sha256", ""))[:16])
-        qtext = esc(str(q.get("text", "")))
-        quote_items.append(
-            f'<li><span class="pill">{src_id}</span> <code>{qid}</code> · line {line_no} · '
-            f'<code>sha256:{sha}…</code><blockquote>“{qtext}”</blockquote></li>'
+        is_sub_private = (
+            (q.get("source_tier") == "subscription" or q.get("private_brief_only"))
+            and not q.get("quotable", True)
         )
+        if is_sub_private:
+            quote_items.append(
+                f'<li><span class="pill">{src_id}</span> <span class="pill pill-warn">Private-Brief-Only</span> '
+                f'<code>{qid}</code> · line {line_no} · <code>sha256:{sha}…</code>'
+                f'<blockquote>[Private-Brief-Only subscription source — attributed for synthesis; verbatim quote withheld]</blockquote></li>'
+            )
+        else:
+            tier_badge = ' <span class="pill">SUBSCRIPTION · QUOTABLE</span>' if q.get("source_tier") == "subscription" else ""
+            qtext = esc(str(q.get("text", "")))
+            quote_items.append(
+                f'<li><span class="pill">{src_id}</span>{tier_badge} <code>{qid}</code> · line {line_no} · '
+                f'<code>sha256:{sha}…</code><blockquote>“{qtext}”</blockquote></li>'
+            )
     quotes_html = "\n".join(quote_items) or "<li>No verified quotes recorded.</li>"
     hashes_html = "".join(
         f"<li><code>{esc(name)}</code>: <code>{esc(digest[:16])}…</code></li>"

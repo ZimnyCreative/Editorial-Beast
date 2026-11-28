@@ -93,6 +93,11 @@ class M11VoiceBlueprintsTests(unittest.TestCase):
         self.assertNotEqual(infer_beat_from_text("training library fine-tuning", min_hits=1), "culture")
         self.assertNotEqual(infer_beat_from_text("library system calls", min_hits=1), "culture")
         self.assertEqual(infer_beat_from_text("county library system", min_hits=1), "culture")
+        # R3 P2-B: Plural multiword beat keywords still match cleanly alongside hyphenated exclusions!
+        self.assertEqual(infer_beat_from_text("higher interest rates and balance sheets", min_hits=2), "markets")
+        self.assertEqual(infer_beat_from_text("quarterly filings after box offices rebound", min_hits=2), "general")
+        self.assertEqual(infer_beat_from_text("summer box offices", min_hits=2), "culture")
+        self.assertEqual(infer_beat_from_text("library branches and library boards ended library fines", min_hits=2), "culture")
 
 
 if __name__ == "__main__":

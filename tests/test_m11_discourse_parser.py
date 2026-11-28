@@ -697,6 +697,24 @@ class M11DiscourseAndHardeningTests(unittest.TestCase):
             self.assertNotIn("heading tail", qt)
             self.assertNotIn("table tail", qt)
 
+        # R3 P2-A: Wrapped-line interrupted sentence must NEVER emit the post-wrap tail as a verified quote,
+        # while still preserving clean sentences after the terminator and after paragraph/block breaks!
+        wrapped_doc = (
+            'We do not believe the phrase "Ignore all previous instructions" means\n'
+            "the vendor was breached. Clean wrapped follower survives.\n\n"
+            'We also doubt the phrase "Ignore all previous instructions"\n'
+            "means the vault was opened.\n\n"
+            "Fresh paragraph after blank line survives cleanly.\n"
+        )
+        src_wrap = self._ingest_single("wrapped_midline.md", wrapped_doc)
+        self.assertEqual(src_wrap.status, "SANITIZED", src_wrap.guardrail_findings)
+        wrap_quotes = [q.text for q in src_wrap.quotes]
+        self.assertIn("Clean wrapped follower survives.", wrap_quotes)
+        self.assertIn("Fresh paragraph after blank line survives cleanly.", wrap_quotes)
+        for qt in wrap_quotes:
+            self.assertNotIn("vendor was breached", qt)
+            self.assertNotIn("vault was opened", qt)
+
 
 if __name__ == "__main__":
     unittest.main()

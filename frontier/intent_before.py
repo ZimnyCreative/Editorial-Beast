@@ -53,7 +53,7 @@ BEAT_KEYWORDS: dict[str, tuple[str, ...]] = {
         "cinema", "theatrical", "streaming", "box office", "studio", "guild",
         "residuals", "film", "filmmakers", "theater", "museum", "publishing",
         "album", "broadcast", "festival", "audience", "screenwriters", "exhibitor",
-        "public library", "library board", "library fine", "library fines",
+        "public library", "library board", "library fine",
         "library amnesty", "library branch", "public library system",
         "county library system", "municipal library system", "librarian", "curatorial",
     ),
@@ -111,7 +111,7 @@ def infer_beat_from_text(text: str, *, min_hits: int = 2) -> str:
         hits = 0
         for kw in keywords:
             if " " in kw:
-                if re.search(rf"\b{re.escape(kw)}\b(?!-)", combined):
+                if re.search(rf"\b{re.escape(kw)}(?:s|es)?\b(?!-)", combined):
                     hits += 2
             elif re.search(rf"\b{re.escape(kw)}\b", combined):
                 hits += 1

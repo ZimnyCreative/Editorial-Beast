@@ -11,7 +11,7 @@ from frontier._files import assert_path_within, directory_fd, open_regular_at, r
 from frontier.safety.budget import CompetitionCaps, ModelPricing
 
 BACKENDS = ("mock", "replay", "gemini-api", "ollama", "openai-compatible")
-SEARCH_BACKENDS = ("local", "searxng", "keenable-public", "keenable")
+SEARCH_BACKENDS = ("local", "searxng", "keenable-public", "keenable", "tavily")
 THINKING_LEVELS = frozenset({"minimal", "low", "medium", "high"})
 DEFAULT_GEMINI_HOST = "generativelanguage.googleapis.com"
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434/v1/chat/completions"
@@ -22,6 +22,7 @@ DEFAULT_MODEL = "gemini-4-carbon"
 MODEL_NAME = re.compile(r"(?:models/)?[A-Za-z0-9][A-Za-z0-9._:/-]*\Z")
 _DEFAULT_KEY_FILE = "~/.config/frontier/gemini_api_key"
 _DEFAULT_KEENABLE_KEY_FILE = "~/.config/frontier/keenable_api_key"
+_DEFAULT_TAVILY_KEY_FILE = "~/.config/frontier/tavily_api_key"
 _PRICING_KEYS = tuple(f"FRONTIER_PRICE_{label}_PER_1M_USD"
                       for label in ("INPUT", "OUTPUT", "THINKING", "CACHED_INPUT"))
 
@@ -52,7 +53,7 @@ def _dotenv(path: Path) -> dict[str, str]:
     return values
 
 
-def _load_key(path_value: str, workspace: Path) -> str:
+def _load_key(path_value: str, workspace: Path, *, label: str = "GEMINI_API_KEY_FILE") -> str:
     if not path_value:
         return ""
     try:
@@ -64,18 +65,18 @@ def _load_key(path_value: str, workspace: Path) -> str:
             with os.fdopen(fd, "rb") as key_file:
                 info = os.fstat(key_file.fileno())
                 if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600:
-                    raise ValueError("GEMINI_API_KEY_FILE must be owned by the user with mode 600")
+                    raise ValueError(f"{label} must be owned by the user with mode 600")
                 raw = key_file.read(4097)
     except FileNotFoundError:
         return ""
     except (OSError, RuntimeError):
-        raise ValueError("GEMINI_API_KEY_FILE must be a readable regular file without symlinks") from None
+        raise ValueError(f"{label} must be a readable regular file without symlinks") from None
     if len(raw) > 4096:
-        raise ValueError("GEMINI_API_KEY_FILE is too large")
+        raise ValueError(f"{label} is too large")
     try:
         return raw.decode("ascii").strip()
     except UnicodeDecodeError:
-        raise ValueError("GEMINI_API_KEY_FILE contains invalid key characters") from None
+        raise ValueError(f"{label} contains invalid key characters") from None
 
 
 def _bool(value: str) -> bool:
@@ -120,6 +121,7 @@ class FrontierConfig:
     search_backend: str = "local"
     searxng_url: str = DEFAULT_SEARXNG_URL
     keenable_api_key: str = field(default="", repr=False, compare=False)
+    tavily_api_key: str = field(default="", repr=False, compare=False)
     thinking_level: str | None = None
     thinking_budget: int | None = None
     gemini_api_key: str = field(default="", repr=False, compare=False)
@@ -201,6 +203,8 @@ class FrontierConfig:
             object.__setattr__(self, "gemini_api_key", "")
         if self.gemini_api_key and not re.fullmatch(r"[A-Za-z0-9._~+/=-]{1,4096}", self.gemini_api_key):
             raise ValueError("GEMINI_API_KEY contains invalid header characters")
+        if self.tavily_api_key and not re.fullmatch(r"[A-Za-z0-9._~+/=-]{1,4096}", self.tavily_api_key):
+            raise ValueError("TAVILY_API_KEY contains invalid header characters")
         object.__setattr__(self, "governing_intent", trusted_governing_intent(self.governing_intent))
 
     @classmethod
@@ -215,15 +219,23 @@ class FrontierConfig:
         kind = backend if backend is not None else get("FRONTIER_BACKEND", "mock")
         key = ""
         if kind == "gemini-api":
-            key = _load_key(get("GEMINI_API_KEY_FILE", _DEFAULT_KEY_FILE), root)
+            key = _load_key(get("GEMINI_API_KEY_FILE", _DEFAULT_KEY_FILE), root, label="GEMINI_API_KEY_FILE")
             key = key or get("GEMINI_API_KEY").strip()
             if not key:
                 raise ValueError("Set GEMINI_API_KEY_FILE or GEMINI_API_KEY for gemini-api")
         search_backend = overrides.get("search_backend") or get("FRONTIER_SEARCH_BACKEND", "local")
         keenable_key = ""
         if search_backend == "keenable":
-            keenable_key = _load_key(get("KEENABLE_API_KEY_FILE", _DEFAULT_KEENABLE_KEY_FILE), root)
+            keenable_key = _load_key(
+                get("KEENABLE_API_KEY_FILE", _DEFAULT_KEENABLE_KEY_FILE), root, label="KEENABLE_API_KEY_FILE",
+            )
             keenable_key = keenable_key or get("KEENABLE_API_KEY").strip()
+        tavily_key = ""
+        if search_backend == "tavily":
+            tavily_key = _load_key(
+                get("TAVILY_API_KEY_FILE", _DEFAULT_TAVILY_KEY_FILE), root, label="TAVILY_API_KEY_FILE",
+            )
+            tavily_key = tavily_key or get("TAVILY_API_KEY").strip()
         default_model = DEFAULT_OLLAMA_MODEL if kind == "ollama" else DEFAULT_MODEL
         model_val = get("OLLAMA_MODEL" if kind == "ollama" else "GEMINI_MODEL", "") or get("FRONTIER_MODEL", "") or default_model
         default_api_base = (DEFAULT_OLLAMA_URL if kind == "ollama" else
@@ -238,6 +250,7 @@ class FrontierConfig:
             "search_backend": search_backend,
             "searxng_url": get("SEARXNG_URL", DEFAULT_SEARXNG_URL),
             "keenable_api_key": keenable_key,
+            "tavily_api_key": tavily_key,
             "thinking_level": get("GEMINI_THINKING_LEVEL") or None,
             "thinking_budget": (_numeric(get, "GEMINI_THINKING_BUDGET", "", int)
                                 if get("GEMINI_THINKING_BUDGET") else None),

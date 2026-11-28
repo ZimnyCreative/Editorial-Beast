@@ -527,6 +527,25 @@ class BudgetController:
         with self._lock:
             self._offline_pending.pop(ticket, None)
 
+    def preflight_external_cost(self, stage: str, projected_cost_usd: float,
+                                audit: AuditTrail | None = None) -> float:
+        """Fail closed before dispatching a paid external API call if projected spend breaches caps."""
+        cost = _money(projected_cost_usd)
+        with self._lock, file_lock(self._lock_path):
+            run, total, tokens, calls, pending, records = self._state_with_records()
+            pending_cost = sum((_money(item["cost_usd"]) for item in pending.values()), Decimal(0))
+            own_pending = sum(
+                (_money(item["cost_usd"]) for item in pending.values() if item["owner"] == self.run_id),
+                Decimal(0),
+            )
+            self._check(stage, (run + own_pending, total + pending_cost, tokens, calls),
+                        (run + own_pending + cost, total + pending_cost + cost, tokens, calls))
+            if self.competition_caps is not None:
+                self._check_competition_caps(
+                    stage, records, pending, cost, topic_id=self.topic_id, audit=audit,
+                )
+        return float(cost)
+
     def record_external_cost(self, stage: str, backend: str, cost_usd: float,
                              audit: AuditTrail | None = None, *, detail: str = "") -> float:
         """Persist actual external API spend (e.g. paid search) and enforce caps."""

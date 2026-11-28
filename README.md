@@ -12,6 +12,9 @@ Run completely offline with **zero API keys** and **zero pip installs** (Python 
 # 1. Run the single-command <15s $0.00 offline judge proof (doctor, eval, replay, freshness, live kill, publish)
 python3 -m frontier gauntlet --json
 
+# Or run the full unattended Stop-Press Demo Pack ($0.00, zero API keys — see DEMO_SCRIPT.md)
+bash scripts/run_demo.sh
+
 # 2. Check local runtime, OSS endpoints, and committed $0.00 replay fixture
 python3 -m frontier doctor
 
@@ -56,6 +59,9 @@ python3 -m frontier run --corpus examples/corpus_world_politics --backend mock \
 | `searxng` | **$0.00** | Local SearXNG (`--searxng-url http://127.0.0.1:8888`) | Loopback-only firewall, no redirects, 2 MiB cap, all hits sanitized |
 | `keenable-public` | **$0.00** | Opt-in (`X-Keenable-Title: Editorial-Beast`) | Keyless Keenable public tier (`/v1/search/public` & `/v1/fetch/public`) |
 | `keenable` | Free tier / metered | `KEENABLE_API_KEY` or `KEENABLE_API_KEY_FILE` (mode `0600`) | `X-API-Key`, Time Machine (`/v1/time-machine/*`), Select MCP, cost ledger |
+| `tavily` | BYOK / metered | `TAVILY_API_KEY` or `TAVILY_API_KEY_FILE` (mode `0600`) | `Authorization: Bearer` allowlisted only on `api.tavily.com` (`/search`, `/extract`), all hits sanitized |
+
+> Local BM25 search retains 2-character/numeric domain tokens (`AI`, `Q3`, `2026`, `G7`, `EU`, `5G`) and centers snippets around query matches. Reproduce the air-gapped `$0.00` offline Meta-Harness benchmark (`BM25 MRR@3: 0.3333 -> 1.0000`) via `python3 evals/meta_harness/inner_loop.py --json` (see [evals/meta_harness/RESULTS.md](evals/meta_harness/RESULTS.md)).
 
 ## Unattended Frontier Desk & Live Monitor
 

@@ -30,7 +30,7 @@ _SECRET_VALUE = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?"
     r"(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)"
     r"|\bBearer\s+[A-Za-z0-9._~+/=-]+"
-    r"|\b(?:AIza[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{8,}|"
+    r"|\b(?:AIza[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{8,}|tvly-[A-Za-z0-9_-]{8,}|"
     r"gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|"
     r"xox[baprs]-[A-Za-z0-9-]{8,}|(?:AKIA|ASIA)[A-Z0-9]{16}|"
     r"eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,})",

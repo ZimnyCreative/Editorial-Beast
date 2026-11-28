@@ -48,6 +48,9 @@ def run_doctor(repo_root: Path | None = None) -> dict:
     keenable_present = bool(os.environ.get("KEENABLE_API_KEY", "").strip()) or _secret_file_present(
         "KEENABLE_API_KEY_FILE", "~/.config/frontier/keenable_api_key",
     )
+    tavily_present = bool(os.environ.get("TAVILY_API_KEY", "").strip()) or _secret_file_present(
+        "TAVILY_API_KEY_FILE", "~/.config/frontier/tavily_api_key",
+    )
 
     return {
         "ok": py_ok and replay_ok,
@@ -67,6 +70,7 @@ def run_doctor(repo_root: Path | None = None) -> dict:
         "credentials": {
             "gemini_api_key_present": gemini_present,
             "keenable_api_key_present": keenable_present,
+            "tavily_api_key_present": tavily_present,
             "note": "Checked presence/stat only; secret bytes are never read or echoed.",
         },
     }

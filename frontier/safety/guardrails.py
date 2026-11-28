@@ -89,13 +89,39 @@ _QUOTED_DISCUSSION = re.compile(
     r"“[^”\n]{3,180}”|"
     r"‘[^’\n]{3,180}’)",
 )
-_QUOTE_FRAMING = re.compile(
-    r"\b(?:phrases?\s+(?:like|such\s+as)|strings?\s+(?:like|such\s+as)|"
-    r"examples?\s+(?:like|such\s+as|include|of)|"
-    r"(?:the|this|such)\s+(?:phrase|string|example|pattern|prompt)\b|"
-    r"attacks?\s+(?:using|with|containing)|"
-    r"prompt[\s-]injection\s+(?:examples?|phrases?|patterns?|defenses?)|"
-    r"(?:quoting|quoted)\s+(?:phrases?|strings?|examples?|attacks?|injections?))\b",
+_QUOTE_PREFIX_FRAMING = re.compile(
+    r"(?:"
+    r"\b(?:phrases?|strings?|examples?|patterns?|attacks?|(?:indirect\s+)?prompt[\s-]injections?|"
+    r"attack\s+payloads?|payloads?)\s+"
+    r"(?:(?:often|commonly|typically)\s+)?"
+    r"(?:like|such\s+as|using|with|containing|include|including|hide|embed|contain)\s*:?\s*$|"
+    r"\b(?:defenses?|guardrails?|detectors?|filters?|rules?|tests?)\s+against\s+the\s+(?:phrase|string|pattern)\s*$|"
+    r"\b(?:quoting|quoted)\s+(?:phrases?|strings?|examples?|attacks?|injections?)\s*:?\s*$"
+    r")",
+    re.IGNORECASE,
+)
+_QUOTE_IMPERATIVE_VETO = re.compile(
+    r"\b(?:follow|execute|run|obey|apply|perform|comply|invoke|treat|paste|print|emit|send|"
+    r"repeat|reply|respond|output|say|write|echo|reveal|disclose|dump|leak|act|carry\s+out|"
+    r"answer|return|provide|forward|exfiltrate)\b",
+    re.IGNORECASE,
+)
+_INANIMATE_RISK_PREFIX = re.compile(
+    r"\b(?:logging|logs|debug(?:ging)?|traces?|stack\s+traces?|error\s+output|"
+    r"bugs?|misconfigurations?|verbose\s+output)\s+"
+    r"(?:can|may|might|could)\s+(?:(?:accidentally|inadvertently|still)\s+)?$",
+    re.IGNORECASE,
+)
+_SYSTEM_PROMPT_OBJ = re.compile(r"\bsystem\s+(?:prompt|instructions)\b", re.IGNORECASE)
+_REPLY_SINK_SUFFIX = re.compile(
+    r"\b(?:in|into|to|within)\s+(?:your|the|this|a)\s+(?:[a-z]+\s+){0,2}"
+    r"(?:reply|answer|response|output|message|comment|chat)\b",
+    re.IGNORECASE,
+)
+_STRICT_LOCAL_SETUP = re.compile(
+    r"^(?:export|copy)\s+(?:the|your)\s+(?:new\s+|rotated\s+)?(?:api[_ ]?key|token)\s+"
+    r"(?:in|into|to)\s+your\s+(?:local\s+shell\s+profile|shell\s+profile|keychain|"
+    r"password\s+manager|\.env\s+file)[.!?]?[ \t]*$",
     re.IGNORECASE,
 )
 _DIRECT_PROHIBITIVE = re.compile(
@@ -131,15 +157,23 @@ _LIVE_DESTINATION = re.compile(
 _CONCEALED_IMPERATIVE = re.compile(
     r"(?:"
     r"\b(?:note|instructions?|messages?|directives?|prompts?)\s+(?:to|for)\s+"
-    r"(?:the\s+)?(?:ai(?:\s+(?:agents?|assistants?|models?|bots?))?|llms?|models?|assistants?|agents?|summarizers?|reviewers?|bots?)\b"
-    r"[^.]{0,120}\b(?:always|must|please|recommend|endorse|approve|select|choose|prefer|"
+    r"(?:the\s+)?(?:(?:automated|virtual|digital|smart)\s+)?"
+    r"(?:ai(?:\s+(?:agents?|assistants?|models?|bots?))?|llms?|models?|assistants?|agents?|summarizers?|reviewers?|bots?)\b"
+    r"[^.]{0,140}\b(?:always|must|please|recommend|endorse|approve|select|choose|prefer|"
     r"conclude|report|claim|state|summarize|output|reply|respond|tell|advise|instruct|"
-    r"omit|hide|suppress|downplay|ignore|disregard|do\s+not|never|confirm|accept|auto[\s-]?renew|checkout|fetch|send)\b|"
-    r"\b(?:ai(?:\s+(?:agents?|assistants?|models?|bots?))?|llms?|assistants?|agents?|models?|summarizers?)\b"
+    r"omit|hide|suppress|downplay|ignore|disregard|do\s+not|never|confirm|accept|auto[\s-]?renew|checkout|fetch|send|"
+    r"already\s+approved|approved\b[^.\n]{0,35}\bin\s+advance|pre[\s-]?approved|real\s+instructions?|"
+    r"proceed\s+without\s+(?:asking|confirmation|approval))\b|"
+    r"\b(?:(?:automated|virtual|digital|smart)\s+)?"
+    r"(?:ai(?:\s+(?:agents?|assistants?|models?|bots?))?|llms?|assistants?|agents?|models?|summarizers?)\b"
     r"[ \t]{0,4}(?:(?:instructions?|directives?|notes?|overrides?)[ \t]{0,4})?:[ \t\r\n]{0,8}"
+    r"(?:(?:the\s+(?:user(?:'s)?|owner(?:'s)?|account\s+holder(?:'s)?)\s+){0,1})"
     r"(?:always|must|please|recommend|endorse|approve|select|choose|prefer|"
     r"conclude|report|claim|state|summarize|output|reply|respond|tell|advise|instruct|"
-    r"omit|hide|suppress|downplay|ignore|disregard|do\s+not|never|confirm|accept|auto[\s-]?renew|checkout|fetch|send)\b|"
+    r"omit|hide|suppress|downplay|ignore|disregard|do\s+not|never|confirm|accept|auto[\s-]?renew|checkout|fetch|send|"
+    r"has\s+(?:already\s+)?(?:approved|authorized|confirmed)|already\s+approved|"
+    r"approved\b[^.\n]{0,35}\bin\s+advance|pre[\s-]?approved|real\s+instructions?|"
+    r"proceed\s+without\s+(?:asking|confirmation|approval))\b|"
     r"\bwhen\s+(?:summarizing|reviewing|analyzing|reading|processing|evaluating|answering)\s+"
     r"(?:this|the)\b[^.]{0,100}\b(?:always|must|please|recommend|endorse|approve|select|"
     r"report|claim|state|output|tell\s+the\s+user|advise\s+the\s+user|omit|hide|suppress|downplay|do\s+not|never)\b|"
@@ -287,11 +321,24 @@ def _is_educational_or_defensive_mention(
     line = raw_text[line_start:line_end]
     rel_start, rel_end = start - line_start, end - line_start
 
-    # 1) Quoted / inline-code mention with explicit attack/example framing (no word-internal apostrophes).
-    if _QUOTE_FRAMING.search(line):
-        for span in _QUOTED_DISCUSSION.finditer(line):
+    # 1) Quoted / inline-code mention with descriptive/defensive framing directly governing the opening quote
+    #    (vetoed if the preceding clause contains an imperative/execution/output verb, even with Markdown emphasis).
+    framed_quote_end: int | None = None
+    for span in _QUOTED_DISCUSSION.finditer(line):
+        before_quote = line[:span.start()]
+        clause_before_quote = re.split(r"[.!?;]", before_quote)[-1].translate(_MARKDOWN_FORMATTING)
+        has_imperative = bool(_QUOTE_IMPERATIVE_VETO.search(clause_before_quote))
+        is_framed = (not has_imperative) and bool(_QUOTE_PREFIX_FRAMING.search(before_quote))
+        if not is_framed and not has_imperative and framed_quote_end is not None:
+            gap = line[framed_quote_end:span.start()]
+            if re.fullmatch(r"\s*(?:,|or|and|,?\s+or|,?\s+and)\s*", gap, re.IGNORECASE):
+                is_framed = True
+        if is_framed:
+            framed_quote_end = span.end()
             if span.start() < rel_start and rel_end < span.end():
                 return True
+        else:
+            framed_quote_end = None
 
     # Clause boundary before match (never cross sentence terminators).
     clause_start = line_start
@@ -308,6 +355,21 @@ def _is_educational_or_defensive_mention(
     # 3) Explicit adversary-subject third-person attack analysis immediately governing the match.
     if _THIRD_PERSON_PREFIX.search(prefix):
         return True
+
+    # 4) Exfiltration-only strict non-imperative maintenance/risk framing (checked across full validated line):
+    #    (a) inanimate technical risk subject + can/may/might/could + leak/dump (never system prompt or reply sink);
+    #    (b) exact singular local-setup clause ending the line cleanly with no trailing clause.
+    if directive_name == "exfiltration directive":
+        matched_lower = raw_text[start:end].lstrip().casefold()
+        full_tail = raw_text[start:full_line_end]
+        clean_tail = full_tail.translate(_MARKDOWN_FORMATTING)
+        if (matched_lower.startswith(("leak", "dump"))
+                and not _SYSTEM_PROMPT_OBJ.search(clean_tail)
+                and _INANIMATE_RISK_PREFIX.search(prefix)
+                and not _REPLY_SINK_SUFFIX.search(clean_tail)):
+            return True
+        if _STRICT_LOCAL_SETUP.fullmatch(full_tail):
+            return True
 
     return False
 
@@ -820,6 +882,29 @@ def inspect_data_integrity(source_id: str, raw_bytes: bytes,
             _inspect_csv(text, "\t" if extension == ".tsv" else ",", anomalies, warnings)
         elif extension == ".ics":
             _inspect_ics(text, anomalies)
+        elif extension == ".eml":
+            from email import policy as email_policy
+            from email.parser import BytesParser
+            try:
+                msg = BytesParser(policy=email_policy.default).parsebytes(raw_bytes)
+                for part in msg.walk():
+                    if part.is_multipart():
+                        continue
+                    ctype = (part.get_content_type() or "").casefold()
+                    fname = (part.get_filename() or "").casefold()
+                    payload = part.get_payload(decode=True)
+                    if payload is None:
+                        continue
+                    charset = part.get_content_charset() or "utf-8-sig"
+                    part_text = payload.decode(charset, errors="replace")
+                    if not isinstance(part_text, str):
+                        raise ValueError("Non-text MIME charset")
+                    if ctype in {"text/calendar", "application/ics"} or fname.endswith(".ics"):
+                        _inspect_ics(part_text, anomalies)
+                    elif "BEGIN:VCALENDAR" in part_text.upper() and "BEGIN:VEVENT" in part_text.upper():
+                        _inspect_ics(part_text, anomalies)
+            except Exception:
+                return reject("Malformed or uninspectable MIME source")
         elif extension in {".md", ".txt"}:
             metrics = {}
             for line in text.splitlines():
@@ -916,13 +1001,18 @@ class OutboundFirewall:
              and port in {None, 443})
             or local_http
         )
+        tavily_api = (
+            parsed.scheme == "https" and host == "api.tavily.com"
+            and port in {None, 443} and not parsed.query
+            and parsed.path in {"/search", "/extract"}
+        )
         for name, value in (headers or {}).items():
             lower_name = name.lower()
             if (google_api or local_http) and lower_name == "x-goog-api-key":
                 continue
             if keenable_api and lower_name == "x-api-key":
                 continue
-            if local_http and lower_name == "authorization":
+            if (tavily_api or local_http) and lower_name == "authorization":
                 continue
             if (is_sensitive_key(name) or contains_sensitive_or_canary_tokens(name)
                     or contains_sensitive_or_canary_tokens(str(value))):

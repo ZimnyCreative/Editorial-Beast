@@ -14,6 +14,7 @@ from frontier.config import BACKENDS, SEARCH_BACKENDS, FrontierConfig
 from frontier.desk import FrontierDeskRunner
 from frontier.doctor import run_doctor
 from frontier.eval_runner import run_eval_suite
+from frontier.freshness import check_packet_freshness
 from frontier.pipeline import FrontierPipeline, verify_packet
 from frontier.publish import publish_packets
 from frontier.safety.audit import AuditVerificationResult, GENESIS, redact_secrets, verify_audit_log
@@ -44,6 +45,9 @@ def _parser():
     run.add_argument("--reviewer-name")
     run.add_argument("--profile", type=Path, help="Optional reader profile JSON")
     run.add_argument("--voice", choices=("frontier", "polemicist", "explainer"))
+    run.add_argument("--as-of", dest="as_of_utc", help="Deterministic ISO-8601 UTC run clock")
+    run.add_argument("--supersedes", help="Prior run ID superseded by this edition (append-only lineage)")
+    run.add_argument("--supersedes-reason", default="", help="Reason for superseding the prior edition")
     run.add_argument("--env-file", type=Path, help="Explicit local configuration file")
     for name in ("state", "output", "traces"):
         run.add_argument(f"--{name}-dir", type=Path)
@@ -82,6 +86,10 @@ def _parser():
     packet = subcommands.add_parser("verify-packet", help="Verify a private packet and its audit chain")
     packet.add_argument("output_run_dir", type=Path)
     packet.add_argument("--audit-trace", type=Path, default=None)
+    packet.add_argument("--check-freshness", action="store_true", help="Audit source citation freshness & disk drift")
+    packet.add_argument("--stale-days", type=int, default=30, help="Staleness threshold in days (default: 30)")
+    packet.add_argument("--as-of", dest="as_of_utc", default=None, help="Override UTC reference clock for freshness")
+    packet.add_argument("--json", action="store_true")
     budget = subcommands.add_parser("budget", help="Manage the local paid spend ledger")
     budget_subcommands = budget.add_subparsers(dest="budget_command", required=True)
     settle = budget_subcommands.add_parser("settle", help="Charge the reserved amount for orphaned requests")
@@ -185,6 +193,9 @@ def _run(args):
         args.corpus, run_id=args.run_id,
         replay_file=resolve_trusted_root(args.replay_file) if args.replay_file is not None else None,
         record_file=resolve_trusted_root(args.record_file) if args.record_file is not None else None,
+        as_of_utc=args.as_of_utc,
+        supersedes=args.supersedes,
+        supersedes_reason=args.supersedes_reason,
     )
     if args.json:
         _print_json(asdict(outcome))
@@ -316,7 +327,26 @@ def main(argv=None) -> int:
                 args.output_run_dir.absolute(),
                 audit_path=args.audit_trace.absolute() if args.audit_trace is not None else None,
             )
-            print("VERIFIED · packet artifacts and audit chain")
+            freshness = None
+            if args.check_freshness:
+                freshness = check_packet_freshness(
+                    args.output_run_dir.absolute(),
+                    stale_days=args.stale_days,
+                    as_of_utc=args.as_of_utc,
+                )
+            if args.json:
+                payload = {"verified": True, "output_run_dir": str(args.output_run_dir.absolute())}
+                if freshness is not None:
+                    payload["freshness"] = freshness
+                _print_json(payload)
+            else:
+                print("VERIFIED · packet artifacts and audit chain")
+                if freshness is not None:
+                    s = freshness["summary"]
+                    print(
+                        f"FRESHNESS (as of {freshness['as_of_utc']}, stale>{freshness['stale_days']}d) · "
+                        f"{s['current']} Current · {s['stale']} Stale · {s['missing']} Missing"
+                    )
             return 0
         if args.command == "budget":
             ledger = BudgetController(args.state_dir, "operator", 0, 0, 0, 0, ModelPricing(0, 0, 0, 0))

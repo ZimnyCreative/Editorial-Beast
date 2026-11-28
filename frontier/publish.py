@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 
 from frontier._files import assert_path_within, atomic_write, read_file, resolve_trusted_root, safe_component, strict_json
+from frontier.freshness import check_packet_freshness
 
 _SLUG_CLEAN = re.compile(r"[^a-z0-9]+")
 
@@ -120,6 +121,17 @@ def _render_packet_article_html(packet: dict) -> str:
         f"<li><code>{esc(name)}</code>: <code>{esc(digest[:16])}…</code></li>"
         for name, digest in sorted(packet["artifact_hashes"].items())
     )
+    as_of_str = str(packet.get("as_of_utc") or "")
+    freshness = packet.get("freshness") if isinstance(packet.get("freshness"), dict) else None
+    fresh_badge = ""
+    if freshness and isinstance(freshness.get("summary"), dict):
+        s = freshness["summary"]
+        pill_cls = "pill-warn" if s.get("stale", 0) > 0 else "pill"
+        fresh_badge = (
+            f' <span class="{pill_cls}">Freshness: {s.get("current", 0)} Current · '
+            f'{s.get("stale", 0)} Stale · {s.get("missing", 0)} Missing</span>'
+        )
+    dateline = f" · As of {esc(as_of_str)}" if as_of_str else ""
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -134,11 +146,11 @@ def _render_packet_article_html(packet: dict) -> str:
   <div><div class="kicker">The Frontier · Private Offline Broadsheet</div><h1>Editorial Beast</h1></div>
   <div><a href="../index.html">&larr; Edition Index</a></div>
 </header>
-<div class="banner">OFFLINE STATIC EDITION · ZERO CDN / ZERO TRACKING · Run <code>{esc(packet['run_id'])}</code> · Cost ${packet['cost_usd']:.4f} · Voice {packet['voice_score']}/50</div>
+<div class="banner">OFFLINE STATIC EDITION · ZERO CDN / ZERO TRACKING · Run <code>{esc(packet['run_id'])}</code>{dateline} · Cost ${packet['cost_usd']:.4f} · Voice {packet['voice_score']}/50</div>
 <article class="prose">
   <h1>{esc(packet['title'])}</h1>
   <p class="deck">{esc(packet['deck'])}</p>
-  <p class="meta">Backend: {esc(packet['backend'])} · Model: {esc(packet['model'])} · Clean sources: {packet['clean_sources']} · Quarantined: {packet['quarantined_sources']}</p>
+  <p class="meta">Backend: {esc(packet['backend'])} · Model: {esc(packet['model'])} · Clean sources: {packet['clean_sources']} · Quarantined: {packet['quarantined_sources']}{fresh_badge}</p>
   {paragraphs_html}
 </article>
 <details class="provenance" open>
@@ -244,6 +256,12 @@ def publish_packets(output_dir: Path, site_dir: Path) -> dict:
                     quotes_list.append({"quote_id": qobj.get("quote_id", f"Q{idx_q:03d}"), **qobj})
         slug = slugify_topic(receipt.get("run_id") or title, index=index)
         counts = evidence_data.get("counts", {}) if isinstance(evidence_data.get("counts"), dict) else {}
+        freshness_report = None
+        if ev_path.is_file():
+            try:
+                freshness_report = check_packet_freshness(run_dir)
+            except (OSError, ValueError):
+                freshness_report = None
         packet = {
             "slug": slug,
             "run_id": str(receipt.get("run_id") or run_dir.name),
@@ -253,6 +271,8 @@ def publish_packets(output_dir: Path, site_dir: Path) -> dict:
             "quotes": quotes_list,
             "backend": str(evidence_data.get("backend") or receipt.get("backend") or "local"),
             "model": str(evidence_data.get("model") or receipt.get("model") or ""),
+            "as_of_utc": str(receipt.get("as_of_utc") or evidence_data.get("as_of_utc") or ""),
+            "freshness": freshness_report,
             "voice_score": int(receipt.get("voice_score") or 0),
             "cost_usd": float(receipt.get("cost_usd") or 0.0),
             "clean_sources": int(counts.get("clean_sources", len(evidence_data.get("clean_sources", [])))),

@@ -12,7 +12,8 @@ from urllib.parse import unquote
 
 from frontier._document import Channel, VisibleLine, document_view
 from frontier._files import directory_fd, read_file, resolve_trusted_root
-from frontier.safety.audit import AuditTrail, has_canary_text, has_secret_text, redact_secrets
+from frontier.freshness import extract_published_at
+from frontier.safety.audit import AuditTrail, has_canary_text, has_secret_text, redact_secrets, utc_now
 from frontier.safety.guardrails import (
     ExecutionGuard, contains_sensitive_or_canary_tokens, inspect_data_integrity,
     inspect_source_url, inspect_untrusted_text, is_invisible_char,
@@ -58,6 +59,11 @@ class CorpusSource:
     anomalies: list[str]
     guardrail_findings: list[str]
     quotes: list[VerifiedQuote]
+    published_at: str | None = None
+    captured_at_utc: str = ""
+    source_path: str = ""
+    source_tier: str = "free"
+    private_brief_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -337,9 +343,15 @@ def _read_source(path: Path, root: Path, source_id: str, guard: ExecutionGuard,
     heading = re.search(r"(?m)^#\s+(.+)$", clean)
     if heading:
         title = heading[1].strip()[:160]
+    published_at = extract_published_at(raw_text) if clean else None
     quotes = _quotes(source_id, digest, raw_text, clean, extension, view.lines if view else None) if clean else []
-    return CorpusSource(source_id, safe_path, media_type, digest, raw_size, status, title,
-                        clean, anomalies, findings, quotes)
+    return CorpusSource(
+        source_id, safe_path, media_type, digest, raw_size, status, title,
+        clean, anomalies, findings, quotes,
+        published_at=published_at,
+        captured_at_utc=utc_now(),
+        source_path=str(path) if not path.is_symlink() else "",
+    )
 
 
 def ingest_corpus(corpus_dir: Path, execution_guard: ExecutionGuard, killswitch: KillSwitch,

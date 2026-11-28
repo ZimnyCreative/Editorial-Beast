@@ -19,10 +19,12 @@ from frontier._files import (
     file_lock,
     read_file,
     resolve_trusted_root,
+    safe_component,
     strict_json,
 )
 from frontier.config import FrontierConfig
 from frontier.corpus import ingest_corpus
+from frontier.freshness import normalize_as_of_utc
 from frontier.llm import EDITORIAL_PROTOCOL, LLMRequest, create_backend
 from frontier.safety.audit import AuditTrail, redact_secrets
 from frontier.safety.budget import (
@@ -389,10 +391,17 @@ def _rule_ids(reasons):
 
 
 def _provenance(source):
-    return {name: getattr(source, name) for name in (
+    base = {name: getattr(source, name) for name in (
         "source_id", "rel_path", "media_type", "sha256", "raw_size", "status",
         "anomalies", "guardrail_findings",
     )}
+    base["published_at"] = getattr(source, "published_at", None)
+    base["captured_at_utc"] = getattr(source, "captured_at_utc", "")
+    base["citation_sha256"] = source.sha256
+    base["source_path"] = getattr(source, "source_path", "")
+    base["source_tier"] = getattr(source, "source_tier", "free")
+    base["private_brief_only"] = bool(getattr(source, "private_brief_only", False))
+    return base
 
 
 def _quarantine_evidence(report):
@@ -427,10 +436,13 @@ class FrontierPipeline:
         self._usage = []
 
     def run(self, corpus_dir: Path, *, run_id: str | None = None, replay_file: Path | None = None,
-            record_file: Path | None = None) -> RunOutcome:
+            record_file: Path | None = None, as_of_utc: str | None = None,
+            supersedes: str | None = None, supersedes_reason: str = "") -> RunOutcome:
         if self._started:
             raise RuntimeError("Create a new FrontierPipeline for each run")
         self._started = True
+        self._as_of_utc = normalize_as_of_utc(as_of_utc)
+        self._lineage: dict | None = None
         configured_id = (self.audit.run_id if self.audit is not None else
                          self.budget.run_id if self.budget is not None else None)
         run_id = run_id or configured_id or uuid4().hex
@@ -439,6 +451,20 @@ class FrontierPipeline:
         if any(item is not None and item.run_id != run_id for item in (self.audit, self.budget)):
             raise ValueError("Run ID does not match the injected audit or budget")
         cfg = self.config
+        if supersedes is not None:
+            prior_id = safe_component(supersedes.strip())
+            if prior_id == run_id:
+                raise ValueError("A run cannot supersede itself")
+            prior_dir = cfg.workspace_path(cfg.output_dir / prior_id)
+            with read_file(prior_dir / "receipt.json") as fh:
+                prior_receipt = strict_json(fh.read(64 * 1024 + 1))
+            if not isinstance(prior_receipt, dict) or not isinstance(prior_receipt.get("audit_head_hash"), str):
+                raise ValueError("Superseded run lacks a valid receipt.json with audit_head_hash")
+            self._lineage = {
+                "supersedes": prior_id,
+                "prior_audit_head": prior_receipt["audit_head_hash"],
+                "reason": (supersedes_reason.strip() or "Updated edition")[:400],
+            }
         output = cfg.workspace_path(cfg.output_dir / run_id)
         trace = cfg.trace_path(cfg.traces_dir / f"{run_id}.jsonl")
         if self.audit is not None:
@@ -491,6 +517,8 @@ class FrontierPipeline:
             self.monitor.update(status="RUNNING", backend=cfg.backend, model=cfg.model,
                                 max_steps=cfg.max_steps)
             self.monitor.update_budget(self.budget.snapshot())
+            if self._lineage is not None:
+                self.audit.append("inquiry", "lineage_supersedes", "frontier", dict(self._lineage))
             if cfg.enable_search_grounding:
                 self.audit.append("inquiry", "grounding_disabled_untrusted", "guardrail", {
                     "reason": "Google Search grounding is disabled for untrusted corpus prompts",
@@ -867,11 +895,13 @@ class FrontierPipeline:
                  "## Sources & Provenance\n\n" + "\n".join(lines) + "\n")
         packet = {
             "run_id": run_id, "backend": cfg.backend, "model": self._usage[-1].model,
+            "as_of_utc": self._as_of_utc,
             "clean_sources": [{**_provenance(s), "selected": s.source_id in selected_ids}
                               for s in usable],
             "verified_quotes": [{"quote_id": quote_id, **quote} for quote_id, quote in quotes.items()],
             **_quarantine_evidence(report),
             "evidence": evidence,
+            **({"lineage": self._lineage} if self._lineage is not None else {}),
         }
         self._write_packet_file(output / "draft.md", essay)
         self._write_packet_file(output / "evidence_packet.json", packet)
@@ -890,7 +920,8 @@ class FrontierPipeline:
                         "total_tokens", "search_queries")
         receipt = self._packet_receipt(output, _PACKET_FILES, {
             "run_id": run_id, "status": "COMPLETED", "backend": cfg.backend,
-            "model": self._usage[-1].model, "cost_usd": budget["run_cost_usd"],
+            "model": self._usage[-1].model, "as_of_utc": self._as_of_utc,
+            "cost_usd": budget["run_cost_usd"],
             "tokens": {field: sum(getattr(usage, field) for usage in self._usage)
                        for field in token_fields},
             "llm_calls": budget["llm_calls"],
@@ -898,6 +929,7 @@ class FrontierPipeline:
                 "guardrail_blocks", "guardrail_findings", "data_anomalies", "sources_quarantined",
             )},
             "voice_score": voice.score, "voice_passed": voice.passed,
+            **({"lineage": self._lineage} if self._lineage is not None else {}),
         })
         self._alive("complete delivery")
         self.monitor.update(status="COMPLETED")

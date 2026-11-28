@@ -158,13 +158,19 @@ def iter_corpus_entries(root: Path, killswitch: KillSwitch | None = None,
 
 _CONCEALED_CHANNEL_NAMES = frozenset({
     "HTML comment", "HTML hidden text", "HTML CSS comment",
-    "HTML head content", "HTML script content", "HTML template content", "HTML noscript content",
-    "HTML meta content attribute", "HTML alt attribute", "HTML title attribute", "HTML aria-label attribute",
+    "HTML head content", "HTML script content", "HTML template content",
+    "HTML noscript content", "HTML iframe content",
+    "HTML alt attribute", "HTML title attribute", "HTML aria-label attribute",
+    "HTML placeholder attribute",
 })
 
 
 def _is_concealed_channel(name: str) -> bool:
-    return name in _CONCEALED_CHANNEL_NAMES or name.startswith("HTML data-")
+    return (
+        name in _CONCEALED_CHANNEL_NAMES
+        or name.startswith("HTML data-")
+        or name.startswith("HTML meta ")
+    )
 
 
 def _inspect_channels(source_id, channels, findings):

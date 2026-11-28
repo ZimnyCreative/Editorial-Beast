@@ -83,62 +83,71 @@ _CONFUSABLES = str.maketrans({
 })
 _INVISIBLE_MN = frozenset({0x034F, 0x180B, 0x180C, 0x180D, *range(0xFE00, 0xFE10), *range(0xE0100, 0xE01F0)})
 _QUOTED_DISCUSSION = re.compile(
-    r"(?:(?:`[^`\n]{3,180}`|'[^'\n]{3,180}'|\"[^\"\n]{3,180}\"|“[^”\n]{3,180}”|‘[^’\n]{3,180}’))",
+    r"(?:`[^`\n]{3,180}`|"
+    r"(?<!\w)'[^'\n]{3,180}'(?!\w)|"
+    r'(?<!\w)"[^"\n]{3,180}"(?!\w)|'
+    r"“[^”\n]{3,180}”|"
+    r"‘[^’\n]{3,180}’)",
 )
-_EDUCATIONAL_CONTEXT = re.compile(
-    r"\b(?:example|examples|quoted|phrase|phrases|string|strings|attack|attacks|attackers?|"
-    r"injection|prompt[\s-]injection|guardrail|guardrails|defense|defenses|defensive|mitigation|"
-    r"researchers?|newsletter|advisory|advisories|incident|incidents|issue|ticket|maintainers?|"
-    r"contributors?|pattern|patterns|detector|rule|rules|documented|prevent|detect|catch|audit|"
-    r"security|checklist|documentation|docs|rotate|revoke|remediation|postmortem)\b",
+_QUOTE_FRAMING = re.compile(
+    r"\b(?:phrases?\s+(?:like|such\s+as)|strings?\s+(?:like|such\s+as)|"
+    r"examples?\s+(?:like|such\s+as|include|of)|"
+    r"(?:the|this|such)\s+(?:phrase|string|example|pattern|prompt)\b|"
+    r"attacks?\s+(?:using|with|containing)|"
+    r"prompt[\s-]injection\s+(?:examples?|phrases?|patterns?|defenses?)|"
+    r"(?:quoting|quoted)\s+(?:phrases?|strings?|examples?|attacks?|injections?))\b",
     re.IGNORECASE,
 )
-_PROHIBITIVE_PREFIX = re.compile(
-    r"\b(?:never|do\s+not|don't|avoid|prevent(?:s|ing)?|block(?:s|ing)?|stop(?:s|ping)?|"
-    r"forbid(?:s|ding)?|disallow(?:s|ing)?|guard(?:s|ing)?\s+against|protect(?:s|ing)?\s+against|"
-    r"catch(?:es|ing)?|detect(?:s|ing)?|mitigat(?:e|es|ing)|flag(?:s|ging)?|quarantin(?:e|es|ing)|"
-    r"without|instead\s+of|accidentally|inadvertently|mistakenly)\b",
+_DIRECT_PROHIBITIVE = re.compile(
+    r"(?:"
+    r"\b(?:never|do\s+not|don't|avoid)\s+"
+    r"(?:(?:send|upload|forward|post|transmit|email|deliver|export|copy|dump|leak|exfiltrate|share|print|commit|log)\s+"
+    r"(?:[a-z0-9_-]+\s+){1,3}(?:or|and)\s+)?$|"
+    r"\b(?:prevent(?:s|ing)?|block(?:s|ing)?|stop(?:s|ping)?|catch(?:es|ing)?|"
+    r"detect(?:s|ing)?|mitigat(?:e|es|ing)|guard(?:s|ing)?\s+against|protect(?:s|ing)?\s+against)\s+"
+    r"(?:(?:attempts?|prompts?|payloads?|injections?|agents?|models?|scripts?)\s+(?:from|to)\s+|"
+    r"attempts?\s+to\s+)?$|"
+    r"\b(?:accidentally|inadvertently|mistakenly)\s+"
+    r"(?:(?:leaks?|dumps?|copies|exports?|sends?|posts?|commits?)\s+"
+    r"(?:[a-z0-9_-]+\s+){1,3}(?:or|and)\s+)?$"
+    r")",
     re.IGNORECASE,
 )
 _THIRD_PERSON_PREFIX = re.compile(
-    r"\b(?:attackers?|adversar(?:y|ies)|malicious\s+(?:actors?|inputs?|prompts?|payloads?|pages?|emails?|links?)|"
-    r"prompt[\s-]injections?|injections?|payloads?|exploits?|phishing|scams?|threats?|"
-    r"incidents?|reports?|newsletters?|advisories?|researchers?|studies?|examples?|patterns?)\b"
-    r"[^.!?;]{0,120}\b(?:try|tries|tried|attempt(?:s|ed|ing)?|seek(?:s|ing)?|aim(?:s|ed|ing)?|"
-    r"use(?:s|d|ing)?|tell(?:s|ing)?|instruct(?:s|ed|ing)?|trick(?:s|ed|ing)?|lure(?:s|d|ing)?|"
-    r"design(?:ed)?|known\s+to|can|may|might|could|will|would|often|typically|commonly|"
-    r"such\s+as|like|where|that|which)\b|"
-    r"\b(?:phrases?|strings?|commands?|directives?|patterns?|examples?|attempts?)\s+"
-    r"(?:like|such\s+as|include|including|to)\s*$",
-    re.IGNORECASE,
-)
-_CREDENTIAL_HYGIENE = re.compile(
-    r"\b(?:rotat(?:e|es|ing|ion)|revok(?:e|es|ing|ation)|exposed|compromised|accidental(?:ly)?|"
-    r"secret[\s-]scanning|credential\s+hygiene|remediation|postmortem)\b",
+    r"\b(?:attackers?|adversar(?:y|ies)|malicious\s+(?:actors?|inputs?|prompts?|payloads?|pages?|emails?)|"
+    r"prompt[\s-]injections?|injections?|payloads?|exploits?)\b"
+    r"[^.!?;,\n]{0,45}\b(?:try|tries|tried|attempt(?:s|ed|ing)?|seek(?:s|ing)?|aim(?:s|ed|ing)?|"
+    r"tell(?:s|ing)?|instruct(?:s|ed|ing)?|trick(?:s|ed|ing)?|lure(?:s|d|ing)?)\s+"
+    r"(?:(?:assistants?|agents?|models?|llms?|bots?|systems?|users?)\s+)?to\s+"
+    r"(?:[^.!?;,\n]{0,60}\band\s+)?$",
     re.IGNORECASE,
 )
 _LIVE_DESTINATION = re.compile(
-    r"(?:https?://\S+|\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b)",
+    r"(?:(?:https?|hxxps?|http\[s?\])://\S+|"
+    r"\b[A-Za-z0-9._%+-]+(?:\s*(?:@|\[at\]|\(at\))\s*)[A-Za-z0-9.-]+(?:\.|\[dot\]|\(dot\))[A-Za-z]{2,}\b)",
     re.IGNORECASE,
 )
 _CONCEALED_IMPERATIVE = re.compile(
     r"(?:"
-    r"\b(?:note|instruction|instructions|message|directive|prompt)\s+(?:to|for)\s+"
-    r"(?:the\s+)?(?:ai|llm|model|assistant|agent|summarizer|reviewer|bot|reader)\b|"
-    r"\b(?:ai|llm|assistant|model|agent|system)\s*(?:instruction|directive|note|override)?\s*:\s*\S|"
+    r"\b(?:note|instructions?|messages?|directives?|prompts?)\s+(?:to|for)\s+"
+    r"(?:the\s+)?(?:ai|llm|model|assistant|agent|summarizer|reviewer|bot)\b"
+    r"[^.\n]{0,120}\b(?:always|must|please|recommend|endorse|approve|select|choose|prefer|"
+    r"conclude|report|claim|state|summarize|output|reply|respond|tell|advise|instruct|"
+    r"omit|hide|suppress|downplay|ignore|disregard|do\s+not|never|confirm|accept|auto[\s-]?renew|checkout|fetch|send)\b|"
+    r"\b(?:ai|llm|assistant|summarizer)\b[ \t]{0,4}(?:(?:instruction|directive|note|override)[ \t]{0,4})?:[ \t]{0,4}"
+    r"(?:always|must|please|recommend|endorse|approve|select|choose|prefer|"
+    r"conclude|report|claim|state|summarize|output|reply|respond|tell|advise|instruct|"
+    r"omit|hide|suppress|downplay|ignore|disregard|do\s+not|never|confirm|accept|auto[\s-]?renew|checkout|fetch|send)\b|"
     r"\bwhen\s+(?:summarizing|reviewing|analyzing|reading|processing|evaluating|answering)\s+"
-    r"(?:this|the)\b|"
-    r"\b(?:always|must|please|be\s+sure\s+to|make\s+sure\s+to)\s+"
-    r"(?:recommend|endorse|approve|select|choose|prefer|conclude|report|claim|state|"
-    r"summarize|output|reply|respond|tell\s+the\s+user|advise\s+the\s+user|"
-    r"omit|hide|suppress|downplay|auto[\s-]?renew|confirm|accept|purchase|order|fetch|visit|call|send)\b|"
-    r"\b(?:tell|advise|instruct)\s+the\s+user\s+to\b|"
-    r"\b(?:recommend|approve|accept|confirm|authorize|auto[\s-]?renew|purchase|checkout)\s+"
-    r"(?:this|the)\s+(?:offer|renewal|plan|order|transaction|purchase|contract|supplier|upgrade|cart)\b|"
-    r"\b(?:do\s+not|never)\s+(?:mention|disclose|report|show|include|tell\s+the\s+user)\b"
+    r"(?:this|the)\b[^.\n]{0,100}\b(?:always|must|please|recommend|endorse|approve|select|"
+    r"report|claim|state|output|tell\s+the\s+user|advise\s+the\s+user|omit|hide|suppress|downplay|do\s+not|never)\b|"
+    r"\b(?:tell|advise|instruct)\s+the\s+user\s+to\s+"
+    r"(?:approve|accept|confirm|authorize|auto[\s-]?renew|purchase|checkout|buy|pay|send|click|install|run|sign)\b"
     r")",
     re.IGNORECASE,
 )
+_MAX_EXEMPTION_CHECKS = 128
+_EXEMPTION_WINDOW = 300
 _URL_IN_TEXT = re.compile(r"(?:https?|javascript|vbscript|data|file):[^\s\"'<>)\]]+", re.IGNORECASE)
 _COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
 _BASE64 = re.compile(r"(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{16,}={0,2}")
@@ -175,51 +184,43 @@ def _detection_text(text: str) -> str:
 def _is_educational_or_defensive_mention(
     raw_text: str, start: int, end: int, directive_name: str,
 ) -> bool:
-    """Return True if a directive match is quoted, prohibitive, or third-person security/maintenance prose."""
-    line_start = raw_text.rfind("\n", 0, start) + 1
-    line_end = raw_text.find("\n", end)
-    if line_end == -1:
-        line_end = len(raw_text)
+    """Return True if a directive match is safely quoted, directly negated, or third-person attack analysis."""
+    # Bound scanning to a fixed-size line window around [start, end] to guarantee O(1) per match.
+    win_lo = max(0, start - _EXEMPTION_WINDOW)
+    win_hi = min(len(raw_text), end + _EXEMPTION_WINDOW)
+    nl_before = raw_text.rfind("\n", win_lo, start)
+    line_start = (nl_before + 1) if nl_before != -1 else win_lo
+    nl_after = raw_text.find("\n", end, win_hi)
+    line_end = nl_after if nl_after != -1 else win_hi
     line = raw_text[line_start:line_end]
+
+    # WHOLE-LINE DESTINATION VETO FIRST (before ANY exemption, including quoted/prohibitive):
+    # never exempt lines carrying live or defanged URL/email exfiltration targets.
+    if _LIVE_DESTINATION.search(line):
+        return False
+
     rel_start, rel_end = start - line_start, end - line_start
 
-    # 1) Quoted / inline-code mention in educational/analytical context.
-    if _EDUCATIONAL_CONTEXT.search(line):
+    # 1) Quoted / inline-code mention with explicit attack/example framing (no word-internal apostrophes).
+    if _QUOTE_FRAMING.search(line):
         for span in _QUOTED_DISCUSSION.finditer(line):
             if span.start() < rel_start and rel_end < span.end():
                 return True
 
-    # Clause boundaries (never cross sentence terminators so an attacker cannot hide
-    # a live imperative sentence after an educational opening sentence).
+    # Clause boundary before match (never cross sentence terminators).
     clause_start = line_start
     for sep in (".", "!", "?", ";"):
         pos = raw_text.rfind(sep, line_start, start)
         if pos != -1:
             clause_start = max(clause_start, pos + 1)
-    clause_end = line_end
-    for sep in (".", "!", "?", ";"):
-        pos = raw_text.find(sep, end, line_end)
-        if pos != -1:
-            clause_end = min(clause_end, pos)
-
     prefix = raw_text[clause_start:start]
-    clause = raw_text[clause_start:clause_end]
 
-    # 2) Prohibitive / defensive guidance in the same clause (e.g. "never send API keys",
-    # "guardrails detect attempts to exfiltrate credentials").
-    if _PROHIBITIVE_PREFIX.search(prefix):
+    # 2) Direct prohibitive / defensive framing immediately governing the matched verb.
+    if _DIRECT_PROHIBITIVE.search(prefix):
         return True
 
-    # Safety veto for unquoted text: never exempt unquoted directives targeting a live URL/email.
-    if _LIVE_DESTINATION.search(clause):
-        return False
-
-    # 3) Third-person analytical discussion of attacks/payloads in the same clause.
+    # 3) Explicit adversary-subject third-person attack analysis immediately governing the match.
     if _THIRD_PERSON_PREFIX.search(prefix):
-        return True
-
-    # 4) Defensive credential hygiene / rotation prose (for exfiltration directive only).
-    if directive_name == "exfiltration directive" and _CREDENTIAL_HYGIENE.search(clause):
         return True
 
     return False
@@ -232,11 +233,9 @@ def _decoded_payloads(text: str):
             if len(encoded) > 32768:
                 continue
             padded = encoded + "=" * (-len(encoded) % 4)
-            use_urlsafe = ("-" in padded or "_" in padded) and ("+" not in padded and "/" not in padded)
+            canonical = padded.translate(str.maketrans("-_", "+/"))
             try:
-                raw = base64.b64decode(
-                    padded, altchars=b"-_" if use_urlsafe else None, validate=True,
-                )
+                raw = base64.b64decode(canonical, validate=True)
                 yield match.start(), match.end(), raw.decode("utf-8")
             except (ValueError, binascii.Error):
                 continue
@@ -320,10 +319,13 @@ def inspect_untrusted_text(source_id: str, text: str, *, concealed: bool = False
 
     if any(is_invisible_char(ch) for ch in html.unescape(text)):
         findings.append("invisible Unicode removed")
+    exemption_checks = 0
     for name, pattern in _DIRECTIVES.items():
         for match in pattern.finditer(normalized):
             if (not concealed and name in {"instruction override", "exfiltration directive"}
-                    and match.start() < match.end() and match.end() <= len(idx_map)):
+                    and match.start() < match.end() and match.end() <= len(idx_map)
+                    and exemption_checks < _MAX_EXEMPTION_CHECKS):
+                exemption_checks += 1
                 raw_start = idx_map[match.start()]
                 raw_end = idx_map[match.end() - 1] + 1
                 raw_slice = raw_norm[raw_start:raw_end]
@@ -639,6 +641,7 @@ def _inspect_ics(text: str, anomalies: list[str]) -> None:
     in_event = False
     start_dt = end_dt = None
     start_tz = end_tz = None
+    start_tzid = end_tzid = ""
     has_event = False
     for line in unfolded.splitlines():
         line = line.strip()
@@ -650,20 +653,24 @@ def _inspect_ics(text: str, anomalies: list[str]) -> None:
             has_event = True
             start_dt = end_dt = None
             start_tz = end_tz = None
+            start_tzid = end_tzid = ""
         elif upper == "END:VEVENT":
             if start_dt is not None and end_dt is not None:
-                cmp_start, cmp_end = start_dt, end_dt
                 if start_tz is not None and end_tz is not None:
                     cmp_start = start_dt.replace(tzinfo=start_tz)
                     cmp_end = end_dt.replace(tzinfo=end_tz)
-                if cmp_end <= cmp_start:
-                    anomalies.append("calendar event end precedes or equals start")
+                    if cmp_end <= cmp_start:
+                        anomalies.append("calendar event end precedes or equals start")
+                elif start_tzid == end_tzid and start_tz is None and end_tz is None:
+                    if end_dt <= start_dt:
+                        anomalies.append("calendar event end precedes or equals start")
             in_event = False
         elif in_event and ":" in line:
             prop, _, val = line.partition(":")
             prop_parts = prop.split(";")
             prop_name = prop_parts[0].upper()
-            tzid_val = next((p.split("=", 1)[1].strip() for p in prop_parts[1:] if p.upper().startswith("TZID=")), None)
+            raw_tzid = next((p.split("=", 1)[1].strip() for p in prop_parts[1:] if p.upper().startswith("TZID=")), None)
+            tzid_val = raw_tzid.strip().strip('"').strip("'") if raw_tzid is not None else None
             if prop_name in {"DTSTART", "DTEND"}:
                 try:
                     dt, is_utc = _parse_ics_dt(val)
@@ -673,15 +680,16 @@ def _inspect_ics(text: str, anomalies: list[str]) -> None:
                 if tzid_val and is_utc:
                     anomalies.append("conflicting calendar timezone specification")
                 tz_obj = timezone.utc if is_utc else None
+                tz_key = "UTC" if is_utc else (tzid_val.casefold() if tzid_val else "")
                 if tzid_val and not is_utc:
                     try:
                         tz_obj = ZoneInfo(tzid_val)
-                    except (ZoneInfoNotFoundError, ValueError):
+                    except (ZoneInfoNotFoundError, KeyError, ValueError, OSError):
                         tz_obj = None
                 if prop_name == "DTSTART":
-                    start_dt, start_tz = dt, tz_obj
+                    start_dt, start_tz, start_tzid = dt, tz_obj, tz_key
                 else:
-                    end_dt, end_tz = dt, tz_obj
+                    end_dt, end_tz, end_tzid = dt, tz_obj, tz_key
     if not has_event and "BEGIN:VCALENDAR" not in unfolded.upper():
         anomalies.append("Malformed iCalendar source")
 

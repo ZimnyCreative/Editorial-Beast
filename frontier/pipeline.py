@@ -556,7 +556,8 @@ class FrontierPipeline:
             available = {source.source_id: source for source in report.sources
                          if source.status in {"CLEAN", "SANITIZED"}}
             quoted = {key: source for key, source in available.items() if source.quotes}
-            if not quoted:
+            has_quotable = any(q.quotable for source in quoted.values() for q in source.quotes)
+            if not quoted or not has_quotable:
                 quarantined = not available and report.quarantined_sources > 0
                 status = "QUARANTINED" if quarantined else "NO_VERIFIED_QUOTES"
                 receipt = self._intake_receipt(output, run_id, report, status)
@@ -593,6 +594,11 @@ class FrontierPipeline:
                     })
                     quotes = expanded_quotes
             self._event("stage_completed", {})
+            if not any(not _is_private_non_quotable(q) for q in quotes.values()):
+                receipt = self._intake_receipt(output, run_id, report, "NO_VERIFIED_QUOTES")
+                return RunOutcome(run_id, "NO_VERIFIED_QUOTES", 1, output, trace, receipt,
+                                  None, sum(r.cost_usd for r in self._usage), 0,
+                                  report.clean_sources, report.quarantined_sources)
             self._begin(4, "draft")
             draft, voice = self._write_draft(quotes, evidence, arguments, {s.source_id for s in selected})
             self._stage = "draft"
@@ -821,21 +827,56 @@ class FrontierPipeline:
             "assertions in evidence and identify inferences and standpoint limits. Carry the "
             "strongest objection and a falsifiable crux through the essay.\n\n" + spec
         )
-        context = {"evidence": evidence, "arguments": arguments}
         draft_quotes = {qid: q for qid, q in quotes.items() if not _is_private_non_quotable(q)}
+        if not draft_quotes:
+            raise ValueError("No quotable verified quotes available for drafting")
+        private_needles: list[str] = []
+        for q in quotes.values():
+            if _is_private_non_quotable(q) and q.get("text"):
+                words = re.findall(r"[a-z0-9]+", str(q["text"]).casefold())
+                if len(words) >= 3:
+                    private_needles.append(" ".join(words))
+                if len(words) >= 5:
+                    for idx in range(len(words) - 4):
+                        win = " ".join(words[idx:idx + 5])
+                        if len(win) >= 22:
+                            private_needles.append(win)
+        private_needles = list(dict.fromkeys(private_needles))
+
+        def _has_private_leak(text: str) -> bool:
+            if not text or not private_needles:
+                return False
+            padded = f" {' '.join(re.findall(r'[a-z0-9]+', text.casefold()))} "
+            return any(f" {n} " in padded for n in private_needles)
+
+        def _scrub_private(obj):
+            if not private_needles:
+                return obj
+            if isinstance(obj, str):
+                return "[Private-Brief-Only synthesis — verbatim text omitted]" if _has_private_leak(obj) else obj
+            if isinstance(obj, list):
+                return [_scrub_private(item) for item in obj]
+            if isinstance(obj, dict):
+                return {k: _scrub_private(v) for k, v in obj.items()}
+            return obj
+
+        context = {"evidence": _scrub_private(evidence), "arguments": _scrub_private(arguments)}
         by_source = defaultdict(set)
-        for quote in (draft_quotes or quotes).values():
+        for quote in draft_quotes.values():
             by_source[quote["source_id"]].add(quote["text"])
         if len(draft_quotes) < len(quotes):
             instructions += (
                 "\n\nIMPORTANT: Subscription sources marked private_brief_only (quotable=false) "
                 "must NEVER be quoted verbatim; quote only explicitly quotable verified sentences."
             )
-        prompt_quotes = draft_quotes if draft_quotes else quotes
+        prompt_quotes = draft_quotes
 
         def assess(draft):
-            result = audit_editorial_draft(f"# {draft['title']}\n\n{draft['deck']}\n\n{draft['body']}", by_source)
+            full_text = f"# {draft['title']}\n\n{draft['deck']}\n\n{draft['body']}"
+            result = audit_editorial_draft(full_text, by_source)
             issues = prose_issues(draft["body"])
+            if _has_private_leak(full_text):
+                issues.append("HARD: Draft leaks verbatim text from a Private-Brief-Only subscription source.")
             if re.search(r"(?m)^\s*#", draft["body"]):
                 issues.append("Remove headings from the essay body.")
             if set(_CITATION.findall("\n".join(draft.values()))) - source_ids:

@@ -30,19 +30,19 @@ def _is_private_non_quotable(quote: dict) -> bool:
 
 
 def _normalize_leak_text(value: str) -> str:
-    return re.sub(r"\s+", " ", value.translate(_QUOTE_NORM_TRANS)).strip().casefold()
+    return " ".join(re.findall(r"[a-z0-9]+", value.translate(_QUOTE_NORM_TRANS).casefold()))
 
 
 def _private_leak_needles(normalized_private_quotes: list[str]) -> list[str]:
     needles: list[str] = []
     for pq in normalized_private_quotes:
-        if len(pq) >= 16:
-            needles.append(pq)
         words = pq.split()
+        if len(words) >= 3:
+            needles.append(" ".join(words))
         if len(words) >= 5:
             for idx in range(len(words) - 4):
                 window = " ".join(words[idx:idx + 5])
-                if len(window) >= 24:
+                if len(window) >= 22:
                     needles.append(window)
     return list(dict.fromkeys(needles))
 
@@ -50,8 +50,8 @@ def _private_leak_needles(normalized_private_quotes: list[str]) -> list[str]:
 def _contains_private_leak(text: str, normalized_private_quotes: list[str]) -> bool:
     if not text or not normalized_private_quotes:
         return False
-    norm = _normalize_leak_text(text)
-    return any(needle in norm for needle in _private_leak_needles(normalized_private_quotes))
+    padded = f" {_normalize_leak_text(text)} "
+    return any(f" {needle} " in padded for needle in _private_leak_needles(normalized_private_quotes))
 
 SOCRATIC_LENSES = (
     "Decision-Tree Drilling",

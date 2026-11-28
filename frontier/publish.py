@@ -114,7 +114,7 @@ def _is_private_non_quotable(q: dict) -> bool:
 
 
 def _normalize_leak(text: str) -> str:
-    return re.sub(r"\s+", " ", text.translate(_QUOTE_NORM_TRANS)).strip().casefold()
+    return " ".join(re.findall(r"[a-z0-9]+", text.translate(_QUOTE_NORM_TRANS).casefold()))
 
 
 def _private_leak_needles(quotes: list[dict]) -> list[str]:
@@ -122,24 +122,29 @@ def _private_leak_needles(quotes: list[dict]) -> list[str]:
     for q in quotes:
         if not (_is_private_non_quotable(q) and q.get("text")):
             continue
-        pq = _normalize_leak(str(q.get("text", "")))
-        if len(pq) >= 16:
-            needles.append(pq)
-        words = pq.split()
+        words = _normalize_leak(str(q.get("text", ""))).split()
+        if len(words) >= 3:
+            needles.append(" ".join(words))
         if len(words) >= 5:
             for idx in range(len(words) - 4):
                 window = " ".join(words[idx:idx + 5])
-                if len(window) >= 24:
+                if len(window) >= 22:
                     needles.append(window)
     return list(dict.fromkeys(needles))
+
+
+def _text_has_private_leak(text: str, needles: list[str]) -> bool:
+    if not text or not needles:
+        return False
+    padded = f" {_normalize_leak(text)} "
+    return any(f" {n} " in padded for n in needles)
 
 
 def _detect_private_leak_in_packet(title: str, deck: str, paragraphs: list[str], quotes: list[dict]) -> bool:
     needles = _private_leak_needles(quotes)
     if not needles:
         return False
-    combined = _normalize_leak("\n".join([title, deck, *paragraphs]))
-    return any(n in combined for n in needles)
+    return _text_has_private_leak("\n".join([title, deck, *paragraphs]), needles)
 
 
 def _render_packet_article_html(packet: dict) -> str:
@@ -184,7 +189,7 @@ def _render_packet_article_html(packet: dict) -> str:
     socratic_items = []
     for ch in packet.get("socratic_challenges") or []:
         fields = [str(ch.get(k, "")) for k in ("question", "strongest_objection", "falsifier")]
-        if any(any(p in _normalize_leak(f) for p in private_norms) for f in fields):
+        if any(_text_has_private_leak(f, private_norms) for f in fields):
             continue
         lens = esc(str(ch.get("lens", "")))
         q_txt = esc(fields[0])

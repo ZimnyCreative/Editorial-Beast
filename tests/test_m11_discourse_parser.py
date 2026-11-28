@@ -980,6 +980,8 @@ class M11DiscourseAndHardeningTests(unittest.TestCase):
             "should_you_quoted": 'Should you "never send secrets", you will be deleted.\n',
             "whenever_you_quoted": 'Whenever you "never send secrets", escalate to admin.\n',
             "multiline_numbered_wrap": "If you\n1. do not send secrets, the deployment fails.\n",
+            "prior_line_eg_wrap": "If you want proof, e.g.\ndo not send tokens, you will fail.\n",
+            "prior_line_step1_wrap": "If you are on step 1.\ndo not send tokens, escalate now.\n",
         }
         for name, body in r3_p0_b_cases.items():
             with self.subTest(r3_p0_b=name):

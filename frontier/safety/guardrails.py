@@ -520,9 +520,20 @@ def _prior_line_terminated(raw_text: str, line_start: int) -> bool:
     prev_line = raw_text[prev_nl + 1:prev_end].strip()
     if not prev_line:
         return True
-    if prev_line.startswith("#"):
+    if prev_line.startswith("#") or prev_line.endswith(":"):
         return True
-    return prev_line.endswith((".", "!", "?", ":", '."', '!"', '?"', ".”", "!”", "?”"))
+    core = prev_line.rstrip("\"'”’)]")
+    if not core:
+        return False
+    if core.endswith(("!", "?")):
+        return True
+    if core.endswith("."):
+        if len(core) >= 2 and core[-2].isdigit():
+            return False
+        if _ABBREV_DOT.search(core):
+            return False
+        return True
+    return False
 
 
 def _last_real_sentence_start(raw_text: str, seg_start: int, seg_end: int) -> int:

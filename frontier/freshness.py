@@ -1,0 +1,160 @@
+"""Always-current knowledge & citation freshness verification (Current | Stale | Missing)."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from datetime import date, datetime, timezone
+from email.utils import parsedate_to_datetime
+from pathlib import Path
+
+from frontier._files import read_file, resolve_trusted_root, strict_json
+from frontier.safety.audit import utc_now
+
+_ISO_DATE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
+_HEADER_DATE = re.compile(
+    r"(?im)^(?:published(?:_at|_date)?|date|updated|last[-_ ]updated|issued)[ \t]*:[ \t]*([^\r\n]{4,80})$"
+)
+_JSON_DATE = re.compile(
+    r'"(?:published_at|published_date|date|updated)"\s*:\s*"([^"]{8,40})"'
+)
+_XML_DATE = re.compile(r"<(?:pubDate|published|updated)>([^<]{8,60})</(?:pubDate|published|updated)>", re.I)
+
+
+def normalize_as_of_utc(value: str | None) -> str:
+    """Normalize an explicit --as-of timestamp/date to canonical ISO-8601 UTC."""
+    if value is None or not value.strip():
+        return utc_now()
+    raw = value.strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
+        date.fromisoformat(raw)
+        return f"{raw}T00:00:00Z"
+    dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse_any_date(candidate: str) -> str | None:
+    cleaned = candidate.strip().strip("\"'")
+    if not cleaned:
+        return None
+    iso = _ISO_DATE.search(cleaned)
+    if iso:
+        try:
+            date.fromisoformat(iso.group(1))
+            return iso.group(1)
+        except ValueError:
+            pass
+    try:
+        dt = parsedate_to_datetime(cleaned)
+        if dt is not None:
+            return dt.date().isoformat()
+    except (TypeError, ValueError, IndexError, OverflowError):
+        pass
+    return None
+
+
+def extract_published_at(text: str) -> str | None:
+    """Extract an explicit publication date from source metadata/headers; never fake with capture time."""
+    head = text[:4096]
+    for pattern in (_HEADER_DATE, _JSON_DATE, _XML_DATE):
+        match = pattern.search(head)
+        if match:
+            parsed = _parse_any_date(match.group(1))
+            if parsed:
+                return parsed
+    return None
+
+
+def classify_date_freshness(published_at: str | None, *, as_of_utc: str, stale_days: int = 30) -> tuple[str, int | None]:
+    """Return (Current | Stale | Missing, age_days) for an explicit publication date."""
+    if not published_at:
+        return "Missing", None
+    try:
+        pub_date = date.fromisoformat(published_at[:10])
+        ref_date = datetime.fromisoformat(normalize_as_of_utc(as_of_utc).replace("Z", "+00:00")).date()
+    except ValueError:
+        return "Missing", None
+    age_days = (ref_date - pub_date).days
+    if age_days < 0:
+        return "Missing", age_days
+    if age_days > stale_days:
+        return "Stale", age_days
+    return "Current", age_days
+
+
+_MAX_HASH_BYTES = 4 * 1024 * 1024
+
+
+def check_packet_freshness(
+    output_run_dir: Path,
+    *,
+    stale_days: int = 30,
+    as_of_utc: str | None = None,
+) -> dict:
+    """Audit every cited/clean source in a delivered packet for age and on-disk hash drift."""
+    if type(stale_days) is not int or stale_days < 0:
+        raise ValueError("stale_days must be a non-negative integer")
+    run_dir = resolve_trusted_root(Path(output_run_dir))
+    ev_path = run_dir / "evidence_packet.json"
+    with read_file(ev_path) as fh:
+        packet = strict_json(fh.read())
+    if not isinstance(packet, dict):
+        raise ValueError("Invalid evidence_packet.json")
+
+    effective_as_of = normalize_as_of_utc(as_of_utc) if as_of_utc is not None else utc_now()
+    sources_report: list[dict] = []
+    counts = {"current": 0, "stale": 0, "missing": 0}
+
+    for src in packet.get("clean_sources", []):
+        if not isinstance(src, dict):
+            continue
+        published_at = src.get("published_at")
+        citation_sha = str(src.get("citation_sha256") or src.get("sha256") or "")
+        source_path_str = str(src.get("source_path") or "")
+        status, age_days = classify_date_freshness(published_at, as_of_utc=effective_as_of, stale_days=stale_days)
+        hash_drifted = False
+        source_missing = False
+
+        if source_path_str:
+            disk_path = Path(source_path_str)
+            if disk_path.is_file() and not disk_path.is_symlink():
+                try:
+                    with read_file(disk_path) as fh:
+                        raw_bytes = fh.read(_MAX_HASH_BYTES + 1)
+                    if len(raw_bytes) > _MAX_HASH_BYTES:
+                        hash_drifted = True
+                        status = "Stale"
+                    else:
+                        current_sha = hashlib.sha256(raw_bytes).hexdigest()
+                        if citation_sha and current_sha != citation_sha:
+                            hash_drifted = True
+                            status = "Stale"
+                except OSError:
+                    source_missing = True
+                    status = "Missing"
+            else:
+                source_missing = True
+                if status == "Current":
+                    status = "Missing"
+
+        counts[status.lower()] += 1
+        sources_report.append({
+            "source_id": str(src.get("source_id") or ""),
+            "rel_path": str(src.get("rel_path") or ""),
+            "published_at": published_at,
+            "captured_at_utc": src.get("captured_at_utc"),
+            "citation_sha256": citation_sha,
+            "age_days": age_days,
+            "hash_drifted": hash_drifted,
+            "source_missing": source_missing,
+            "freshness_status": status,
+        })
+
+    return {
+        "as_of_utc": effective_as_of,
+        "stale_days": stale_days,
+        "summary": {**counts, "total": len(sources_report)},
+        "sources": sources_report,
+    }

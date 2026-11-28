@@ -1,0 +1,21 @@
+{
+  "reader_id": "policy-staffer",
+  "role": "Senior legislative policy advisor on trade, maritime corridors, and diplomatic treaties",
+  "goals": [
+    {
+      "id": "G1",
+      "description": "Separate binding treaty obligations and verifiable customs statistics from diplomatic spin"
+    },
+    {
+      "id": "G2",
+      "description": "Surface opposing ministry objections and enforcement bottlenecks before committee markups"
+    },
+    {
+      "id": "G3",
+      "description": "Flag stale polling, methodology limits, and hostile lobbying disinformation cleanly"
+    }
+  ],
+  "prior_knowledge": "Experienced legislative counsel familiar with tariff schedules, bilateral treaties, and parliamentary oversight.",
+  "time_budget_minutes": 7,
+  "preferred_voice": "explainer"
+}

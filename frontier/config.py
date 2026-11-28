@@ -137,6 +137,7 @@ class FrontierConfig:
     site_dir: Path = Path("site")
     voice: str = "frontier"
     profile_path: Path | None = None
+    subscription_dir: Path | None = None
     monthly_hard_cap_usd: float = 70.0
     monthly_target_alert_usd: float = 35.0
     daily_pacing_cap_usd: float = 2.50

@@ -1,0 +1,21 @@
+# Editorial Cross-Examination Playbook (*The Frontier*)
+
+This rubric governs autonomous pre-draft cross-examination and interactive reader seminars. Every objection, question, and falsifier must cite locked corpus evidence (`[S###]` / quote IDs) and never invent external facts.
+
+## 1. Decision-Tree Drilling
+- Walk the thesis backward into its load-bearing premises and branching assumptions.
+- For each decisive assumption, ask which concrete branch changes the editorial conclusion if reversed.
+- Separate primary empirical measurements from interpretive leaps.
+
+## 2. Adversarial & Contradiction Check
+- **Naive-Reader Clarity Test:** Identify jargon, hidden scope limits, or missing baseline denominators that mislead a careful non-specialist.
+- **Hostile-Critic Steelman:** State the strongest counter-reading available from the locked corpus without caricaturing it.
+- **System Contradiction Check:** Locate structural trade-offs where optimizing one metric (cost, speed, compliance, coverage) degrades another.
+
+## 3. Falsification Gate
+- Name the exact observable measurement, audit outcome, or documentary record that would flip the thesis.
+- Distinguish an unfalsifiable value judgment from a testable empirical claim.
+
+## 4. Grounded Pushback & Synthesis
+- Push back directly when the draft overstates evidence grades, cites unreplicated vendor benchmarks, or omits critical dissenting sources.
+- Never agree performatively and never fabricate counter-evidence absent from the locked corpus.

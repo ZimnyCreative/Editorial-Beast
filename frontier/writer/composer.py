@@ -165,15 +165,22 @@ def _critic_body(
     profile: ReaderProfile,
     quotes: tuple[str, ...],
 ) -> str:
-    primary_id = next((s.source_id for s in table.sources if s.role == "primary"), table.sources[0].source_id)
-    support_id = next((s.source_id for s in table.sources if s.role == "supporting"), primary_id)
+    primary_src = next((s for s in table.sources if s.role == "primary"), table.sources[0])
+    support_src = next(
+        (s for s in table.sources if s.role == "supporting" and s.origin_id != primary_src.origin_id),
+        next((s for s in table.sources if s.source_id != primary_src.source_id and s.origin_id != primary_src.origin_id), None),
+    )
+    primary_id = primary_src.source_id
+    support_id = support_src.source_id if support_src is not None else primary_id
     first_claim = analysis.claim_grades[0]
     origin_count = len({s.origin_id for s in table.sources})
     quote_one = f' The primary cited source puts the point plainly: "{quotes[0]}" [{primary_id}].' if quotes else ""
-    quote_two = (
-        f' A second independent source records the accompanying detail: "{quotes[1]}" [{support_id}].'
-        if len(quotes) >= 2 else ""
-    )
+    if len(quotes) >= 2 and support_src is not None:
+        quote_two = f' A second independent source records the accompanying detail: "{quotes[1]}" [{support_id}].'
+    elif len(quotes) >= 2:
+        quote_two = f' A further passage from the cited record adds: "{quotes[1]}" [{primary_id}].'
+    else:
+        quote_two = ""
     disclosure = ""
     if plan.requires_opening_disclosure:
         alts = "; ".join(alt.interpretation for alt in plan.alternatives)
@@ -182,18 +189,30 @@ def _critic_body(
             f"two rival readings belong on the table from the start: {alts}."
         )
 
+    if len(first_claim.origin_ids) >= 2 and first_claim.evidence_grade != "unsupported":
+        claim_lead = (
+            f"Across {len(first_claim.origin_ids)} independent origins focused on "
+            f"{plan.chosen_reading.interpretation}, the evidence converges at {first_claim.evidence_grade} "
+            f"strength on one plain finding: {first_claim.claim}."
+        )
+    else:
+        origin_label = "origin" if origin_count == 1 else "origins"
+        claim_lead = (
+            f"Examining {plan.chosen_reading.interpretation} across {origin_count} cited {origin_label}, "
+            f"the record currently places one central claim at {first_claim.evidence_grade} strength: "
+            f"{first_claim.claim}."
+        )
+
     p1 = (
         f"Start with what the dated sources on {plan.topic} actually record rather than the surrounding "
-        f"commentary [{primary_id}].{disclosure} Across {origin_count} independent origins focused on "
-        f"{plan.chosen_reading.interpretation}, the evidence converges at {first_claim.evidence_grade} "
-        f"strength on one plain finding: {first_claim.claim}.{quote_one} Letting the observed detail land "
+        f"commentary [{primary_id}].{disclosure} {claim_lead}{quote_one} Letting the observed detail land "
         f"without adornment clarifies what is actually in dispute."
     )
     p2 = (
-        f"Comparing the cited sources side by side shows where the stated rationale and the documented "
-        f"record diverge [{support_id}].{quote_two} The evidence reviewed here supports a bounded inference "
+        f"Reviewing the cited sources side by side clarifies what the current record establishes and where "
+        f"its bounds sit [{support_id}].{quote_two} The evidence reviewed here supports a bounded assessment "
         f"at {analysis.strongest_evidence_grade} strength without stretching past what the cited sources "
-        f"directly establish. Keeping verified facts distinct from unmeasured claims preserves clear stakes."
+        f"directly verify. Keeping verified observations distinct from unmeasured claims preserves clear stakes."
     )
     p3 = (
         f"Still, the opposing defense deserves its sharpest hearing rather than caricature. "

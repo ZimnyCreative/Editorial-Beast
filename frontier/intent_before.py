@@ -160,13 +160,16 @@ def is_short_working_brief(text: str | None) -> bool:
     if not isinstance(text, str):
         return False
     cleaned = " ".join(text.strip().split())
-    if not cleaned:
+    if not cleaned or len(cleaned) > 500:
         return False
     words = cleaned.split()
     word_count = sum(1 for token in words if any(ch.isalnum() for ch in token))
     if word_count == 0:
         return False
-    if len(words) == 1 and len(cleaned) > 48:
+    if any(len(token) > 48 for token in words):
+        return False
+    unspaced_chars = sum(1 for ch in cleaned if ord(ch) >= 0x2E80 or 0x0E00 <= ord(ch) <= 0x0E7F)
+    if unspaced_chars > 48:
         return False
     return 1 <= word_count <= 15
 
@@ -196,7 +199,7 @@ def _default_assignment_profile() -> ReaderProfile:
 
 def _validate_profile_strings(profile: ReaderProfile) -> None:
     fields = [profile.reader_id, profile.role, profile.prior_knowledge] + [
-        goal.description for goal in profile.goals
+        item for goal in profile.goals for item in (goal.id, goal.description)
     ]
     for value in fields:
         if _contains_secret_or_canary(value):

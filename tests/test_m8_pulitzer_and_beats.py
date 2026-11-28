@@ -440,8 +440,60 @@ class M8PulitzerAndBeatsTests(unittest.TestCase):
             verified_quotes=("Ice loss accelerated across three monitored basins.",),
         )
         lowered_critic = critic_out.body.casefold()
-        for fabricated in ("boardroom", "villain", "paperwork", "press release", "workers", "audiences", "accounting schedule"):
+        for fabricated in ("boardroom", "villain", "paperwork", "press release", "workers", "audiences", "accounting schedule", "record diverge"):
             self.assertNotIn(fabricated, lowered_critic)
+
+        # R2 P2-A: Mock inquiry must NOT select assignment_brief as a source ID (zero false guardrail_blocks!)
+        cfg_nobrief = FrontierConfig(workspace_root=self.root)
+        out_nobrief = FrontierPipeline(cfg_nobrief).run(CULTURE_CORPUS, run_id="r2-nobrief")
+        rec_nobrief = json.loads((out_nobrief.output_dir / "receipt.json").read_text(encoding="utf-8"))
+        rec_brief = json.loads((outcome.output_dir / "receipt.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            rec_brief["guardrail_counts"]["guardrail_blocks"],
+            rec_nobrief["guardrail_counts"]["guardrail_blocks"],
+        )
+
+        # R2 P2-B: goal.id carrying canary token is rejected fail-closed without echoing
+        tainted_gid_profile = ReaderProfile(
+            reader_id="bad-gid",
+            role="Analyst",
+            goals=(ReaderGoal("AGW-CANARY-1234", "Track markets"),),
+            prior_knowledge="Finance",
+            time_budget_minutes=5,
+            preferred_voice="explainer",
+        )
+        with self.assertRaises(ValueError) as caught_gid:
+            expand_headline_brief("Streaming buyouts?", profile=tainted_gid_profile)
+        self.assertNotIn("AGW-CANARY-1234", str(caught_gid.exception))
+
+        # R2 P2-C: Multi-token CJK >48 chars and any >500 char string are NOT short briefs
+        self.assertFalse(is_short_working_brief("あ" * 30 + " " + "あ" * 30))
+        self.assertFalse(is_short_working_brief("a " * 260))
+
+        # R2 P2-D: Single-origin / unsupported critic draft never claims convergence or a second independent source
+        single_table = EvidenceTable(sources=(
+            ResearchSource("S001", "q", "org:a", "https://a.example/1", "primary", "2026-10-01"),
+        ))
+        single_packet = analyze_evidence(
+            "single source claim",
+            single_table,
+            (ClaimInput("Unverified single-origin assertion", ("S001",)),),
+            BestCaseAgainst(
+                paragraph="Critics in [S001] note no second origin exists.",
+                cited_source_ids=("S001",),
+                crux="An independent replication settles the claim.",
+            ),
+        )
+        single_verdict = build_personal_verdict(
+            profile, single_packet, rating="ignore", confidence=0.50,
+            cited_goal_ids=("G1",), reason="Single origin insufficient for G1.",
+        )
+        single_critic = compose_draft(
+            "critic", expanded_500.plan, single_table, single_packet, single_verdict, profile,
+            verified_quotes=("Quote one.", "Quote two."),
+        )
+        self.assertNotIn("converges", single_critic.body.casefold())
+        self.assertNotIn("second independent source", single_critic.body.casefold())
 
 
 if __name__ == "__main__":

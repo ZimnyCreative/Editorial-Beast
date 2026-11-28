@@ -10,12 +10,18 @@ from pathlib import Path
 from frontier._files import assert_path_within, directory_fd, open_regular_at, read_file
 from frontier.safety.budget import ModelPricing
 
-BACKENDS = ("mock", "replay", "gemini-api")
+BACKENDS = ("mock", "replay", "gemini-api", "ollama", "openai-compatible")
+SEARCH_BACKENDS = ("local", "searxng", "keenable-public", "keenable")
 THINKING_LEVELS = frozenset({"minimal", "low", "medium", "high"})
 DEFAULT_GEMINI_HOST = "generativelanguage.googleapis.com"
+DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434/v1/chat/completions"
+DEFAULT_OLLAMA_MODEL = "qwen2.5:14b"
+DEFAULT_OPENAI_COMPAT_URL = "http://127.0.0.1:8080/v1/chat/completions"
+DEFAULT_SEARXNG_URL = "http://127.0.0.1:8888"
 DEFAULT_MODEL = "gemini-4-carbon"
-MODEL_NAME = re.compile(r"(?:models/)?[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+MODEL_NAME = re.compile(r"(?:models/)?[A-Za-z0-9][A-Za-z0-9._:/-]*\Z")
 _DEFAULT_KEY_FILE = "~/.config/frontier/gemini_api_key"
+_DEFAULT_KEENABLE_KEY_FILE = "~/.config/frontier/keenable_api_key"
 _PRICING_KEYS = tuple(f"FRONTIER_PRICE_{label}_PER_1M_USD"
                       for label in ("INPUT", "OUTPUT", "THINKING", "CACHED_INPUT"))
 
@@ -93,6 +99,11 @@ class FrontierConfig:
     workspace_root: Path = field(default_factory=Path.cwd)
     backend: str = "mock"
     model: str = DEFAULT_MODEL
+    api_base: str = ""
+    openai_api_key: str = field(default="", repr=False, compare=False)
+    search_backend: str = "local"
+    searxng_url: str = DEFAULT_SEARXNG_URL
+    keenable_api_key: str = field(default="", repr=False, compare=False)
     thinking_level: str | None = None
     thinking_budget: int | None = None
     gemini_api_key: str = field(default="", repr=False, compare=False)
@@ -127,6 +138,8 @@ class FrontierConfig:
             raise ValueError("State, output, and trace directories must be separate")
         if self.backend not in BACKENDS:
             raise ValueError("Unknown FRONTIER_BACKEND")
+        if self.search_backend not in SEARCH_BACKENDS:
+            raise ValueError("Unknown FRONTIER_SEARCH_BACKEND")
         if not MODEL_NAME.fullmatch(self.model):
             raise ValueError("Invalid GEMINI_MODEL identifier")
         if self.thinking_level is None and self.thinking_budget is None:
@@ -174,11 +187,25 @@ class FrontierConfig:
             key = key or get("GEMINI_API_KEY").strip()
             if not key:
                 raise ValueError("Set GEMINI_API_KEY_FILE or GEMINI_API_KEY for gemini-api")
+        search_backend = overrides.get("search_backend") or get("FRONTIER_SEARCH_BACKEND", "local")
+        keenable_key = ""
+        if search_backend == "keenable":
+            keenable_key = _load_key(get("KEENABLE_API_KEY_FILE", _DEFAULT_KEENABLE_KEY_FILE), root)
+            keenable_key = keenable_key or get("KEENABLE_API_KEY").strip()
+        default_model = DEFAULT_OLLAMA_MODEL if kind == "ollama" else DEFAULT_MODEL
+        model_val = get("OLLAMA_MODEL" if kind == "ollama" else "GEMINI_MODEL", "") or get("FRONTIER_MODEL", "") or default_model
+        default_api_base = (DEFAULT_OLLAMA_URL if kind == "ollama" else
+                            DEFAULT_OPENAI_COMPAT_URL if kind == "openai-compatible" else "")
+        api_base = get("FRONTIER_API_BASE") or get("OPENAI_API_BASE") or get("OLLAMA_API_BASE") or default_api_base
         pricing = None
         if any(get(name) for name in _PRICING_KEYS):
             pricing = ModelPricing(*(_numeric(get, name, "", float) for name in _PRICING_KEYS))
         config = {
-            "workspace_root": root, "backend": kind, "model": get("GEMINI_MODEL", DEFAULT_MODEL),
+            "workspace_root": root, "backend": kind, "model": model_val,
+            "api_base": api_base, "openai_api_key": get("OPENAI_API_KEY").strip(),
+            "search_backend": search_backend,
+            "searxng_url": get("SEARXNG_URL", DEFAULT_SEARXNG_URL),
+            "keenable_api_key": keenable_key,
             "thinking_level": get("GEMINI_THINKING_LEVEL") or None,
             "thinking_budget": (_numeric(get, "GEMINI_THINKING_BUDGET", "", int)
                                 if get("GEMINI_THINKING_BUDGET") else None),

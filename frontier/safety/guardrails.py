@@ -665,8 +665,18 @@ class OutboundFirewall:
         google_api = (parsed.scheme == "https" and host == "generativelanguage.googleapis.com"
                       and port in {None, 443} and not parsed.query
                       and parsed.path.endswith(":generateContent"))
+        keenable_api = (
+            (parsed.scheme == "https" and host in {"api.keenable.ai", "select.keenable.ai"}
+             and port in {None, 443})
+            or local_http
+        )
         for name, value in (headers or {}).items():
-            if google_api and name.lower() == "x-goog-api-key":
+            lower_name = name.lower()
+            if google_api and lower_name == "x-goog-api-key":
+                continue
+            if keenable_api and lower_name == "x-api-key":
+                continue
+            if local_http and lower_name == "authorization":
                 continue
             if (is_sensitive_key(name) or contains_sensitive_or_canary_tokens(name)
                     or contains_sensitive_or_canary_tokens(str(value))):

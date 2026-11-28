@@ -10,8 +10,10 @@ from dataclasses import asdict
 from pathlib import Path
 
 from frontier._files import resolve_trusted_root
-from frontier.config import BACKENDS, FrontierConfig
+from frontier.config import BACKENDS, SEARCH_BACKENDS, FrontierConfig
+from frontier.doctor import run_doctor
 from frontier.pipeline import FrontierPipeline, verify_packet
+from frontier.publish import publish_packets
 from frontier.safety.audit import AuditVerificationResult, GENESIS, redact_secrets, verify_audit_log
 from frontier.safety.budget import BudgetController, ModelPricing
 from frontier.safety.killswitch import KillSwitch
@@ -26,6 +28,9 @@ def _parser():
     run.add_argument("--corpus", type=Path, default=Path("examples/corpus"))
     run.add_argument("--backend", choices=BACKENDS)
     run.add_argument("--model")
+    run.add_argument("--api-base", help="OpenAI-compatible / Ollama chat completions URL")
+    run.add_argument("--search-backend", choices=SEARCH_BACKENDS)
+    run.add_argument("--searxng-url", help="Loopback SearXNG base URL")
     run.add_argument("--thinking-level")
     run.add_argument("--max-cost-usd", type=float, dest="max_run_cost_usd")
     run.add_argument("--max-total-cost-usd", type=float)
@@ -78,6 +83,14 @@ def _parser():
     settle = budget_subcommands.add_parser("settle", help="Charge the reserved amount for orphaned requests")
     settle.add_argument("--state-dir", type=Path, default=Path("state"))
     settle.add_argument("--reason", default="Operator recovered orphaned reservation")
+
+    pub = subcommands.add_parser("publish", help="Render completed packets to a static offline HTML broadsheet")
+    pub.add_argument("--output-dir", type=Path, default=Path("output"))
+    pub.add_argument("--site-dir", type=Path, default=Path("site"))
+    pub.add_argument("--json", action="store_true")
+
+    doc = subcommands.add_parser("doctor", help="Check local Python, OSS backends, replay fixture, and key presence")
+    doc.add_argument("--json", action="store_true")
     return parser
 
 
@@ -126,6 +139,7 @@ def _run(args):
         raise ValueError("The environment file must be within the configured workspace")
     config = FrontierConfig.load(
         workspace_root=root, env_file=env_file, backend=args.backend, model=args.model,
+        api_base=args.api_base, search_backend=args.search_backend, searxng_url=args.searxng_url,
         thinking_level=args.thinking_level, max_run_cost_usd=args.max_run_cost_usd,
         max_total_cost_usd=args.max_total_cost_usd, max_run_tokens=args.max_run_tokens,
         max_llm_calls=args.max_llm_calls, enable_search_grounding=args.enable_search_grounding,
@@ -175,6 +189,7 @@ def _trap_run(args):
     env_file = resolve_trusted_root(args.env_file) if args.env_file is not None else None
     config = FrontierConfig.load(
         workspace_root=root, env_file=env_file, backend=args.backend, model=args.model,
+        api_base=getattr(args, "api_base", None),
         thinking_level=args.thinking_level, max_run_cost_usd=args.max_run_cost_usd,
         max_total_cost_usd=args.max_total_cost_usd, enable_search_grounding=False,
         state_dir=state_dir, output_dir=output_dir, traces_dir=traces_dir,
@@ -225,6 +240,26 @@ def main(argv=None) -> int:
             count = ledger.settle_orphaned(_safe_text(args.reason))
             print(f"Settled {count} orphaned paid reservation(s)")
             return 0
+        if args.command == "publish":
+            summary = publish_packets(args.output_dir, args.site_dir)
+            if args.json:
+                _print_json(summary)
+            else:
+                print(f"Published {summary['articles_published']} article(s) to {_safe_text(summary['index_path'])}")
+            return 0
+        if args.command == "doctor":
+            report = run_doctor()
+            if args.json:
+                _print_json(report)
+            else:
+                print(f"Python {report['python']['version']} ({'OK' if report['python']['ok'] else 'FAIL'})")
+                for name, info in report["local_backends"].items():
+                    print(f"  {name}: {'reachable' if info['reachable'] else 'offline'} ({info['url']})")
+                print(f"Replay fixture: {'OK' if report['replay_fixture']['ok'] else 'MISSING'}")
+                creds = report["credentials"]
+                print(f"Gemini key: {'present' if creds['gemini_api_key_present'] else 'not set'} · "
+                      f"Keenable key: {'present' if creds['keenable_api_key_present'] else 'not set'}")
+            return 0 if report["ok"] else 1
 
         kill = KillSwitch(args.state_dir, Path.cwd())
         if args.command == "kill":

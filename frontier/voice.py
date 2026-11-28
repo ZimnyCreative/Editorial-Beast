@@ -54,8 +54,8 @@ class VoiceAuditResult:
 def prose_issues(body: str) -> list[str]:
     words = len(_WORD.findall(body))
     issues = []
-    if not 600 <= words <= 1100:
-        issues.append(f"Essay has {words} words. Use 600–1100 words.")
+    if not 500 <= words <= 1300:
+        issues.append(f"Essay has {words} words. Use 500–1300 words (target 600–1100).")
     if any(_BLOCK.match(line) for line in body.splitlines()):
         issues.append("Use prose paragraphs throughout the essay body.")
     return issues

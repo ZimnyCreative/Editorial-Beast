@@ -151,9 +151,9 @@ class BudgetController:
                     if not isinstance(ticket, str) or ticket in pending:
                         raise ValueError("Invalid reservation")
                     pending[ticket] = data
-                elif record["event"] in {"paid_usage", "release", "settle"}:
+                elif record["event"] in {"paid_usage", "release", "settle", "local_usage", "search_usage"}:
                     event = record["event"]
-                    if ticket is not None or event != "paid_usage":
+                    if event in {"paid_usage", "release", "settle"} and (ticket is not None or event != "paid_usage"):
                         reservation = pending.pop(ticket)
                         if reservation["owner"] != owner or reservation["stage"] != data["stage"]:
                             raise ValueError("Reservation and usage mismatch")
@@ -166,7 +166,7 @@ class BudgetController:
                     if current_run:
                         run += cost
                         tokens += count
-                        calls += int(event != "release")
+                        calls += int(event in {"paid_usage", "settle", "local_usage"})
                 else:
                     raise ValueError("Invalid spend ledger record")
         except (KeyError, TypeError, ValueError, OverflowError):
@@ -260,9 +260,10 @@ class BudgetController:
             return len(pending)
 
     def record_usage(self, usage: UsageRecord, audit: AuditTrail | None = None,
-                     *, reservation: str | None = None) -> UsageRecord:
+                     *, reservation: str | None = None, latency_ms: float | None = None) -> UsageRecord:
         paid = usage.backend == "gemini-api"
-        if not paid and usage.backend not in {"mock", "replay"}:
+        local_server = usage.backend in {"ollama", "openai-compatible"}
+        if not paid and not local_server and usage.backend not in {"mock", "replay"}:
             raise ValueError("Unknown backend for usage accounting")
         pricing = (default_pricing_for_model(usage.model, datetime.fromisoformat(
             usage.ts_utc.replace("Z", "+00:00"),
@@ -287,6 +288,13 @@ class BudgetController:
                 self._ledger.append(usage.stage, "paid_usage", "budget", {
                     **asdict(usage), "owner": self.run_id, "reservation": reservation,
                 })
+            elif local_server:
+                if reservation is not None:
+                    del self._offline_pending[reservation]
+                entry = {**asdict(usage), "owner": self.run_id, "reservation": None}
+                if latency_ms is not None:
+                    entry["latency_ms"] = round(float(latency_ms), 3)
+                self._ledger.append(usage.stage, "local_usage", "budget", entry)
             else:
                 if reservation is not None:
                     del self._offline_pending[reservation]
@@ -297,6 +305,25 @@ class BudgetController:
             self._check(usage.stage, (run, total, tokens, calls),
                         (run + cost, total + cost, tokens + usage.total_tokens, calls + 1))
         return usage
+
+    def record_external_cost(self, stage: str, backend: str, cost_usd: float,
+                             audit: AuditTrail | None = None, *, detail: str = "") -> float:
+        """Record external API spend (e.g. paid search) into the shared spend ledger."""
+        cost = _money(cost_usd)
+        with self._lock, file_lock(self._lock_path):
+            run, total, tokens, calls, _ = self._state()
+            self._check(stage, (run, total, tokens, calls),
+                        (run + cost, total + cost, tokens, calls))
+            payload = {
+                "owner": self.run_id, "stage": stage, "backend": backend,
+                "cost_usd": float(cost), "total_tokens": 0, "reservation": None,
+            }
+            if detail:
+                payload["detail"] = detail
+            self._ledger.append(stage, "search_usage", "budget", payload)
+            if audit is not None:
+                audit.append(stage, "search_usage", "budget", payload)
+        return float(cost)
 
     def snapshot(self) -> dict:
         with self._lock, file_lock(self._lock_path):

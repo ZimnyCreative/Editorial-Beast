@@ -27,6 +27,7 @@ _MEDIA_TYPES = {
     ".jsonl": "application/jsonl", ".ndjson": "application/x-ndjson",
     ".csv": "text/csv", ".tsv": "text/tab-separated-values",
     ".eml": "message/rfc822", ".xml": "application/xml",
+    ".rss": "application/rss+xml", ".atom": "application/atom+xml",
     ".html": "text/html", ".htm": "text/html", ".ics": "text/calendar",
 }
 SUPPORTED_EXTENSIONS = frozenset(_MEDIA_TYPES)
@@ -197,7 +198,7 @@ def _structured_paragraphs(raw, clean, extension):
                 return
             for cell in row:
                 yield [VisibleLine(cell, start, reader.line_num)]
-    elif extension in {".eml", ".ics"}:
+    elif extension in {".eml", ".ics", ".rss", ".atom"}:
         raw_lines = raw.splitlines()
         for idx, line in enumerate(clean.splitlines(), 1):
             stripped = line.strip()

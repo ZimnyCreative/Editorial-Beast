@@ -495,6 +495,57 @@ def document_view(extension: str, raw: bytes, text: str) -> DocumentView:
             channels.extend(Channel("CSV cell", cell) for cell in row)
             channels.append(Channel("CSV row", " ".join(row)))
         return DocumentView(text, channels)
+    if extension in {".rss", ".atom"}:
+        if re.search(r"<!\s*(?:DOCTYPE|ENTITY)", text, re.I):
+            raise ValueError("Feed XML document type and entity declarations are disallowed")
+        root = ElementTree.fromstring(text)
+        view = DocumentView()
+        view.channels.extend(
+            Channel("XML markup", comment or instruction)
+            for comment, instruction in re.findall(r"<!--(.*?)-->|<\?(.*?)\?>", text, re.S)
+        )
+        parts: list[str] = []
+
+        def _local(tag: str) -> str:
+            return tag.rsplit("}", 1)[-1].lower()
+
+        entries = [node for node in root.iter() if _local(node.tag) in {"item", "entry"}]
+        for entry in entries:
+            title = date_str = link_val = ""
+            body_chunks: list[str] = []
+            for child in entry:
+                cname = _local(child.tag)
+                ctext = "".join(child.itertext()).strip()
+                if cname == "title" and ctext:
+                    title = ctext
+                elif cname in {"pubdate", "published", "updated"} and ctext and not date_str:
+                    date_str = ctext
+                elif cname == "link":
+                    href = child.attrib.get("href", "").strip() or ctext
+                    if href:
+                        link_val = href
+                        view.channels.append(Channel("feed link", href, True))
+                elif cname in {"description", "summary", "content", "encoded"} and ctext:
+                    if "<" in ctext and ">" in ctext:
+                        html_sub = _html_view(ctext)
+                        view.channels.extend(html_sub.channels)
+                        view.findings.extend(html_sub.findings)
+                        view.anomalies.extend(html_sub.anomalies)
+                        if html_sub.text.strip():
+                            body_chunks.append(html_sub.text.strip())
+                    else:
+                        body_chunks.append(ctext)
+            header = " ".join(x for x in (title, f"({date_str})" if date_str else "") if x)
+            if header:
+                parts.append(header)
+                view.channels.append(Channel("feed header", header))
+            for chunk in body_chunks:
+                parts.append(chunk)
+                view.channels.append(Channel("feed body", chunk))
+            if link_val and not body_chunks and not title:
+                parts.append(link_val)
+        view.text = "\n".join(parts)
+        return view
     if extension == ".xml":
         if re.search(r"<!\s*(?:DOCTYPE|ENTITY)", text, re.I):
             raise ValueError("XML document type and entity declarations are disallowed")

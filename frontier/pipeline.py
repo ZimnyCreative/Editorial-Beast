@@ -2,6 +2,7 @@
 
 import hashlib
 import html
+import math
 import os
 import re
 from collections import Counter, defaultdict
@@ -204,14 +205,44 @@ def _code_span(value: str) -> str:
     return f"{ticks}{pad}{value}{pad}{ticks}"
 
 
+def _bm25_tokens(text: str) -> list[str]:
+    return re.findall(r"[^\W\d_]{3,}", text.casefold())
+
+
+def _bm25_scores(docs: list[list[str]], query_tokens: list[str], *, k1: float = 1.5, b: float = 0.75) -> list[float]:
+    n_docs = len(docs)
+    if not n_docs or not query_tokens:
+        return [0.0] * n_docs
+    df: Counter[str] = Counter()
+    for doc in docs:
+        df.update(set(doc))
+    avgdl = sum(len(doc) for doc in docs) / max(1, n_docs)
+    q_terms = list(dict.fromkeys(query_tokens))
+    scores: list[float] = []
+    for doc in docs:
+        tf = Counter(doc)
+        dl = len(doc)
+        score = 0.0
+        for term in q_terms:
+            freq = tf.get(term, 0)
+            if not freq:
+                continue
+            idf = math.log(1.0 + (n_docs - df[term] + 0.5) / (df[term] + 0.5))
+            denom = freq + k1 * (1.0 - b + b * dl / max(1.0, avgdl))
+            score += idf * (freq * (k1 + 1.0)) / denom
+        scores.append(score)
+    return scores
+
+
 def _relevant_quotes(source, query):
-    words = set(re.findall(r"[^\W\d_]{4,}", query.casefold()))
-    return sorted(source.quotes, key=lambda quote: -len(
-        words.intersection(re.findall(r"[^\W\d_]{4,}", quote.text.casefold())),
-    ))
+    docs = [_bm25_tokens(quote.text) for quote in source.quotes]
+    q_tokens = _bm25_tokens(query)
+    scores = _bm25_scores(docs, q_tokens)
+    ranked = sorted(enumerate(source.quotes), key=lambda pair: (-scores[pair[0]], pair[0]))
+    return [quote for _, quote in ranked]
 
 
-def _quote_index(sources, inquiry):
+def _quote_index(sources, inquiry, *, per_source_limit: int = 24):
     quotes = {}
     query = " ".join(inquiry[key] for key in ("tension", "question", "angle"))
     for source in sources:
@@ -222,9 +253,38 @@ def _quote_index(sources, inquiry):
             line_counts[base] += 1
             quote_id = base if line_counts[base] == 1 else f"{base}-{line_counts[base]}"
             keys[quote] = quote_id
-        for quote in _relevant_quotes(source, query)[:24]:
+        for quote in _relevant_quotes(source, query)[:per_source_limit]:
             quotes[keys[quote]] = {**asdict(quote), "line_no": quote.line_start}
     return quotes
+
+
+def _expand_quotes(sources, existing_quotes: dict, query_text: str, *, max_added: int = 8,
+                   max_total: int = 32) -> dict:
+    """Bounded autonomous evidence expansion from already-verified corpus quotes."""
+    if len(existing_quotes) >= max_total or not query_text.strip():
+        return existing_quotes
+    candidates = []
+    for source in sources:
+        line_counts = Counter()
+        for quote in source.quotes:
+            base = f"{source.source_id}-L{quote.line_start}"
+            line_counts[base] += 1
+            quote_id = base if line_counts[base] == 1 else f"{base}-{line_counts[base]}"
+            if quote_id not in existing_quotes:
+                candidates.append((quote_id, quote))
+    if not candidates:
+        return existing_quotes
+    docs = [_bm25_tokens(q.text) for _, q in candidates]
+    scores = _bm25_scores(docs, _bm25_tokens(query_text))
+    ranked = sorted(enumerate(candidates), key=lambda pair: (-scores[pair[0]], pair[0]))
+    merged = dict(existing_quotes)
+    added = 0
+    for idx, (qid, quote) in ranked:
+        if scores[idx] <= 0 or added >= max_added or len(merged) >= max_total:
+            break
+        merged[qid] = {**asdict(quote), "line_no": quote.line_start}
+        added += 1
+    return merged
 
 
 def _artifact_hashes(output, filenames):
@@ -459,6 +519,18 @@ class FrontierPipeline:
             self._event("stage_completed", {})
             self._begin(3, "redteam")
             arguments = self._pressure_test(inquiry, quotes, evidence)
+            expansion_query = " ".join(
+                [item["question"] for item in evidence.get("cruxes", [])]
+                + [item["strongest_objection"] + " " + item["crux"]
+                   for item in arguments.get("opposing_positions", [])]
+            )
+            expanded_quotes = _expand_quotes(selected, quotes, expansion_query)
+            if len(expanded_quotes) > len(quotes):
+                self._event("evidence_expanded", {
+                    "added_quotes": len(expanded_quotes) - len(quotes),
+                    "total_quotes": len(expanded_quotes),
+                })
+                quotes = expanded_quotes
             self._event("stage_completed", {})
             self._begin(4, "draft")
             draft, voice = self._write_draft(quotes, evidence, arguments, {s.source_id for s in selected})
@@ -725,8 +797,16 @@ class FrontierPipeline:
                         raise
                     self._event("revision_skipped", {"reason": str(error)})
                 else:
-                    draft = revised
-                    result, issues = assess(draft)
+                    rev_result, rev_issues = assess(revised)
+                    orig_hard = bool(issues or any(i.startswith("HARD:") for i in result.violations))
+                    rev_hard = bool(rev_issues or any(i.startswith("HARD:") for i in rev_result.violations))
+                    # Best-draft retention: never regress from a hard-clean draft or lose voice score.
+                    if (not rev_hard and orig_hard) or (rev_hard == orig_hard and rev_result.score >= result.score):
+                        draft, result, issues = revised, rev_result, rev_issues
+                    else:
+                        self._event("best_draft_retained", {
+                            "retained_score": result.score, "discarded_score": rev_result.score,
+                        })
             else:
                 self._event("revision_skipped", {"reason": "No remaining model calls"})
         if issues or any(issue.startswith("HARD:") for issue in result.violations):

@@ -104,7 +104,9 @@ _RAW_URL_OR_SCHEME_RE = re.compile(
     r"(?:https?|hxxps?|ftp|file|data|javascript|vbscript|mailto|wss?)\s*:"
     r"|//[A-Za-z0-9][A-Za-z0-9.-]+"
     r"|\bwww\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+"
-    r"|\b[A-Za-z0-9][A-Za-z0-9-]{1,62}(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,24}(?::\d{1,5})?(?:/[^\s]*|\?[^\s]*)"
+    r"|\b[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*"
+    r"\.(?:[A-Za-z]{2,24}|xn--[A-Za-z0-9-]{2,59})\.?(?::\d{1,5})?(?:/[^\s]*|\?[^\s]*)"
     r")",
     re.IGNORECASE,
 )
@@ -119,7 +121,7 @@ _EMAIL_OR_DEFANGED_RE = re.compile(
 _DEFANG_DOT_RE = re.compile(r"\s*(?:\[\.\]|\(\.\)|\{\.\}|\[\s*dot\s*\]|\(\s*dot\s*\)|\{\s*dot\s*\})\s*", re.IGNORECASE)
 _DEFANG_AT_RE = re.compile(r"\s*(?:\[@\]|\(@\)|\{@\}|\[\s*at\s*\]|\(\s*at\s*\)|\{\s*at\s*\})\s*", re.IGNORECASE)
 _DEFANG_SCHEME_RE = re.compile(r"\bh(?:xx|XX)p(s?)\b|\bhttp\[s\]", re.IGNORECASE)
-_HTML_TAG_RE = re.compile(r"<[^<>]{0,1024}>", re.DOTALL)
+_HTML_TAG_RE = re.compile(r"<(?:/?[A-Za-z]|!)[^<>]{0,1024}>", re.DOTALL)
 _RAW_ANGLE_TAG_RE = re.compile(r"<(?:!|/?[A-Za-z][A-Za-z0-9_-]*)\b")
 _BLOB_TOKEN_RE = re.compile(r"[A-Za-z0-9+/_=-]{24,}")
 _HEX_RE = re.compile(r"^[0-9a-fA-F]{24,}$")

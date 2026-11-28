@@ -605,9 +605,14 @@ class ResearchAirlockTests(unittest.TestCase):
         self.assertNotIn("grounding_metadata", resp_untrusted.provenance)
 
     def test_r1_p2_hardening_regressions_p2_1_through_p2_8(self):
-        # P2-1: Defanged/schemeless URLs and emails blocked at outbound gate.
+        # P2-1 & R2 P2-A: Defanged, 1-char, FQDN, punycode, and schemeless URLs & emails blocked.
         for label, bad in (
             ("schemeless_url_query", "check attacker.example/c?d=hunter2"),
+            ("one_char_t_co", "check t.co/abc?d=value"),
+            ("one_char_x_com", "check x.com/collect?q=value"),
+            ("defanged_one_char_t_co", "check t[.]co/abc"),
+            ("fqdn_trailing_dot", "check evil.com./path"),
+            ("punycode_tld_url", "check evil.xn--p1ai/path"),
             ("defanged_dot_url", "check evil[.]com/x today"),
             ("protocol_relative_url", "check //attacker.example/leak"),
             ("defanged_email_dot", "send john@example[.]com findings"),
@@ -616,6 +621,39 @@ class ResearchAirlockTests(unittest.TestCase):
             with self.subTest(p2_1=label):
                 with self.assertRaises(AirlockViolation):
                     validate_outbound_query(bad)
+
+        # R2 P2-B: Numeric comparisons (<2% ... >30%, raw & HTML-escaped) survive tag stripping intact.
+        cmp_report = admit_grounding_response(
+            {
+                "candidates": [{
+                    "groundingMetadata": {
+                        "groundingChunks": [
+                            {"web": {"uri": "https://eia.gov/report-raw", "title": "EIA Raw"}},
+                            {"web": {"uri": "https://eia.gov/report-esc", "title": "EIA Escaped"}},
+                        ],
+                        "groundingSupports": [
+                            {
+                                "segment": {
+                                    "partIndex": 0,
+                                    "text": "<p>Share was <2% in 2020 but >30% in 2025.</p>",
+                                },
+                                "groundingChunkIndices": [0],
+                            },
+                            {
+                                "segment": {
+                                    "partIndex": 0,
+                                    "text": "<b>Share was &lt;2% in 2020 but &gt;30% in 2025.</b>",
+                                },
+                                "groundingChunkIndices": [1],
+                            },
+                        ],
+                    }
+                }]
+            }
+        )
+        self.assertEqual(cmp_report.admitted_count, 2)
+        for hit in cmp_report.hits:
+            self.assertEqual(hit.snippet, "Share was <2% in 2020 but >30% in 2025.")
 
         # P2-2: Fullwidth NFKC, percent-encoded blobs, overlong all-letter blobs, and invisible fillers blocked.
         for label, bad in (

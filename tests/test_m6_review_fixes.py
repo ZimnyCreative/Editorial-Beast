@@ -710,6 +710,36 @@ class M6ReviewFixTests(unittest.TestCase):
             "Новости", "", ["Вчера президент объяснил детали реформы."], [short_cyr],
         ))
 
+    def test_r5_p2_mixed_script_leak_matching_avoids_english_false_blocks_and_catches_cjk_latin(self):
+        from frontier.publish import _detect_private_leak_in_packet
+
+        mixed_en = {
+            "text": "Tencent (腾讯) will cut staff next year.",
+            "source_tier": "subscription",
+            "quotable": False,
+        }
+        # Must NOT emit English-only compact window 'nextyear' and block unrelated English prose!
+        self.assertFalse(_detect_private_leak_in_packet(
+            "Rates", "", ["Analysts said rates may fall next year across bond markets."], [mixed_en],
+        ))
+        # Must STILL catch actual mixed-script leak!
+        self.assertTrue(_detect_private_leak_in_packet(
+            "Tech", "", ["Sources say Tencent (腾讯) will cut staff next year."], [mixed_en],
+        ))
+
+        mixed_cjk = {
+            "text": "2026年AI芯片出口管制将收紧。",
+            "source_tier": "subscription",
+            "quotable": False,
+        }
+        # Mostly-CJK with Latin 'AI' and '2026' must catch CJK+Latin copies without blocking pure English!
+        self.assertTrue(_detect_private_leak_in_packet(
+            "Chip", "", ["内部简报称2026年AI芯片出口管制将收紧引发关注"], [mixed_cjk],
+        ))
+        self.assertFalse(_detect_private_leak_in_packet(
+            "Summit", "", ["The 2026 AI policy summit opened in Geneva this week."], [mixed_cjk],
+        ))
+
 
 if __name__ == "__main__":
     unittest.main()

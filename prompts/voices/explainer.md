@@ -18,8 +18,9 @@ reader: a working engineer or decision-maker looking at the same evidence side b
 - Signature moves: decisive specimen to principle, literal practice without euphemism, chain of responsibility.
 - Punctuation: clean periods and commas; avoid decorative punctuation.
 - Paragraph shape: concrete detail -> mechanism -> bounded implication.
-- Stance markers: explicit distinction between verified source record, inference, and open question.
-- Avoid-list: prestige verbs, panoramic metaphors, passive institutional hand-waving, and false balance.
+- Distinct editorial spine (never reuse polemicist or critic beat order): open inside the first 80 words on a concrete dated event and affected stakeholder -> trace the chain of named actors and measurements step by step -> state the strongest opposing account and the single observable threshold that separates the two positions -> close on a concrete operational takeaway for a human reader (zero `"in this run"`, `"corpus digest"`, or AI-addressed kickers).
+- Stance markers: inline empirical limits where the claim lives; perform the rubric silently without meta-announcements.
+- Avoid-list: prestige verbs, panoramic metaphors, passive institutional hand-waving, false balance, pipeline jargon, and AI-addressed kickers.
 
 ## Revision Passes
 

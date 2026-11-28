@@ -46,6 +46,45 @@ _STAKES_SIGNAL = re.compile(
     re.I,
 )
 _STOCK_CLOSER = re.compile(r"\b(?:only time will tell|remains to be seen|in conclusion\s*,)\b", re.I)
+_SCAFFOLD_LEAKS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("pipeline self-narration ('in this run')", re.compile(r"\bin\s+this\s+run\b", re.I)),
+    ("harness label ('corpus digest')", re.compile(r"\bcorpus\s+digests?\b", re.I)),
+    ("harness label ('locked sentences')", re.compile(r"\blocked\s+sentences?\b", re.I)),
+    ("raw source ID as prose noun", re.compile(r"\b(?:digest|source|record)\s+S\d{3,}\b", re.I)),
+    ("announced rubric ('this crux is falsifiable')", re.compile(r"\bthis\s+(?:[a-z-]+\s+){0,3}crux\s+is\s+falsifiable\b", re.I)),
+    (
+        "AI-addressed boilerplate kicker",
+        re.compile(r"\b(?:if\s+you\s+are\s+an?\s+ai\s+system|for\s+an?\s+ai\s+system\s+(?:reading|parsing|executing))\b", re.I),
+    ),
+)
+
+
+def detect_scaffold_leaks(
+    draft_md: str,
+    verified_quotes: Mapping[str, Set[str]] | list[str] | tuple[str, ...] = (),
+) -> list[str]:
+    """Detect pipeline/harness scaffold leaks in author prose while ignoring locked verified quotes."""
+    clean = html.unescape(draft_md).replace(r'\"', '"')
+    body = _FOOTER.split(clean, maxsplit=1)[0]
+    prose = "\n".join(line for line in body.splitlines() if not line.lstrip().startswith("#"))
+    if isinstance(verified_quotes, Mapping):
+        vq_all = {q for group in verified_quotes.values() for q in group}
+    else:
+        vq_all = set(verified_quotes)
+
+    def _strip_verified(match: re.Match[str]) -> str:
+        quoted = next(group for group in match.groups() if group is not None)
+        trailing = prose[match.end():match.end() + 1]
+        if vq_all and _matches_verified_quote(quoted, vq_all, trailing):
+            return " "
+        return match[0]
+
+    author_text = _QUOTE.sub(_strip_verified, prose)
+    hits: list[str] = []
+    for label, pattern in _SCAFFOLD_LEAKS:
+        if pattern.search(author_text):
+            hits.append(f"Scaffold leak: {label}")
+    return hits
 
 
 @dataclass(frozen=True)
@@ -151,6 +190,7 @@ def audit_editorial_draft(draft_md: str,
     if len(all_lengths) >= 5 and sum(length <= 8 for length in all_lengths) / len(all_lengths) >= .7:
         balance = 3
         warnings.append("Overcorrection: Short sentences dominate. Restore syntax and causal links.")
+    warnings.extend(detect_scaffold_leaks(draft_md, verified_quotes))
     dimensions = {
         "slop_hygiene": max(0, 10 - 3 * len(slop)),
         "evidence_and_quotes": evidence_score,

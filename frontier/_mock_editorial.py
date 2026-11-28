@@ -30,7 +30,7 @@ def _inquiry(prompt, source_pattern):
     sources = {
         match[1]: html.unescape(match[2]).strip()
         for match in source_pattern.finditer(prompt)
-        if match[1] != "assignment_brief"
+        if match[1] not in {"assignment_brief", "editorial_memory"}
     }
     sample = [next((key for key, summary in sources.items() if line in summary), None)
               for line in _SAMPLE]

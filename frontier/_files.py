@@ -27,6 +27,32 @@ def resolve_trusted_root(path: Path) -> Path:
     return resolved
 
 
+def assert_non_symlink_dir(path: Path) -> Path:
+    """Confine a directory path, rejecting parent traversal or a symlinked leaf/parent chain."""
+    raw = Path(path).absolute()
+    if ".." in raw.parts:
+        raise ValueError("Parent traversal in directory path")
+    if raw.is_symlink():
+        raise ValueError("Directory path must not be a symlink")
+    # Walk up to nearest existing ancestor and verify no symlinked leaf or interior component.
+    existing = raw
+    tail: list[str] = []
+    while not existing.exists() and not existing.is_symlink() and existing != existing.parent:
+        tail.append(existing.name)
+        existing = existing.parent
+    if existing.is_symlink():
+        raise ValueError("Directory path must not traverse a symlink")
+    if existing != existing.parent:
+        with directory_fd(existing.parent) as pfd:
+            info = os.lstat(existing.name, dir_fd=pfd)
+            if not stat.S_ISDIR(info.st_mode):
+                raise ValueError("Directory path must be a real directory, not a symlink or file")
+    resolved = resolve_trusted_root(existing)
+    for part in reversed(tail):
+        resolved = resolved / part
+    return resolved
+
+
 def _normalize_system_temp_prefix(path: Path) -> Path:
     """Rewrite a symlinked system temp prefix (e.g. macOS /var -> /private/var) to its canonical path."""
     raw_tmp = Path(tempfile.gettempdir()).absolute()

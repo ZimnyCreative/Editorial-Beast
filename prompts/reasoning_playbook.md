@@ -16,11 +16,11 @@ This rubric governs autonomous pre-draft cross-examination and interactive reade
 - Name the exact observable measurement, audit outcome, court ruling, or documentary record that would flip the thesis.
 - Distinguish an unfalsifiable value judgment from a testable empirical claim.
 
-## 4. Pulitzer 4-Pillar Craft Check
-- **Clearness of Style:** Does the draft open on a concrete scene or verified detail in plain prose without throat-clearing?
-- **Moral / Public Stakes:** Does it name who benefits, who pays, and what institutional rule governs the trade-off?
-- **Sound Reasoning & Fair Steelman:** Is the rival position stated at full strength and tested against an explicit falsifier?
-- **Persuasive Power & Narrative Propulsion:** Do paragraphs build forward to a decisive closing turn rather than repeating a stock summary?
+## 4. Pulitzer 4-Pillar Craft & Anti-Scaffold Check
+- **Clearness of Style & First-80-Words Stake:** Does the draft put a concrete human or institutional stake inside the first 80 words in plain prose, keeping pipeline scaffold terms (`"in this run"`, `"corpus digest"`, `"locked sentences"`, raw `S001` nouns) completely off the page?
+- **Moral / Public Stakes:** Does it name who benefits, who pays, and what institutional rule governs the trade-off — gating AI-selfhood disclaimers strictly to AI-mind topics?
+- **Sound Reasoning & Silent Rubric:** Is the rival position stated at full strength and tested with a crisp one-clause falsifier woven naturally into prose rather than announced with `"this crux is falsifiable"`?
+- **Persuasive Power & Blade Rhythm:** Do short `<12`-word blade sentences break up dense `>30`-word analytical sentences, and does the close land on a concrete, non-portable turn for a human reader (never an AI-addressed `"Check..."` coda)?
 
 ## 5. Grounded Pushback & Synthesis
 - Push back directly when the draft overstates evidence grades, cites unreplicated vendor benchmarks, or omits critical dissenting sources.

@@ -7,12 +7,19 @@ import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from frontier._files import assert_path_within, directory_fd, open_regular_at, read_file
+from frontier._files import (
+    assert_non_symlink_dir,
+    assert_path_within,
+    directory_fd,
+    open_regular_at,
+    read_file,
+)
 from frontier.safety.budget import CompetitionCaps, ModelPricing
 
 BACKENDS = ("mock", "replay", "gemini-api", "ollama", "openai-compatible")
 SEARCH_BACKENDS = ("local", "searxng", "keenable-public", "keenable", "tavily", "google-grounding")
 BEATS = ("auto", "politics", "markets", "culture", "law", "science", "tech", "general")
+MODES = ("stateless", "evolving")
 THINKING_LEVELS = frozenset({"minimal", "low", "medium", "high"})
 DEFAULT_GEMINI_HOST = "generativelanguage.googleapis.com"
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434/v1/chat/completions"
@@ -140,6 +147,8 @@ class FrontierConfig:
     site_dir: Path = Path("site")
     voice: str = "frontier"
     beat: str = "auto"
+    mode: str = "stateless"
+    memory_dir: Path | None = None
     profile_path: Path | None = None
     subscription_dir: Path | None = None
     monthly_hard_cap_usd: float = 70.0
@@ -172,6 +181,29 @@ class FrontierConfig:
             raise ValueError("Unknown FRONTIER_SEARCH_BACKEND")
         if self.beat not in BEATS:
             raise ValueError(f"Unknown FRONTIER_BEAT (choose from {BEATS})")
+        if self.mode not in MODES:
+            raise ValueError(f"Unknown FRONTIER_MODE (choose from {MODES})")
+        if self.memory_dir is not None:
+            raw_mem = Path(self.memory_dir)
+            if ".." in raw_mem.parts:
+                raise ValueError("Parent traversal in memory_dir")
+            mem_candidate = raw_mem if raw_mem.is_absolute() else (raw_root / raw_mem)
+            mem_path = assert_non_symlink_dir(mem_candidate)
+            if not raw_mem.is_absolute():
+                mem_path = assert_path_within(mem_path, raw_root)
+            if mem_path == root or any(
+                mem_path.is_relative_to(other) or other.is_relative_to(mem_path)
+                for other in (self.output_dir, self.traces_dir, self.site_dir)
+            ):
+                raise ValueError("memory_dir must be separate from workspace root, output, traces, and site")
+            object.__setattr__(self, "memory_dir", mem_path)
+        elif self.mode == "evolving":
+            default_mem = assert_non_symlink_dir(self.state_dir / "memory")
+            if default_mem == root or any(
+                default_mem.is_relative_to(other) or other.is_relative_to(default_mem)
+                for other in (self.output_dir, self.traces_dir, self.site_dir)
+            ):
+                raise ValueError("memory_dir must be separate from workspace root, output, traces, and site")
         if not MODEL_NAME.fullmatch(self.model):
             raise ValueError("Invalid GEMINI_MODEL identifier")
         if self.thinking_level is None and self.thinking_budget is None:
@@ -265,6 +297,8 @@ class FrontierConfig:
                                          get("FRONTIER_ALLOWED_DOMAINS", DEFAULT_GEMINI_HOST).split(",") if domain.strip()),
             "reviewer_name": get("FRONTIER_REVIEWER_NAME", "Human Editor"),
             "beat": (get("FRONTIER_BEAT", "auto") or "auto").strip().lower(),
+            "mode": (get("FRONTIER_MODE", "stateless") or "stateless").strip().lower(),
+            "memory_dir": Path(get("FRONTIER_MEMORY_DIR")) if get("FRONTIER_MEMORY_DIR") else None,
         }
         for name, default, parse in (
             ("max_run_cost_usd", 1.0, float), ("max_total_cost_usd", 35.0, float),
@@ -293,6 +327,12 @@ class FrontierConfig:
             per_topic_cap_usd=self.per_topic_cap_usd,
             drmax_subcap_usd=self.drmax_subcap_usd,
         )
+
+    @property
+    def effective_memory_dir(self) -> Path | None:
+        if self.mode != "evolving":
+            return None
+        return self.memory_dir if self.memory_dir is not None else (self.state_dir / "memory")
 
     def workspace_path(self, path: Path) -> Path:
         return assert_path_within(path, self.workspace_root)

@@ -402,9 +402,10 @@ def prove_inflight_kill(
         pre_trip_ns = time.monotonic_ns()
 
         # Trigger genuine second-process `frontier kill` with a prefix-first correlation nonce
-        # (sanitized & length-bounded identically to KillSwitch.trip so redaction/512B cap cannot truncate it).
+        # bounded strictly in UTF-8 bytes (<240B) so multi-byte Unicode never hits KillSwitch.trip's 512B slice.
         kill_nonce = uuid4().hex[:12]
-        clean_reason = redact_secrets((reason or "").strip() or "Mid-flight demo abort")[:240]
+        raw_clean_reason = redact_secrets((reason or "").strip() or "Mid-flight demo abort")
+        clean_reason = raw_clean_reason.encode("utf-8")[:240].decode("utf-8", errors="ignore").strip()
         effective_reason = f"[nonce={kill_nonce}] {clean_reason}"
         kill_cmd = _isolated_kill_cmd(
             root,

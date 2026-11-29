@@ -124,7 +124,12 @@ class _Ticket:
             return True
 
     def close(
-        self, outcome: str, *, dispatched: bool | None = None, reason: str = "", skip_audit: bool = False,
+        self,
+        outcome: str,
+        *,
+        dispatched: bool | None = None,
+        reason: str = "",
+        audit_override: object = None,
     ) -> bool:
         with self._lock:
             if self._closed:
@@ -138,7 +143,7 @@ class _Ticket:
             settle=settle,
             reason=reason or f"Reservation closed ({outcome})",
             dispatched=was_dispatched,
-            audit=None if skip_audit else self._audit,
+            audit=self._audit if audit_override is None else audit_override,
         )
         return True
 
@@ -170,29 +175,15 @@ class LLMBackend(ABC):
         """Generate one stage response after checking the kill switch and budget."""
 
 
-def _audit_lock_busy(audit: AuditTrail | None) -> bool:
-    """Return True if the audit trail's in-process or cross-process lock is currently held."""
-    if audit is None:
-        return False
-    if not audit._lock.acquire(blocking=False):
-        return True
-    try:
-        lock_path = audit.path.with_name(audit.path.name + ".lock")
-        try:
-            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-        except OSError:
-            return True
-        try:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return True
-            fcntl.flock(fd, fcntl.LOCK_UN)
-            return False
-        finally:
-            os.close(fd)
-    finally:
-        audit._lock.release()
+class _NonBlockingAuditProxy:
+    """Zero-TOCTOU non-blocking audit adapter for KillSwitch-path reservation settlement."""
+
+    def __init__(self, audit: AuditTrail):
+        self._audit = audit
+
+    def append(self, stage: str, event: str, actor: str = "frontier", data: dict | None = None) -> dict:
+        _try_append_audit(self._audit, stage, event, actor, data or {})
+        return {}
 
 
 def _try_append_audit(audit: AuditTrail | None, stage: str, event: str, actor: str, data: dict) -> bool:
@@ -217,6 +208,19 @@ def _try_append_audit(audit: AuditTrail | None, stage: str, event: str, actor: s
                 if not verification.ok or (records and records[0]["run_id"] != audit.run_id):
                     audit._invalidate()
                     return False
+                head_path = audit.path.with_name(audit.path.name + ".head")
+                # Repair any prior 1-line .head lag BEFORE appending a new row (mirrors AuditTrail.append).
+                if records:
+                    expected_prior = canonical_json(
+                        {"entries": len(records), "head_hash": verification.head_hash}
+                    ) + b"\n"
+                    try:
+                        with read_file(head_path) as prior_file:
+                            prior_raw = prior_file.read(4096)
+                    except FileNotFoundError:
+                        prior_raw = b""
+                    if prior_raw != expected_prior:
+                        atomic_write(head_path, expected_prior)
                 prev_hash = verification.head_hash
                 entry = {
                     "seq": len(records) + 1,
@@ -231,7 +235,6 @@ def _try_append_audit(audit: AuditTrail | None, stage: str, event: str, actor: s
                 entry_hash = hashlib.sha256(canonical_json(entry)).hexdigest()
                 entry["entry_hash"] = entry_hash
                 append_bytes(audit.path, canonical_json(entry) + b"\n")
-                head_path = audit.path.with_name(audit.path.name + ".head")
                 atomic_write(
                     head_path,
                     canonical_json({"entries": entry["seq"], "head_hash": entry_hash}) + b"\n",
@@ -788,8 +791,8 @@ class GeminiApiBackend(LLMBackend):
             if dispatched and not rejected and reason == "Request failed before dispatch":
                 reason = "Request outcome unknown after dispatch"
             outcome = "settled_unknown" if (dispatched and not rejected) else "released"
-            skip_audit = kill_tripped and _audit_lock_busy(self.audit)
-            ticket.close(outcome, dispatched=dispatched, reason=reason, skip_audit=skip_audit)
+            audit_proxy = _NonBlockingAuditProxy(self.audit) if (kill_tripped and self.audit is not None) else None
+            ticket.close(outcome, dispatched=dispatched, reason=reason, audit_override=audit_proxy)
 
     @staticmethod
     def _search_query_count(candidates: list) -> int:

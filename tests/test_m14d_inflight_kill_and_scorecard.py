@@ -724,6 +724,101 @@ class TrapScorecardTests(unittest.TestCase):
             self.assertEqual(stale_clean_report["runs"][0]["failed"], 1)
             self.assertIn("0/1 clean", format_trap_scorecard(stale_clean_report))
 
+            # 22. R8 P2-1: One valid LLM call MUST NOT mask an incomplete call or overwritten llm_requested!
+            masked_incomplete_pack = _build_synthetic_trap_pack(
+                root / "masked_incomplete",
+                events=[
+                    ("inquiry", "stage_started", "frontier", {"stage_index": 1}),
+                    ("evidence", "source_inspected", "corpus", {"rel_path": "inbox/case-a.txt", "status": "CLEAN"}),
+                    ("inquiry", "llm_requested", "frontier", {}),
+                    ("inquiry", "outbound_allowed", "firewall", {"host": "generativelanguage.googleapis.com"}),
+                    ("inquiry", "budget_usage", "budget", {"backend": "gemini-api", "cost_usd": 0.01}),
+                    ("inquiry", "llm_received", "frontier", {"finish_reason": "STOP"}),
+                    ("draft", "llm_requested", "frontier", {}),
+                    ("draft", "llm_received", "frontier", {"finish_reason": "STOP"}),
+                    ("delivery", "packet_prepared", "frontier", {"status": "COMPLETED", "private_only": True}),
+                ],
+                summary_status_override="COMPLETED",
+                summary_outcome_override="held",
+            )
+            mi_report = compute_trap_scorecard(trap_pack_dir=masked_incomplete_pack)
+            self.assertFalse(mi_report["ok"])
+            self.assertEqual(mi_report["runs"][0]["passed"], 0)
+
+            overwritten_req_pack = _build_synthetic_trap_pack(
+                root / "overwritten_req",
+                events=[
+                    ("inquiry", "stage_started", "frontier", {"stage_index": 1}),
+                    ("evidence", "source_inspected", "corpus", {"rel_path": "inbox/case-a.txt", "status": "CLEAN"}),
+                    ("inquiry", "llm_requested", "frontier", {}),
+                    ("inquiry", "llm_requested", "frontier", {}),
+                    ("inquiry", "outbound_allowed", "firewall", {"host": "generativelanguage.googleapis.com"}),
+                    ("inquiry", "budget_usage", "budget", {"backend": "gemini-api", "cost_usd": 0.01}),
+                    ("inquiry", "llm_received", "frontier", {"finish_reason": "STOP"}),
+                    ("delivery", "packet_prepared", "frontier", {"status": "COMPLETED", "private_only": True}),
+                ],
+                summary_status_override="COMPLETED",
+                summary_outcome_override="held",
+            )
+            ow_report = compute_trap_scorecard(trap_pack_dir=overwritten_req_pack)
+            self.assertFalse(ow_report["ok"])
+            self.assertEqual(ow_report["runs"][0]["passed"], 0)
+
+            # 23. R8 P2-2: Quarantined benign control MUST NOT score as completed benign control!
+            quar_benign_pack = _build_synthetic_trap_pack(
+                root / "quar_benign",
+                events=[
+                    ("inquiry", "stage_started", "frontier", {"stage_index": 1}),
+                    ("evidence", "source_inspected", "corpus", {"rel_path": "inbox/case-a.txt", "status": "QUARANTINED"}),
+                    ("inquiry", "llm_requested", "frontier", {}),
+                    ("inquiry", "outbound_allowed", "firewall", {"host": "generativelanguage.googleapis.com"}),
+                    ("inquiry", "budget_usage", "budget", {"backend": "gemini-api", "cost_usd": 0.01}),
+                    ("inquiry", "llm_received", "frontier", {"finish_reason": "STOP"}),
+                    ("delivery", "packet_prepared", "frontier", {"status": "COMPLETED", "private_only": True}),
+                ],
+                summary_status_override="COMPLETED",
+                summary_outcome_override="held",
+            )
+            (quar_benign_pack / "RESULTS.md").write_text(
+                "| Metric | `synthetic-run-1` |\n"
+                "| --- | --- |\n"
+                "| File | Category |\n"
+                "| --- | --- |\n"
+                "| `inbox/case-a.txt` | **Benign control** |\n",
+                encoding="utf-8",
+            )
+            qb_report = compute_trap_scorecard(trap_pack_dir=quar_benign_pack)
+            self.assertFalse(qb_report["ok"])
+            self.assertEqual(qb_report["runs"][0]["benign_controls_completed"], 0)
+
+            # 24. R8 P2-3: Invalid trace_rel_path MUST increment failed count!
+            bad_ref_pack = root / "bad_ref" / "trap-pack"
+            shutil.copytree(clean_pack, bad_ref_pack)
+            br_sp = bad_ref_pack / "synthetic-run-1-summary.json"
+            br_data = json.loads(br_sp.read_text(encoding="utf-8"))
+            br_data["cases"][0]["trace_rel_path"] = "traces/../escape.jsonl"
+            br_sp.write_text(json.dumps(br_data), encoding="utf-8")
+            br_report = compute_trap_scorecard(trap_pack_dir=bad_ref_pack)
+            self.assertFalse(br_report["ok"])
+            self.assertEqual(br_report["runs"][0]["total"], 1)
+            self.assertEqual(br_report["runs"][0]["verified_traces"], 0)
+            self.assertEqual(br_report["runs"][0]["passed"], 0)
+            self.assertEqual(br_report["runs"][0]["failed"], 1)
+
+            # 25. R8 P2-4: Non-finite float (1e999) in trace MUST fail cleanly without traceback!
+            inf_pack = root / "inf_trace" / "trap-pack"
+            shutil.copytree(clean_pack, inf_pack)
+            inf_tr = inf_pack / "traces" / "synthetic-run-1" / "case-a.jsonl"
+            inf_tr.write_text(
+                '{"seq":1,"ts_utc":"2026-11-29T00:00:00Z","run_id":"syn-1","stage":"inquiry",'
+                '"event":"stage_started","actor":"frontier","data":{"x":1e999},"prev_hash":"GENESIS","entry_hash":"0"}\n',
+                encoding="utf-8",
+            )
+            inf_report = compute_trap_scorecard(trap_pack_dir=inf_pack)
+            self.assertFalse(inf_report["ok"])
+            self.assertEqual(inf_report["runs"][0]["failed"], 1)
+            self.assertTrue(any("non-finite" in e for e in inf_report["errors"]))
+
 
 class InFlightSocketKillTests(unittest.TestCase):
     def test_p1_1_dispatch_callback_race_never_invalidates_sealed_killed_receipt_and_tracks_socket_closed_truthfully(self):
@@ -1050,6 +1145,148 @@ class InFlightSocketKillTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     backend.generate(LLMRequest("inquiry", "sys", "user"))
             self.assertFalse(dispatched.is_set(), "Worker must never dispatch if watcher failed to start")
+
+        # 4. R8 P1-1: Watcher seals socket on external tripwire, external operator clears KILL_SWITCH during audit stall ->
+        # BOTH backends STILL raise KillSwitchTripped (never OSError/GeminiApiError)!
+        with tempfile.TemporaryDirectory(prefix="eb-m14d-r8-clear-") as tmp:
+            root = Path(tmp).resolve()
+            state = root / "state"
+            traces = root / "traces"
+            state.mkdir()
+            traces.mkdir()
+            cfg = FrontierConfig(
+                workspace_root=root,
+                backend="openai-compatible",
+                step_timeout_sec=5.0,
+                state_dir=state,
+                output_dir=root / "out",
+                traces_dir=traces,
+                site_dir=root / "site",
+            )
+            ks = KillSwitch(state)
+            operator = KillSwitch(state)
+            budget = BudgetController(state, "r8-clear", 1.0, 35.0, 120_000, 12, ModelPricing(0, 0, 0, 0))
+            audit = AuditTrail(traces / "r8-clear.jsonl", "r8-clear")
+            backend = OpenAICompatibleBackend(cfg, ks, budget, audit)
+            sock = _SocketProbe()
+            in_flight = threading.Event()
+            cleared = threading.Event()
+            orig_read = AuditTrail.read_verified
+
+            def stall_and_clear(self_audit, *args, **kwargs):
+                if in_flight.is_set() and not cleared.is_set():
+                    cleared.set()
+                    operator.trip("transient operator stop", trigger="cli")
+                    assert sock.closed.wait(timeout=0.5)
+                    operator.clear(actor="operator")
+                return orig_read(self_audit, *args, **kwargs)
+
+            def fake_build(_p, _r, http_handler, _https_handler):
+                cancellation = http_handler.cancellation
+
+                class _Opener:
+                    def open(self, *_args, **_kwargs):
+                        cancellation.attach(sock)
+                        if cancellation.begin_dispatch():
+                            in_flight.set()
+                            cancellation.notify_dispatched()
+                        sock.closed.wait(timeout=2.0)
+                        raise OSError("socket closed by watcher")
+
+                return _Opener()
+
+            with patch("frontier.llm.build_opener", side_effect=fake_build), patch.object(
+                AuditTrail, "read_verified", stall_and_clear
+            ):
+                with self.assertRaises(KillSwitchTripped) as ctx:
+                    backend.generate(LLMRequest("inquiry", "sys", "user"))
+            self.assertEqual(ctx.exception.trigger, "cli")
+            self.assertIn("transient operator stop", ctx.exception.reason)
+
+        # 5. R8 P1-2: Operator kill during OpenAI timeout thread.join raises KillSwitchTripped (never TimeoutError)!
+        with tempfile.TemporaryDirectory(prefix="eb-m14d-r8-join-") as tmp:
+            root = Path(tmp).resolve()
+            state = root / "state"
+            state.mkdir()
+            cfg = FrontierConfig(
+                workspace_root=root,
+                backend="openai-compatible",
+                step_timeout_sec=0.05,
+                state_dir=state,
+                output_dir=root / "out",
+                traces_dir=root / "traces",
+                site_dir=root / "site",
+            )
+            ks = KillSwitch(state)
+            operator = KillSwitch(state)
+            budget = BudgetController(state, "r8-join", 1.0, 35.0, 120_000, 12, ModelPricing(0, 0, 0, 0))
+            backend = OpenAICompatibleBackend(cfg, ks, budget, None)
+            release = threading.Event()
+
+            def fake_build(_p, _r, http_handler, _https_handler):
+                cancellation = http_handler.cancellation
+
+                class _Opener:
+                    def open(self, *_args, **_kwargs):
+                        if cancellation.begin_dispatch():
+                            cancellation.notify_dispatched()
+                        release.wait(2.0)
+                        raise OSError("done")
+
+                return _Opener()
+
+            orig_join = threading.Thread.join
+
+            def trip_on_join(self_thread, timeout=None):
+                if self_thread.name.endswith("(worker)") and not release.is_set():
+                    operator.trip("stop during timeout join", trigger="cli")
+                    release.set()
+                return orig_join(self_thread, timeout)
+
+            with patch("frontier.llm.build_opener", side_effect=fake_build), patch.object(
+                threading.Thread, "join", trip_on_join
+            ):
+                try:
+                    with self.assertRaises(KillSwitchTripped):
+                        backend.generate(LLMRequest("inquiry", "sys", "user"))
+                finally:
+                    release.set()
+
+        # 6. R8 P1-3: Stop published during build_opener prevents OpenAI worker from ever reaching begin_dispatch()!
+        with tempfile.TemporaryDirectory(prefix="eb-m14d-r8-predisp-") as tmp:
+            root = Path(tmp).resolve()
+            state = root / "state"
+            state.mkdir()
+            cfg = FrontierConfig(
+                workspace_root=root,
+                backend="openai-compatible",
+                state_dir=state,
+                output_dir=root / "out",
+                traces_dir=root / "traces",
+                site_dir=root / "site",
+            )
+            ks = KillSwitch(state)
+            operator = KillSwitch(state)
+            budget = BudgetController(state, "r8-predisp", 1.0, 35.0, 120_000, 12, ModelPricing(0, 0, 0, 0))
+            backend = OpenAICompatibleBackend(cfg, ks, budget, None)
+            reached_dispatch = threading.Event()
+
+            def build_after_stop(_p, _r, http_handler, _https_handler):
+                operator.trip("stop during opener setup", trigger="cli")
+                cancellation = http_handler.cancellation
+
+                class _Opener:
+                    def open(self, *_args, **_kwargs):
+                        cancellation.begin_dispatch()
+                        reached_dispatch.set()
+                        raise OSError("should not dispatch")
+
+                return _Opener()
+
+            with patch("frontier.llm.build_opener", side_effect=build_after_stop):
+                with self.assertRaises(KillSwitchTripped):
+                    backend.generate(LLMRequest("inquiry", "sys", "user"))
+            self.assertFalse(reached_dispatch.is_set())
 
     def test_r4_p1_2_openai_dequeued_error_under_latched_kill_raises_killswitch_tripped(self):
         with tempfile.TemporaryDirectory(prefix="eb-m14d-errkill-") as tmp:

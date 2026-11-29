@@ -249,8 +249,21 @@ def _try_append_audit(audit: AuditTrail | None, stage: str, event: str, actor: s
         audit._lock.release()
 
 
-def _is_killswitch_tripped_readonly(killswitch: KillSwitch, checkpoint: int) -> bool:
-    """Read-only trip detection that NEVER mutates or latches killswitch._event/_last."""
+def _read_killswitch_trip_readonly(killswitch: KillSwitch, checkpoint: int) -> tuple[str, str, str] | None:
+    """Read-only trip detection returning (reason, trigger, ts_utc) without mutating killswitch._event/_last."""
+    if (
+        hasattr(killswitch, "_lock")
+        and hasattr(killswitch, "_event")
+        and hasattr(killswitch, "_generation")
+        and hasattr(killswitch, "_persisted_trip")
+    ):
+        with killswitch._lock:
+            if killswitch._last and (killswitch._event.is_set() or checkpoint != killswitch._generation):
+                return (killswitch._last.reason, killswitch._last.trigger, killswitch._last.ts_utc)
+        trip = killswitch._persisted_trip()
+        if trip is not None:
+            return (trip.reason, trip.trigger, trip.ts_utc)
+        return None
     if (
         hasattr(killswitch, "_lock")
         and hasattr(killswitch, "_event")
@@ -259,14 +272,16 @@ def _is_killswitch_tripped_readonly(killswitch: KillSwitch, checkpoint: int) -> 
     ):
         with killswitch._lock:
             if killswitch._last and (killswitch._event.is_set() or checkpoint != killswitch._generation):
-                return True
-        tripped, _ = killswitch.tripwire_status()
-        return tripped
+                return (killswitch._last.reason, killswitch._last.trigger, killswitch._last.ts_utc)
+        tripped, reason = killswitch.tripwire_status()
+        if tripped:
+            return (reason or "Filesystem tripwire exists", "filesystem", utc_now())
+        return None
     try:
         killswitch.assert_alive("watcher", "socket watch", since=checkpoint)
-        return False
-    except KillSwitchTripped:
-        return True
+        return None
+    except KillSwitchTripped as error:
+        return (error.reason, error.trigger, error.ts_utc)
 
 
 def _has_transient_exclusive_tripwire(killswitch: KillSwitch) -> bool:
@@ -283,9 +298,15 @@ def _has_transient_exclusive_tripwire(killswitch: KillSwitch) -> bool:
 
 
 def _assert_alive_settled(
-    killswitch: KillSwitch, stage: str, action: str, checkpoint: int, *, settle_sec: float = 0.15,
+    killswitch: KillSwitch,
+    stage: str,
+    action: str,
+    checkpoint: int,
+    *,
+    cancellation: "_Cancellation | None" = None,
+    settle_sec: float = 0.15,
 ) -> None:
-    """Verify killswitch without latching a transient st_nlink==2 exclusive-write window as a bad tripwire."""
+    """Verify killswitch without latching transient st_nlink==2 writes or losing a watcher-observed kill."""
     if (
         hasattr(killswitch, "_lock")
         and hasattr(killswitch, "_event")
@@ -297,18 +318,25 @@ def _assert_alive_settled(
                 killswitch.assert_alive(stage, action, since=checkpoint)
                 return
         tripped, reason = killswitch.tripwire_status()
-        if not tripped:
-            return
-        if reason == "unreadable or symlink tripwire" and _has_transient_exclusive_tripwire(killswitch):
-            deadline = time.monotonic() + settle_sec
-            while time.monotonic() < deadline:
-                time.sleep(0.002)
-                tripped, reason = killswitch.tripwire_status()
-                if not tripped or reason != "unreadable or symlink tripwire":
-                    break
-                if not _has_transient_exclusive_tripwire(killswitch):
-                    break
+        if tripped:
+            if reason == "unreadable or symlink tripwire" and _has_transient_exclusive_tripwire(killswitch):
+                deadline = time.monotonic() + settle_sec
+                while time.monotonic() < deadline:
+                    time.sleep(0.002)
+                    tripped, reason = killswitch.tripwire_status()
+                    if not tripped or reason != "unreadable or symlink tripwire":
+                        break
+                    if not _has_transient_exclusive_tripwire(killswitch):
+                        break
+            killswitch.assert_alive(stage, action, since=checkpoint)
+        captured = cancellation.get_watcher_trip() if cancellation is not None else None
+        if captured is not None:
+            raise KillSwitchTripped(captured[0], captured[1], captured[2], stage, action)
+        return
     killswitch.assert_alive(stage, action, since=checkpoint)
+    captured = cancellation.get_watcher_trip() if cancellation is not None else None
+    if captured is not None:
+        raise KillSwitchTripped(captured[0], captured[1], captured[2], stage, action)
 
 
 def _start_kill_socket_watcher(
@@ -318,12 +346,33 @@ def _start_kill_socket_watcher(
     stop = threading.Event()
 
     def _watch():
-        while not stop.wait(0.01):
+        while True:
             try:
-                if _is_killswitch_tripped_readonly(killswitch, checkpoint):
+                trip = _read_killswitch_trip_readonly(killswitch, checkpoint)
+                if trip is not None:
+                    cancellation.record_watcher_trip(*trip)
                     cancellation.seal()
+                    if (
+                        trip[1] == "filesystem"
+                        and trip[0] == "unreadable or symlink tripwire"
+                        and _has_transient_exclusive_tripwire(killswitch)
+                    ):
+                        deadline = time.monotonic() + 0.15
+                        while not stop.is_set() and time.monotonic() < deadline:
+                            time.sleep(0.002)
+                            settled = _read_killswitch_trip_readonly(killswitch, checkpoint)
+                            if settled is None:
+                                break
+                            if not (
+                                settled[1] == "filesystem"
+                                and settled[0] == "unreadable or symlink tripwire"
+                            ):
+                                cancellation.record_watcher_trip(*settled)
+                                break
                     return
             except Exception:
+                return
+            if stop.wait(0.01):
                 return
 
     watcher = threading.Thread(target=_watch, name="frontier-kill-watch", daemon=True)
@@ -339,8 +388,17 @@ class _Cancellation:
         self._sealed = False
         self._socket: socket.socket | None = None
         self._socket_closed = False
+        self._watcher_trip: tuple[str, str, str] | None = None
         self.dispatched = False
         self.dispatch_started_ns: int | None = None
+
+    def record_watcher_trip(self, reason: str, trigger: str, ts_utc: str) -> None:
+        with self._lock:
+            self._watcher_trip = (reason, trigger, ts_utc)
+
+    def get_watcher_trip(self) -> tuple[str, str, str] | None:
+        with self._lock:
+            return self._watcher_trip
 
     @property
     def cancelled(self) -> bool:
@@ -650,6 +708,12 @@ class GeminiApiBackend(LLMBackend):
 
         def request_worker():
             try:
+                trip = _read_killswitch_trip_readonly(self.killswitch, checkpoint)
+                if trip is not None:
+                    cancellation.record_watcher_trip(*trip)
+                    cancellation.seal()
+                    result.put((False, OSError("Request cancelled before dispatch")))
+                    return
                 if not self._tracks_dispatch:
                     if cancellation.begin_dispatch():
                         cancellation.notify_dispatched()
@@ -659,7 +723,7 @@ class GeminiApiBackend(LLMBackend):
                 result.put((False, error))
 
         # R2 P2 #6: Verify killswitch and deadline BEFORE starting worker thread so dispatched stays False.
-        _assert_alive_settled(self.killswitch, request.stage, "Gemini request", checkpoint)
+        _assert_alive_settled(self.killswitch, request.stage, "Gemini request", checkpoint, cancellation=cancellation)
         if end_deadline - time.monotonic() <= 0:
             raise StageDeadlineExceeded(request.stage, False, 1)
 
@@ -669,28 +733,46 @@ class GeminiApiBackend(LLMBackend):
         dispatch_logged = False
         try:
             watch_stop, watcher = _start_kill_socket_watcher(self.killswitch, checkpoint, cancellation)
+            _assert_alive_settled(
+                self.killswitch, request.stage, "Gemini request", checkpoint, cancellation=cancellation,
+            )
             worker = threading.Thread(target=request_worker, name="frontier-gemini", daemon=True)
             worker.start()
             while True:
-                _assert_alive_settled(self.killswitch, request.stage, "Gemini request", checkpoint)
+                _assert_alive_settled(
+                    self.killswitch, request.stage, "Gemini request", checkpoint, cancellation=cancellation,
+                )
                 if not dispatch_logged and cancellation.dispatch_event.is_set():
                     dispatch_logged = True
                     self._emit_dispatch_started(request.stage, url)
-                    _assert_alive_settled(self.killswitch, request.stage, "Gemini request", checkpoint)
+                    _assert_alive_settled(
+                        self.killswitch, request.stage, "Gemini request", checkpoint, cancellation=cancellation,
+                    )
                 remaining = end_deadline - time.monotonic()
                 if remaining <= 0:
-                    _assert_alive_settled(self.killswitch, request.stage, "Gemini request", checkpoint)
+                    _assert_alive_settled(
+                        self.killswitch, request.stage, "Gemini request", checkpoint, cancellation=cancellation,
+                    )
                     dispatched = cancellation.seal()
+                    if worker.is_alive():
+                        worker.join(timeout=0.05)
+                    _assert_alive_settled(
+                        self.killswitch, request.stage, "Gemini request", checkpoint, cancellation=cancellation,
+                    )
                     raise StageDeadlineExceeded(request.stage, dispatched, 1)
                 try:
                     ok, value = result.get(timeout=min(_POLL_SECONDS, remaining))
                 except Empty:
                     continue
-                _assert_alive_settled(self.killswitch, request.stage, "Gemini request", checkpoint)
+                _assert_alive_settled(
+                    self.killswitch, request.stage, "Gemini request", checkpoint, cancellation=cancellation,
+                )
                 if not dispatch_logged and cancellation.dispatch_event.is_set():
                     dispatch_logged = True
                     self._emit_dispatch_started(request.stage, url)
-                    _assert_alive_settled(self.killswitch, request.stage, "Gemini request", checkpoint)
+                    _assert_alive_settled(
+                        self.killswitch, request.stage, "Gemini request", checkpoint, cancellation=cancellation,
+                    )
                 if ok:
                     return value
                 if isinstance(value, HTTPError):
@@ -756,23 +838,27 @@ class GeminiApiBackend(LLMBackend):
                     )
                     break
                 except StageDeadlineExceeded as error:
+                    _assert_alive_settled(self.killswitch, request.stage, "Gemini request", checkpoint)
                     # M11 §3.8: Retry ONLY pre-dispatch (dispatched=False), once, with identical request & zero thinking downgrade!
                     rem_after = stage_deadline - time.monotonic()
                     if (not error.dispatched and timeout_retries == 0 and rem_after > 0):
-                        self.killswitch.assert_alive(request.stage, "retry Gemini request", since=checkpoint)
+                        _assert_alive_settled(self.killswitch, request.stage, "retry Gemini request", checkpoint)
                         timeout_retries += 1
                         if self.audit is not None:
                             self.audit.append(
                                 request.stage, "llm_retry", "llm", {"reason": "pre_dispatch_deadline"},
                             )
                         continue
+                    _assert_alive_settled(self.killswitch, request.stage, "Gemini request", checkpoint)
                     raise StageDeadlineExceeded(request.stage, error.dispatched, attempts) from None
                 except _GeminiHTTPError as error:
+                    _assert_alive_settled(self.killswitch, request.stage, "Gemini request", checkpoint)
                     if error.status not in _TRANSIENT_STATUS or http_retry == len(_RETRY_DELAYS):
                         raise
                     delay = min(_RETRY_DELAYS[http_retry], max(0.0, stage_deadline - time.monotonic()))
                     http_retry += 1
                     if delay <= 0:
+                        _assert_alive_settled(self.killswitch, request.stage, "Gemini request", checkpoint)
                         raise StageDeadlineExceeded(request.stage, False, attempts) from None
                     self._backoff(request.stage, checkpoint, delay)
         self.killswitch.assert_alive(request.stage, "process Gemini response", since=checkpoint)
@@ -1249,6 +1335,12 @@ class OpenAICompatibleBackend(LLMBackend):
 
             def worker():
                 try:
+                    trip = _read_killswitch_trip_readonly(self.killswitch, checkpoint)
+                    if trip is not None:
+                        cancellation.record_watcher_trip(*trip)
+                        cancellation.seal()
+                        result_q.put(("error", OSError("Request cancelled before dispatch")))
+                        return
                     with opener.open(http_req, timeout=self.config.step_timeout_sec) as response:
                         raw = response.read(_MAX_RESPONSE_BYTES + 1)
                     if len(raw) > _MAX_RESPONSE_BYTES:
@@ -1265,31 +1357,54 @@ class OpenAICompatibleBackend(LLMBackend):
             dispatch_logged = False
             try:
                 watch_stop, watcher = _start_kill_socket_watcher(self.killswitch, checkpoint, cancellation)
+                _assert_alive_settled(
+                    self.killswitch, request.stage, f"{self.backend} dispatch", checkpoint,
+                    cancellation=cancellation,
+                )
                 thread = threading.Thread(target=worker, daemon=True)
                 thread.start()
                 deadline = started + self.config.step_timeout_sec
                 while True:
-                    _assert_alive_settled(self.killswitch, request.stage, f"{self.backend} response", checkpoint)
+                    _assert_alive_settled(
+                        self.killswitch, request.stage, f"{self.backend} response", checkpoint,
+                        cancellation=cancellation,
+                    )
                     if not dispatch_logged and cancellation.dispatch_event.is_set():
                         dispatch_logged = True
                         _emit_dispatch_started()
-                        _assert_alive_settled(self.killswitch, request.stage, f"{self.backend} response", checkpoint)
+                        _assert_alive_settled(
+                            self.killswitch, request.stage, f"{self.backend} response", checkpoint,
+                            cancellation=cancellation,
+                        )
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
-                        _assert_alive_settled(self.killswitch, request.stage, f"{self.backend} response", checkpoint)
+                        _assert_alive_settled(
+                            self.killswitch, request.stage, f"{self.backend} response", checkpoint,
+                            cancellation=cancellation,
+                        )
                         cancellation.seal()
                         if thread.is_alive():
                             thread.join(timeout=0.05)
+                        _assert_alive_settled(
+                            self.killswitch, request.stage, f"{self.backend} response", checkpoint,
+                            cancellation=cancellation,
+                        )
                         raise TimeoutError(f"{self.backend} request timed out")
                     try:
                         kind, value = result_q.get(timeout=min(_OPENAI_POLL_SECONDS, remaining))
                     except Empty:
                         continue
-                    _assert_alive_settled(self.killswitch, request.stage, f"{self.backend} response", checkpoint)
+                    _assert_alive_settled(
+                        self.killswitch, request.stage, f"{self.backend} response", checkpoint,
+                        cancellation=cancellation,
+                    )
                     if not dispatch_logged and cancellation.dispatch_event.is_set():
                         dispatch_logged = True
                         _emit_dispatch_started()
-                        _assert_alive_settled(self.killswitch, request.stage, f"{self.backend} response", checkpoint)
+                        _assert_alive_settled(
+                            self.killswitch, request.stage, f"{self.backend} response", checkpoint,
+                            cancellation=cancellation,
+                        )
                     break
             except KillSwitchTripped:
                 dispatched, socket_closed = cancellation.seal_with_status()

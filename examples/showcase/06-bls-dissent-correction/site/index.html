@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Frontier — Static Broadsheet Edition</title>
+<style>
+:root{
+  --font-display:"Playfair Display","Iowan Old Style","Palatino Linotype",Georgia,serif;
+  --font-editorial:"Newsreader","Source Serif 4",Georgia,"Times New Roman",serif;
+  --font-ui:"IBM Plex Sans",-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
+  --font-mono:"IBM Plex Mono",ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace;
+  --paper-canvas:#F7F4EC;--paper-surface:#FFFDF8;--paper-rule:#D6CFC0;--paper-rule-strong:#1A1917;
+  --ink-primary:#141413;--ink-secondary:#47443E;--ink-muted:#6E6A61;--editorial-red:#B81D24;
+  --verified-green:#166534;--verified-bg:#E6F4EA;--amber-ink:#9A5B00;--amber-bg:#FEF3C7;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper-canvas);color:var(--ink-primary);font:18px/1.68 var(--font-editorial)}
+.page{max-width:860px;margin:0 auto;padding:28px 20px 64px}
+.masthead{border-top:3px solid var(--paper-rule-strong);border-bottom:1px solid var(--paper-rule-strong);padding:16px 0;margin-bottom:28px;display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:10px}
+.masthead h1{margin:0;font-family:var(--font-display);font-size:clamp(2rem,4.5vw,3rem);letter-spacing:-0.02em}
+.kicker{font-family:var(--font-ui);font-size:.76rem;text-transform:uppercase;letter-spacing:.12em;color:var(--editorial-red);font-weight:700}
+.banner{font-family:var(--font-mono);font-size:.78rem;background:var(--paper-surface);border:1px solid var(--paper-rule);border-left:4px solid var(--editorial-red);padding:8px 12px;margin-bottom:22px;color:var(--ink-secondary)}
+.card{background:var(--paper-surface);border:1px solid var(--paper-rule);padding:22px 24px;margin-bottom:18px}
+.card h2{margin:0 0 8px;font-family:var(--font-display);font-size:1.55rem;line-height:1.2}
+.card h2 a{color:var(--ink-primary);text-decoration:none}
+.card h2 a:hover{color:var(--editorial-red);text-decoration:underline}
+.deck{font-size:1.15rem;color:var(--ink-secondary);font-style:italic;margin:0 0 14px}
+.meta{font-family:var(--font-mono);font-size:.8rem;color:var(--ink-muted);margin:0 0 14px}
+.pill{display:inline-block;padding:2px 8px;border-radius:3px;font-family:var(--font-mono);font-size:.74rem;font-weight:700;background:var(--verified-bg);color:var(--verified-green)}
+.pill-warn{background:var(--amber-bg);color:var(--amber-ink)}
+article.prose{background:var(--paper-surface);border:1px solid var(--paper-rule);padding:28px 32px}
+article.prose h1{font-family:var(--font-display);font-size:clamp(1.9rem,4vw,2.6rem);line-height:1.15;margin:0 0 10px}
+article.prose p{margin:0 0 1.15em}
+details.provenance{margin-top:20px;background:var(--paper-surface);border:1px solid var(--paper-rule);padding:14px 18px}
+details.provenance summary{cursor:pointer;font-family:var(--font-ui);font-weight:700;font-size:.9rem;color:var(--ink-primary)}
+.quote-list{list-style:none;padding:0;margin:12px 0 0}
+.quote-list li{border-top:1px solid var(--paper-rule);padding:10px 0;font-size:.92rem}
+.quote-list blockquote{margin:4px 0;padding-left:12px;border-left:3px solid var(--verified-green);color:var(--ink-secondary)}
+/* Zero-JS Reader Galley <-> Editor's X-Ray pure CSS toggle */
+.xray-checkbox{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}
+.xray-switch{display:inline-flex;align-items:center;gap:8px;cursor:pointer;user-select:none;font-family:var(--font-mono);font-size:.78rem;font-weight:700;padding:6px 12px;border:1px solid var(--paper-rule-strong);border-radius:4px;background:var(--paper-surface);color:var(--ink-primary)}
+.xray-switch .xray-dot{width:10px;height:10px;border-radius:50%;background:var(--ink-muted);display:inline-block}
+.xray-switch .lbl-xray{display:none}
+#eb-xray-toggle:focus-visible ~ .masthead .xray-switch{outline:2px solid var(--editorial-red);outline-offset:2px}
+#eb-xray-toggle:checked ~ .masthead .xray-switch{background:var(--paper-rule-strong);color:var(--paper-surface)}
+#eb-xray-toggle:checked ~ .masthead .xray-switch .xray-dot{background:#22C55E}
+#eb-xray-toggle:checked ~ .masthead .xray-switch .lbl-reader{display:none}
+#eb-xray-toggle:checked ~ .masthead .xray-switch .lbl-xray{display:inline}
+.xray-only,.xray-badge{display:none}
+#eb-xray-toggle:checked ~ .xray-only,#eb-xray-toggle:checked ~ * .xray-only{display:block}
+#eb-xray-toggle:checked ~ * .xray-badge{display:inline-block;margin-right:8px;padding:1px 7px;border-radius:3px;font-family:var(--font-mono);font-size:.72rem;font-weight:700;vertical-align:baseline}
+#eb-xray-toggle:checked ~ article.prose .xray-para{padding:8px 12px;margin:0 0 1.15em;border-left:4px solid var(--paper-rule);border-radius:0 4px 4px 0}
+#eb-xray-toggle:checked ~ article.prose .xray-evidence{border-left-color:var(--verified-green);background:rgba(22,101,52,.04)}
+#eb-xray-toggle:checked ~ article.prose .xray-inference{border-left-color:var(--amber-ink);background:rgba(154,91,0,.05)}
+#eb-xray-toggle:checked ~ article.prose .xray-standpoint{border-left-color:var(--editorial-red);background:rgba(184,29,36,.04)}
+#eb-xray-toggle:checked ~ article.prose .xray-unsourced-assertion{border-left-color:var(--editorial-red);background:rgba(184,29,36,.06)}
+#eb-xray-toggle:checked ~ article.prose .xray-sent{display:inline;padding:1px 3px;border-radius:3px;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+#eb-xray-toggle:checked ~ article.prose .xray-sent-evidence{background:rgba(22,101,52,.13);border-bottom:2px solid var(--verified-green)}
+#eb-xray-toggle:checked ~ article.prose .xray-sent-inference{background:rgba(154,91,0,.11);border-bottom:2px solid var(--amber-ink)}
+#eb-xray-toggle:checked ~ article.prose .xray-sent-standpoint{background:rgba(184,29,36,.08);border-bottom:2px dotted var(--editorial-red)}
+#eb-xray-toggle:checked ~ article.prose .xray-sent-unsourced-assertion{background:#FEE2E2;border-bottom:2px solid var(--editorial-red)}
+.xray-badge-evidence{background:var(--verified-bg);color:var(--verified-green)}
+.xray-badge-inference{background:var(--amber-bg);color:var(--amber-ink)}
+.xray-badge-standpoint{background:#FEE2E2;color:var(--editorial-red)}
+.xray-badge-unsourced-assertion{background:#B81D24;color:#FFFDF8}
+.xray-diff-drawer{background:#FFFBF0;border:1px solid #F59E0B;border-left:5px solid var(--amber-ink);padding:14px 18px;margin-top:18px}
+.xray-diff-drawer summary{cursor:pointer;font-family:var(--font-ui);font-weight:700;font-size:.92rem;color:var(--amber-ink)}
+.xray-diff-before{color:var(--editorial-red);text-decoration:line-through;display:block;margin:4px 0}
+.xray-diff-after{color:var(--verified-green);display:block;margin:4px 0}
+.xray-legend{font-family:var(--font-mono);font-size:.76rem;background:var(--paper-surface);border:1px solid var(--paper-rule-strong);padding:10px 14px;margin-bottom:18px}
+.xray-shift-card{background:var(--paper-surface);border:1px solid var(--paper-rule-strong);border-left:5px solid #6D28D9;padding:16px 20px;margin:18px 0}
+.xray-shift-card h2{margin:0 0 10px;font-family:var(--font-ui);font-size:1.05rem;color:#4C1D95}
+.xray-shift-grid{display:grid;grid-template-columns:1fr;gap:8px;font-size:.9rem}
+.xray-quarantine{background:#FFF7F7;border:1px solid #FCA5A5;border-left:5px solid var(--editorial-red);padding:14px 18px;margin-top:18px}
+.xray-quarantine summary{cursor:pointer;font-family:var(--font-ui);font-weight:700;font-size:.92rem;color:var(--editorial-red)}
+.xray-index-strip{font-family:var(--font-mono);font-size:.75rem;margin-top:8px;padding-top:8px;border-top:1px dashed var(--paper-rule);color:var(--ink-secondary)}
+code{font-family:var(--font-mono);font-size:.84em}
+a{color:var(--editorial-red)}
+</style>
+</head>
+<body>
+<div class="page">
+<input type="checkbox" id="eb-xray-toggle" class="xray-checkbox" aria-label="Toggle Editor's X-Ray">
+<header class="masthead">
+  <div><div class="kicker">The Frontier · Private Offline Broadsheet</div><h1>Editorial Beast</h1></div>
+  <div style="display:flex;align-items:center;gap:14px">
+    <label for="eb-xray-toggle" class="xray-switch"><span class="xray-dot"></span><span class="lbl-reader">Reader Galley &rarr; Editor's X-Ray</span><span class="lbl-xray">Editor's X-Ray ON &rarr; Reader Galley</span></label>
+    <div class="meta" style="margin:0">1 Verified Article(s)</div>
+  </div>
+</header>
+<div class="banner">LOCAL STATIC BROADSHEET · ZERO EXTERNAL JS / ZERO CDN / ZERO TRACKING</div>
+<section><div class="kicker">READ NOW</div><article class="card"><div class="kicker">Run flagship-06-bls-dissent-correction · gemini-api</div><h2><a href="articles/01-flagship-06-bls-dissent-correction.html">Late-Reporting Drift Stopped, Yet Payrolls Still Run on a Forecasted Ledger</a></h2><p class="deck">November&#x27;s jobs release overturned my October charge of directional late-respondent erosion, yet trading desks cheering unambiguous autumn strength still confuse completed survey passes with tax-verified payrolls.</p><p class="meta"><span class="pill">VERIFIED</span> Voice 50/50 · Quotes: 97 · Cost: $1.8388 · Audit: <code>b64a5cdbf0c357bd…</code></p><div class="xray-index-strip xray-only"><strong>X-Ray:</strong> Clean sources 6 · Spiked at Gate 0 · Position Shift: <span class="pill pill-warn">REVERSED</span> · Audit <code>b64a5cdbf0c357bda2d1c0e2…</code></div></article></section>
+</div>
+</body>
+</html>

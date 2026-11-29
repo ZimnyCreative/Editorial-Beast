@@ -1,0 +1,16 @@
+{
+  "flagship_06_draft_sha256": "2f630785a1721dc5b3accb3ed24f55866def117439daf9ff63a14b8efabc1db8",
+  "flagship_06_run_id": "flagship-06-bls-dissent-correction",
+  "head_hash": "b6fc4b607ba91b6cab1a0b0db03167f4cee722d9369dd10b568e5bb244936358",
+  "learned_hard_blocks_triggered": 0,
+  "lessons_count": 2,
+  "lessons_path": "examples/showcase/06-bls-dissent-correction/editorial_lessons.jsonl",
+  "schedule_vs_completion_tense_repeats": 0,
+  "schema_version": "m14b.lessons_verification_receipt.v1",
+  "seeded_defect_classes": [
+    "schedule_vs_completion_tense",
+    "unsourced_numeric_assertion"
+  ],
+  "unsourced_numeric_assertion_repeats": 0,
+  "zero_defect_repeat_verified": true
+}

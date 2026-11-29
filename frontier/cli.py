@@ -64,6 +64,7 @@ def _parser():
     run.add_argument("--beat", choices=BEATS, default=None, help="Editorial beat (default: auto)")
     run.add_argument("--mode", choices=MODES, default=None, help="Execution mode: stateless (default) or evolving")
     run.add_argument("--memory-dir", type=Path, default=None, help="Confined directory for evolving editorial memory")
+    run.add_argument("--lessons-file", type=Path, default=None, help="Optional hash-chained editorial_lessons.jsonl for cross-run learned guardrails")
     run.add_argument("--brief", default=None, help="Optional working headline or short brief (<=15 words activates Assignment Desk mode)")
     run.add_argument("--as-of", dest="as_of_utc", help="Deterministic ISO-8601 UTC run clock")
     run.add_argument("--supersedes", help="Prior run ID superseded by this edition (append-only lineage)")
@@ -183,6 +184,7 @@ def _parser():
     ask.add_argument("--beat", choices=BEATS, default=None)
     ask.add_argument("--mode", choices=MODES, default=None, help="Execution mode: stateless (default) or evolving")
     ask.add_argument("--memory-dir", type=Path, default=None, help="Confined directory for evolving editorial memory")
+    ask.add_argument("--lessons-file", type=Path, default=None, help="Optional hash-chained editorial_lessons.jsonl for cross-run learned guardrails")
     ask.add_argument("--as-of", dest="as_of_utc")
     ask.add_argument("--supersedes")
     ask.add_argument("--supersedes-reason", default="")
@@ -405,6 +407,7 @@ def _run(args):
         search_include_domains=search_include_domains,
         search_fetch_top=int(args.fetch_top or 0),
         allow_immutable_archive_fetch=bool(args.allow_immutable_archive_fetch),
+        lessons_path=args.lessons_file,
     )
     if args.json:
         _print_json(asdict(outcome))

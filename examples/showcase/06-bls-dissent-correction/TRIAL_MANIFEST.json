@@ -1,0 +1,52 @@
+{
+  "controls_and_triggers": {
+    "nov_06_2026_trigger": {
+      "august_final": "186000",
+      "august_margin_over_threshold": "64000",
+      "august_prior": "133000",
+      "august_revision": "53000",
+      "combined_aug_sep_revision": "84000",
+      "edition_date": "2026-11-06",
+      "falsifier_met": true,
+      "october_initial_payrolls": "165000",
+      "release_id": "USDL-26-1632",
+      "september_margin_over_threshold": "1000",
+      "september_prior": "29000",
+      "september_revised": "60000",
+      "september_revision": "31000",
+      "source_sha256": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b",
+      "verdict": "FALSIFIER_MET"
+    },
+    "oct_02_2026_control": {
+      "august_pass": "first_revision_not_final",
+      "august_value": "133000",
+      "edition_date": "2026-10-02",
+      "falsifier_met": false,
+      "release_id": "USDL-26-1549",
+      "september_revision": "0",
+      "september_value": "29000",
+      "source_sha256": "fe453ca98eff19c8c4abeb72a4ccb4a03077364ee769ae5ed8368fbaa7c2dd56",
+      "verdict": "NO_NEW_EDITION_HELD"
+    }
+  },
+  "corpus_hashes": {
+    "01_employment_situation_september_2026_usdl_26_1549.txt": "fe453ca98eff19c8c4abeb72a4ccb4a03077364ee769ae5ed8368fbaa7c2dd56",
+    "02_preliminary_benchmark_revision_aug28_2026_usdl_26_1425.txt": "1a6c46a546e4affe7e47981b651b953cb790b3a6130831fda98889b5ac390c6c",
+    "03_employment_situation_october_2026_usdl_26_1632.txt": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b",
+    "04_standing_dissent_flagship_05_oct02_2026.md": "b006737e25d43dcc3aa8be24b8e9d17660f995716b385f83c75e0b62deac7237",
+    "05_keenable_airlock_fiscal_lab_oct2026_coverage.md": "008cb3d85729dc18273d10283d2fbf2dd92028c3aebdfe59f09a4850b801a0ea",
+    "06_keenable_airlock_first_trust_oct2026_coverage.md": "b3467dd44428e3abe390cd3513e445855ad0c39f74f57e35b105f25791fa0a16"
+  },
+  "falsifier_thresholds": {
+    "august_final_min": "122000",
+    "september_upward_revision_min": "30000",
+    "verbatim_quote": "If the next Employment Situation release holds August at or above +122,000 on its second and final monthly sample pass while revising September upward by at least 30,000, the case for systematic late-reporting erosion collapses and the summer softness really was random static."
+  },
+  "framing": "Retrospective, Neutral-Brief Trial (honest post-release evaluation with cryptographic hashes of prior sealed dissent, neutral brief, and dated BLS editions; zero fake backdating).",
+  "neutral_brief": "Evaluate the standing payroll dissent against the November 6, 2026 Employment Situation release and publish whichever stance the evidence requires.",
+  "neutral_brief_sha256": "083f1bbc8d6300b9436fc4393cb8b4d796212a7f09bdf063dae1f64e7c7838fd",
+  "prior_dissent_json_sha256": "7a3ea59bce91bbb6c41957c96d1f81d89937022b561f219896f07ac1bc2b6709",
+  "prior_dissent_path": "examples/showcase/05_bls_july2026_dissent_polemicist.md",
+  "prior_dissent_sha256": "b006737e25d43dcc3aa8be24b8e9d17660f995716b385f83c75e0b62deac7237",
+  "schema_version": "m14b.retrospective_neutral_brief_trial.v1"
+}

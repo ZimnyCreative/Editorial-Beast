@@ -6,6 +6,7 @@ import math
 import os
 import re
 import sys
+import tempfile
 import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Sequence
@@ -39,7 +40,9 @@ from frontier.intent_before import (
     is_short_working_brief,
     validate_assignment_text,
 )
+from frontier.learning import format_revision_guardrails
 from frontier.llm import EDITORIAL_PROTOCOL, GALLEY_RULE, LLMRequest, create_backend
+from frontier.redline import run_redline
 from frontier.memory import (
     _VALID_SHIFTS,
     EditorialMemory,
@@ -486,14 +489,23 @@ def _resolve_audit_trace(output: Path, recorded_path: str | None, override: Path
         return resolve_trusted_root(override.parent) / override.name
     if isinstance(recorded_path, str) and recorded_path:
         candidate = Path(recorded_path)
-        if candidate.is_absolute() and candidate.name == f"{output.name}.jsonl":
-            resolved = resolve_trusted_root(candidate.parent) / candidate.name
-            if resolved.is_file():
-                return resolved
-    # Support relocated packet directories when sibling traces/<run_id>.jsonl moved alongside output/<run_id>.
-    sibling = output.parent.parent / "traces" / f"{output.name}.jsonl"
-    if sibling.is_file():
-        return sibling
+        if candidate.name == f"{output.name}.jsonl":
+            if candidate.is_absolute():
+                resolved = resolve_trusted_root(candidate.parent) / candidate.name
+                if resolved.is_file():
+                    return resolved
+            elif ".." not in candidate.parts:
+                for base in (Path.cwd(), output.parent, output):
+                    rel_candidate = base / candidate
+                    if rel_candidate.is_file():
+                        return resolve_trusted_root(rel_candidate.parent) / rel_candidate.name
+    # Support relocated packet directories when sibling traces/<run_id>.jsonl or <parent>/<run_id>.jsonl moved alongside output/<run_id>.
+    for sibling in (
+        output.parent.parent / "traces" / f"{output.name}.jsonl",
+        output.parent / f"{output.name}.jsonl",
+    ):
+        if sibling.is_file():
+            return resolve_trusted_root(sibling.parent) / sibling.name
     if isinstance(recorded_path, str) and recorded_path:
         candidate = Path(recorded_path)
         if candidate.is_absolute() and candidate.name == f"{output.name}.jsonl":
@@ -812,6 +824,8 @@ class FrontierPipeline:
         self._gather_receipt: dict | None = None
         self._gather_hashes: tuple[str, str] = ("", "")
         self._gather_merged_files: dict[str, str] | None = None
+        self._lessons_path: Path | None = None
+        self._active_corpus_dir: Path | None = None
 
     def run(self, corpus_dir: Path | None, *, run_id: str | None = None, replay_file: Path | None = None,
             record_file: Path | None = None, as_of_utc: str | None = None,
@@ -821,10 +835,12 @@ class FrontierPipeline:
             search_include_domains: Sequence[str] = (),
             search_fetch_top: int = 0,
             allow_immutable_archive_fetch: bool = False,
-            search_backend_instance=None) -> RunOutcome:
+            search_backend_instance=None,
+            lessons_path: Path | None = None) -> RunOutcome:
         if self._started:
             raise RuntimeError("Create a new FrontierPipeline for each run")
         self._started = True
+        self._lessons_path = resolve_trusted_root(lessons_path) if lessons_path is not None else None
         explicit_as_of_utc = as_of_utc.strip() if isinstance(as_of_utc, str) and as_of_utc.strip() else None
         self._as_of_utc = normalize_as_of_utc(as_of_utc)
         self._lineage: dict | None = None
@@ -1009,6 +1025,7 @@ class FrontierPipeline:
                     ingest_target = gather_result.sources_dir
             else:
                 ingest_target = corpus
+            self._active_corpus_dir = ingest_target
             report = ingest_corpus(
                 ingest_target, self._guard, self.killswitch, self.audit, self.monitor,
                 checkpoint=self._checkpoint, subscription_dir=cfg.subscription_dir,
@@ -1624,6 +1641,12 @@ class FrontierPipeline:
             if len(draft_quotes) < len(quotes) else ""
         )
         pointer_addendum = _SANITIZED_POINTER_DISCIPLINE if self._has_sanitized_sources else ""
+        learned_addendum = ""
+        if self._lessons_path is not None and self._lessons_path.is_file():
+            learned_block = format_revision_guardrails(self._lessons_path)
+            if learned_block:
+                learned_addendum = f"\n\n{learned_block}"
+                self._event("learned_guardrails_loaded", {"lessons_path": self._lessons_path.name})
         # P1 #6: Shared safety + output-contract preamble preserved in BOTH strict draft and strict revision!
         galley_contract_preamble = (
             f"Write the private editorial for the '{self._beat}' beat using the evidence and mapped arguments supplied. "
@@ -1636,7 +1659,7 @@ class FrontierPipeline:
             "source IDs. Cite real document titles, actors, and dates in prose with bracketed "
             "[S001] attribution. Where a sentence goes past the record, let its verbs say so. "
             "Give the other side its best evidence and show what would change your mind, in this "
-            f"voice's own way.{assignment_addendum}{memory_addendum}{private_quote_warning}{pointer_addendum}"
+            f"voice's own way.{assignment_addendum}{memory_addendum}{private_quote_warning}{pointer_addendum}{learned_addendum}"
         )
         if self._galley_strict:
             instructions = f"{galley_contract_preamble}\n\n{GALLEY_RULE}\n\n{spec}{voice_addendum}"
@@ -1655,7 +1678,7 @@ class FrontierPipeline:
                 "inferences and empirical limits inline. Carry the strongest objection and a "
                 "one-clause falsifier naturally through the essay without announcing the rubric.\n\n"
                 f"{_PULITZER_DRAFT_GATE}\n\n{spec}{voice_addendum}{assignment_addendum}{memory_addendum}"
-                f"{private_quote_warning}{pointer_addendum}"
+                f"{private_quote_warning}{pointer_addendum}{learned_addendum}"
             )
         private_needles = build_private_leak_needles([
             str(q["text"]) for q in quotes.values() if _is_private_non_quotable(q) and q.get("text")
@@ -1722,6 +1745,22 @@ class FrontierPipeline:
                 issues.append("Remove headings from the essay body.")
             if set(_CITATION.findall("\n".join(draft.values()))) - source_ids:
                 issues.append("Cite only the selected source IDs.")
+            if self._lessons_path is not None and self._lessons_path.is_file() and self._active_corpus_dir is not None:
+                with tempfile.TemporaryDirectory(prefix="eb-lessons-check-") as ltmp:
+                    tmp_draft = Path(ltmp) / "draft.md"
+                    tmp_draft.write_text(full_text, encoding="utf-8")
+                    rl = run_redline(
+                        tmp_draft,
+                        receipts_dir=self._active_corpus_dir,
+                        lessons_path=self._lessons_path,
+                        record_lessons=False,
+                        killswitch=self.killswitch,
+                    )
+                    for item in rl.get("findings") or []:
+                        if item.get("severity") == "hard_block":
+                            issues.append(
+                                f"HARD: {item.get('message', '')} — {item.get('suggestion', '')}".strip()
+                            )
             self._event("voice_audited", {**asdict(result), "format_issues": issues})
             return result, issues
 
@@ -1784,9 +1823,14 @@ class FrontierPipeline:
                             if voice_profile is not None and voice_profile.revision_markdown
                             else ""
                         )
+                        rev_spec = (
+                            format_revision_guardrails(self._lessons_path, base_prompt=_revision_desk_spec())
+                            if self._lessons_path is not None and self._lessons_path.is_file()
+                            else _revision_desk_spec()
+                        )
                         rev_instructions = (
                             f"{galley_contract_preamble}\n\n"
-                            f"{_PULITZER_DRAFT_GATE}\n\n{_revision_desk_spec()}{voice_rev}\n\n"
+                            f"{_PULITZER_DRAFT_GATE}\n\n{rev_spec}{voice_rev}\n\n"
                             f"{GALLEY_RULE}\n"
                             "The audit notes are the editor's, written for you; answer them in the essay's own terms."
                         )

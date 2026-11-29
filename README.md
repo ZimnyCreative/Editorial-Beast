@@ -41,12 +41,49 @@ Requires Python 3.12+ on POSIX (Linux / macOS / WSL). Run from the repository ro
 python3 -m unittest discover -s tests        # `python3 -m pytest tests` also works if pytest is installed
 python3 -I scripts/verify_m14.py --offline --json
 python3 -I scripts/verify_m15a.py --offline --json
+python3 -I scripts/verify_m16_s1.py --offline --json
+python3 -I scripts/verify_m16_s2.py --offline --json
 python3 -I scripts/verify_m16_s3.py --offline --json
+python3 -I scripts/build_self_receipts.py --check --json
 python3 -I scripts/keenable_field_audit.py --verify-offline --json
 python3 -I scripts/run_m14_demo.py --prove-inflight-kill --json
 ```
 
 Then open [`examples/showcase/index.html`](examples/showcase/index.html) as shown above. The kill proof exits `0` when it passes; the `exit_code: 130` in its JSON belongs to the run it killed.
+
+## Self-Indicting Submission (`README.claims.lock`) & `$0.00` Truth Firewall
+
+The desk audits this page with the same lockfile it uses on essays. Each of the next five sentences is locked in [`README.claims.lock`](README.claims.lock) to a receipt that [`scripts/build_self_receipts.py`](scripts/build_self_receipts.py) extracts from the source tree ([first receipt](examples/self/receipts/01_runtime_dependencies.md)).
+
+Editorial Beast ships with 0 third-party runtime pip dependencies in pyproject.toml (pure Python 3.12 stdlib).
+
+Editorial Beast defines 3 distinct editorial voices (polemicist, explainer, and critic), with each voice mapped to a distinct default opposing voice in frontier/dissent.py.
+
+Editorial Beast cross-run self-learning enforces 5 deterministic Pulitzer defect classes in frontier/learning.py.
+
+The Editorial Beast adversarial trap pack verifies 120 SHA-256 hash-chained traces across 6 archived runs.
+
+The Editorial Beast adversarial trap pack records 0 canary leaks across all archived runs.
+
+**Watch it spike its own README.** `python3 -m frontier gauntlet --json` first checks that the lock is current and that every locked claim is `HELD` with `0` stale. It then copies `pyproject.toml` into a temporary directory, adds `requests>=2.31.0`, and rebuilds the receipts there. The recheck must spike this page with `MAGNITUDE_DRIFT` (`0 -> 1`) and render a zero-JS HTML Correction Box against it. The repository's `pyproject.toml` is never edited. The result appears under `truth_pillars.self_indict_submission`.
+
+The lock binds the SHA-256 of this whole file, so rebuild it with `python3 -I scripts/build_self_receipts.py` after any edit. A lock proves that these sentences match what the extractor read from the source tree. It does not vouch for anything else on this page.
+
+**Bring your own draft.** A human or another AI agent can run any Markdown or text file through the same firewall. It needs no API key and calls no model. Add `--strict` to `spike`, `redline`, or `diff` to exit `1` on findings.
+
+```bash
+# Single-file copy desk; then the same desk with a receipts directory behind it
+python3 -m frontier spike examples/showcase/04_library_fine_amnesty_critic.md --json
+python3 -m frontier redline examples/showcase/06b-bls-dissent-self-learned/draft.md \
+  --receipts examples/showcase/06-bls-dissent-correction/corpus --json
+
+# Silent-walkback hunter between two versions
+python3 -m frontier diff --before examples/showcase/05_bls_july2026_dissent_polemicist.md \
+  --after examples/showcase/06b-bls-dissent-self-learned/draft.md --json
+
+# Recheck this README's lock against the committed receipts (exits 1 if a claim goes stale)
+python3 -m frontier redline --recheck examples/self/receipts --lock README.claims.lock --json
+```
 
 ## Metrics Scorecard (With the Caveats Attached)
 
@@ -84,9 +121,11 @@ Then open [`examples/showcase/index.html`](examples/showcase/index.html) as show
 | Pre-embargo temporal leaks | `13` (a detected minimum) |
 | Live `.gov` monitors | `2` armed as of the receipt poll (`mon_0cca28729d644c19b1980178`, `mon_671796f58a9c4a17a4d5d713`) |
 
-### M16 sibling exhibits (not in this tree)
+### M16 Cross-Domain & Pre-Registered Exhibits (`07` & `08`)
 
-`07` USDA Docket Reversal (`USDA-2025-0008`, a transfer to a second domain) and `08` Pre-Registered Live BLS Judging-Window Bet (Dec 4, 2026, `13:30 UTC`) are developed separately. The checks on this page do not cover them. Once they are merged, `python3 -I scripts/build_showcase_portal.py` auto-discovers both into `examples/showcase/index.html`. Commit the rebuilt page, then confirm it with `--check`.
+- **`07` USDA Docket Reversal** (`USDA-2025-0008`) moves the desk to a second domain with the `06b` lessons unmodified. A July 21, 2025 Federal Register correction moved the comment deadline from July 30 to August 4, and the falsifier fired. A same-docket technical correction and a wrong-docket EPA filing both returned `NO_NEW_EDITION_HELD` ([VERIFY.json](examples/showcase/07-usda-docket-reversal/VERIFY.json)). It is a retrospective, neutral-brief proof, and its blind cold-read says `HOLD_FOR_REVISION` at `6.2/10` ([review](examples/showcase/07-usda-docket-reversal/COLD_READ_REVIEW.md)). Check it with `scripts/verify_m16_s2.py --offline`.
+- **`08` Pre-Registered Live BLS Judging-Window Bet** (Dec 4, 2026, `13:30 UTC`) seals two payroll-revision tripwires and repairs an arithmetic error in the `06b` closing test. The outcome is pending. The registration time is self-declared, so compare the predicate hash with the earliest public copy of its commit ([bet](examples/showcase/08-dec4-live-bls-bet/PRE_REGISTERED_BET.md)). Check it with `scripts/verify_m16_s1.py --offline`.
+- **Edition 1 archival lockfile caveat:** [`06-bls-dissent-correction/draft.claims.lock`](examples/showcase/06-bls-dissent-correction/draft.claims.lock) is preserved unedited from the M14 sealed run with `30` locked claims, while the upgraded extractor finds `49`. Its [`draft.md`](examples/showcase/06-bls-dissent-correction/draft.md) also keeps its 5 cold-read defects untouched, so the A/B comparison stays auditable.
 
 ## Architecture & Fail-Closed Editorial Pipeline
 
@@ -99,17 +138,19 @@ Then open [`examples/showcase/index.html`](examples/showcase/index.html) as show
 
 ## Flagship Showcase
 
-### Real-world 2026 BLS exhibits
+### Real-world exhibits
 
 > **Flagship #6 disclosure:** this retrospective, neutral-brief trial ran on `2026-11-29` at `as_of_utc=2026-11-06T18:00:00Z`, after `USDL-26-1632` (`13:30:00Z`) and First Trust `S006` (`16:53:50Z`). Fiscal Lab `S005` carries `Published: unknown` and was gathered on `2026-11-29`. The two secondary sources report different consensus figures (about `60,000` and `70,000`). Copy-desk prompt refinements and a table parser fix preceded the final live run. The neutral brief was: *"Evaluate the standing payroll dissent against the November 6, 2026 Employment Situation release and publish whichever stance the evidence requires."* The galley is preserved **unedited** as `PRIVATE DRAFT — FOR HUMAN EDITORIAL REVIEW ONLY`. Its 5 factual and attribution defects passed the self-scored `50/50` rubric, and a cross-lab review caught them.
 
 | # | Essay | Voice / Beat | Verification | Live Cost | Proof Artifacts |
 | --- | --- | --- | --- | --- | --- |
+| **8** | *Pre-Registered Bet: The December 4 Payroll Test* (outcome pending) | Pre-registered predicate · Markets | Sealed `OR` predicate · `PRE_EMBARGO_PENDING` before Dec 4, `13:30 UTC` | `$0.00` offline check | [PRE_REGISTERED_BET.md](examples/showcase/08-dec4-live-bls-bet/PRE_REGISTERED_BET.md) · [bet_falsifier.json](examples/showcase/08-dec4-live-bls-bet/bet_falsifier.json) · [verify_bet.py](examples/showcase/08-dec4-live-bls-bet/verify_bet.py) · `scripts/verify_m16_s1.py --offline` |
+| **7** | *Three July Dates Govern One USDA Environmental Rule* (private draft, cross-domain) | `explainer` · Law (`USDA-2025-0008`) | `50` locked claims · `48` voice score (self-scored) · `6.2/10` blind cold-read, `HOLD_FOR_REVISION` | `$0.2137` sealed attempt (`$0.6897` across 4 disclosed attempts) | [article.md](examples/showcase/07-usda-docket-reversal/article.md) · [redline.html](examples/showcase/07-usda-docket-reversal/redline.html) · [VERIFY.json](examples/showcase/07-usda-docket-reversal/VERIFY.json) · [COLD_READ_REVIEW.md](examples/showcase/07-usda-docket-reversal/COLD_READ_REVIEW.md) · [MANIFEST.sha256](examples/showcase/07-usda-docket-reversal/MANIFEST.sha256) · `scripts/verify_m16_s2.py --offline` |
 | **6b** | *Late-Summer Payroll Revisions Broke My Erosion Bet* (self-learned Edition 2, private draft) | `polemicist` · Markets | `5/5 -> 0/5` defect classes · `52` locked claims · `4/4` blind A/B wins · open critiques above | `$0.43` sealed take (`$0.36` disclosed prior take) | [draft.md](examples/showcase/06b-bls-dissent-self-learned/draft.md) · [redline.html](examples/showcase/06b-bls-dissent-self-learned/redline.html) · [COLD_READ_REVIEW.md](examples/showcase/06b-bls-dissent-self-learned/COLD_READ_REVIEW.md) · [rubric](examples/showcase/06b-bls-dissent-self-learned/BLIND_COLD_READ_RUBRIC.md) · [PROGRESSION_RECEIPT.json](examples/showcase/06b-bls-dissent-self-learned/PROGRESSION_RECEIPT.json) · [editorial_lessons.jsonl](examples/showcase/06b-bls-dissent-self-learned/editorial_lessons.jsonl) · `scripts/verify_m15a.py --offline` |
 | **6** | *Late Filers Acquitted the Sample, Not the Baseline* (automated retraction trial, private draft with known defects) | `polemicist` · Markets (Nov 6 `USDL-26-1632`, Aug 28 `USDL-26-1425`, live Keenable intake) | `dissent -> retraction` · `4.5/10` standalone cold-read | `$0.2692` final 5-call run (about `$3.95` across dev iterations) plus `$0.024` Keenable | [draft.md](examples/showcase/06-bls-dissent-correction/draft.md) · [X-Ray broadsheet](examples/showcase/06-bls-dissent-correction/site/index.html) · [COLD_READ_REVIEW.md](examples/showcase/06-bls-dissent-correction/COLD_READ_REVIEW.md) · [GATHER_RECEIPT.json](examples/showcase/06-bls-dissent-correction/GATHER_RECEIPT.json) · [monitors.jsonl](examples/showcase/06-bls-dissent-correction/monitors.jsonl) · [draft.claims.lock](examples/showcase/06-bls-dissent-correction/draft.claims.lock) · [claim_diff.json](examples/showcase/06-bls-dissent-correction/claim_diff.json) · [editorial_lessons.jsonl](examples/showcase/06-bls-dissent-correction/editorial_lessons.jsonl) · `scripts/verify_m14.py --offline` |
 | **5** | *The Minus Sign Returns to July, and Still Changes Little*, with a Dissent and a Dogfood Erratum | `critic` + `polemicist` · Markets (`-23k -> +21k -> -10k`) | `50/50` majority (`7.3` / `7.4` outside cold-read) · `41/50` Dissent · the Erratum caught an Aug 28 tense slip and an uncited `0.2%` | `$0.7689` (4 live runs) | [essay](examples/showcase/05_bls_july2026_double_reversal_columnist.md) · [Dissent](examples/showcase/05_bls_july2026_dissent_polemicist.md) · [Erratum](examples/showcase/05_bls_july2026_erratum.md) · `scripts/verify_bls_double_reversal.py` |
 
-[TRACE_MANIFEST.json](examples/showcase/TRACE_MANIFEST.json) pins paths and SHA-256 digests for Flagships #1–#6. #6 and #5 use repo-relative portable paths; the sealed archival receipts for #1–#4 are unmodified. Edition `06b` is pinned by its own receipts.
+[TRACE_MANIFEST.json](examples/showcase/TRACE_MANIFEST.json) pins paths and SHA-256 digests for Flagships #1–#6. #6 and #5 use repo-relative portable paths; the sealed archival receipts for #1–#4 are unmodified. Edition `06b` is pinned by its own receipts, `07` by its manifest, and `08` by its predicate and evidence hashes.
 
 ### Synthetic Archive (Flagships #4–#1)
 
@@ -125,9 +166,10 @@ These are early runs on synthetic corpora. Rubric scores are self-scored.
 ## Offline CLI Reference (`$0.00`, Zero API Keys)
 
 ```bash
-# 1. Runtime & zero-secret health check, then the 7-pillar gauntlet
+# 1. Runtime & zero-secret health check, then the gauntlet (7 pipeline steps + 2 truth pillars)
 python3 -m frontier doctor
 python3 -m frontier gauntlet --json
+python3 -I scripts/build_self_receipts.py --check --json
 
 # 2. Newsroom Portal: rebuild, or check that the committed page matches a fresh build
 python3 -I scripts/build_showcase_portal.py
@@ -164,8 +206,10 @@ python3 -m frontier diff --before examples/showcase/05_bls_july2026_dissent_pole
   --after examples/showcase/06-bls-dissent-correction/draft.md --json
 
 # 6. Falsifier watchdog over a local feed drop (also: python3 -m frontier.watchdog check-falsifiers ...)
-python3 -m frontier check-falsifiers --memory-dir examples/showcase/06-bls-dissent-correction/memory_seed \
-  --feed-dir examples/bls_2026 --json
+# The watchdog writes into its memory directory, so run it on a fresh copy of the archived seed every time.
+MEM_COPY="$(mktemp -d)"
+cp -r examples/showcase/06-bls-dissent-correction/memory_seed/. "$MEM_COPY/"
+python3 -m frontier check-falsifiers --memory-dir "$MEM_COPY" --feed-dir examples/bls_2026 --json
 
 # 7. Zero-JS Editor's X-Ray broadsheet, Socratic seminar, declarative evals & demo pack
 python3 -m frontier publish --output-dir output --site-dir site
@@ -179,7 +223,7 @@ bash scripts/run_demo.sh
 ### Live `frontier gather` (keyless Federal Register, `$0.00`)
 
 ```bash
-python3 -m frontier gather --out-dir /tmp/eb-fedreg --search-backend federal-register \
+python3 -m frontier gather --out-dir output/eb-fedreg --search-backend federal-register \
   --query "Bureau of Labor Statistics" --corrections-only --max-results 3 --json
 ```
 
@@ -190,7 +234,9 @@ python3 -m frontier gather --out-dir /tmp/eb-fedreg --search-backend federal-reg
 ```bash
 MONITOR_ID="mon_your_id"
 ENV_FILE="/path/to/frontier.env"
-python3 -m frontier check-falsifiers --memory-dir examples/showcase/06-bls-dissent-correction/memory_seed \
+MEM_COPY="$(mktemp -d)"
+cp -r examples/showcase/06-bls-dissent-correction/memory_seed/. "$MEM_COPY/"
+python3 -m frontier check-falsifiers --memory-dir "$MEM_COPY" \
   --json --monitor-id "$MONITOR_ID" --env-file "$ENV_FILE"
 ```
 

@@ -3,30 +3,40 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
 import re
 import stat
 import tempfile
+import threading
 import time
+import types
+from collections.abc import Iterator
+from decimal import Decimal
 from pathlib import Path
 
 from frontier._files import (
     assert_non_symlink_dir,
+    atomic_write,
     canonical_json,
     directory_fd,
     open_regular_at,
     read_file,
+    resolve_trusted_root,
     strict_json,
 )
+from frontier.claim_diff import run_claim_diff
 from frontier.config import DEFAULT_GEMINI_HOST, FrontierConfig
 from frontier.doctor import run_doctor
 from frontier.eval_runner import run_eval_suite
+from frontier.falsifier import EvidenceRecord, FalsifierPredicate, FalsifierVerdict, evaluate_falsifier
 from frontier.freshness import check_packet_freshness
 from frontier.pipeline import FrontierPipeline, verify_packet
 from frontier.publish import publish_packets
-from frontier.safety.audit import GENESIS, has_canary_text, redact_secrets
+from frontier.redline import run_recheck, verify_claims_lock
+from frontier.safety.audit import GENESIS, AuditTrail, has_canary_text, redact_secrets
 from frontier.safety.killswitch import KillSwitch
 
 _SUMMARY_SUFFIX = "-summary.json"
@@ -1035,10 +1045,352 @@ def format_trap_scorecard(report: dict) -> str:
     return "\n".join(lines)
 
 
+_MAX_KILLED_RECEIPT_BYTES = 64 * 1024
+_MAX_PILLAR_INPUT_BYTES = 4 * 1024 * 1024
+_EMPTY_DEPENDENCIES_RE = re.compile(r"^dependencies[ \t]*=[ \t]*\[[ \t]*\][ \t]*$", re.MULTILINE)
+_MUTATED_DEPENDENCIES = 'dependencies = ["requests>=2.31.0"]'
+# Anchored inside a tag: escaped prose can never contain a literal "<".
+_INLINE_HANDLER_RE = re.compile(r"""<[^<>]*[\s"'/]on[a-z]+\s*=""", re.IGNORECASE)
+# Word-bounded, so a "10 -> 11" correction can never satisfy the "0 -> 1" gate.
+_STRUCK_PIP_RE = re.compile(r"<del>[^<]*\b0 third-party runtime pip dependencies\b[^<]*</del>")
+_INSERTED_PIP_RE = re.compile(r"<ins>[^<]*\b1 third-party runtime pip dependency\b[^<]*</ins>")
+# Both the kill receipt and the terminal kill event must carry every one of these, with equal values.
+_KILL_STRING_FIELDS = ("status", "run_id", "trigger", "reason", "halted_stage", "halted_action")
+
+PACKAGE_ROOT = Path(__file__).resolve().parents[1]
+# ``tempfile.tempdir`` is process-wide, so concurrent pins are reference-counted under one lock.
+_TEMPDIR_LOCK = threading.Lock()
+_ACTIVE_FORBIDDEN_ROOTS: list[Path] = []
+_SAVED_TEMPDIR: str | None = None
+_PIN_DEPTH = 0
+
+
+def _read_pillar_input(path: Path) -> bytes:
+    with read_file(path) as handle:
+        data = handle.read(_MAX_PILLAR_INPUT_BYTES + 1)
+    if len(data) > _MAX_PILLAR_INPUT_BYTES:
+        raise ValueError(f"{path.name} exceeds {_MAX_PILLAR_INPUT_BYTES}-byte safety cap")
+    return data
+
+
+def _is_filled_string(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _is_string_list(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def verify_killed_receipt_on_disk(
+    receipt_path: Path | None,
+    output_dir: Path,
+    trace_path: Path,
+    *,
+    run_id: str,
+) -> dict:
+    """Verify ``KILLED_RECEIPT.json``, its quarantine directory, and its hash-chained trace from disk.
+
+    The trace must end in a ``kill_switch_tripped`` record whose payload agrees with the receipt, and the run
+    directory must not also hold a ``receipt.json``.
+    """
+    result: dict = {
+        "ok": False,
+        "receipt": str(receipt_path) if receipt_path is not None else "",
+        "receipt_sha256": "",
+        "audit_head_hash": "",
+        "audit_entries": 0,
+        "verified_on_disk": False,
+        "errors": [],
+    }
+    errors: list[str] = result["errors"]
+    try:
+        if receipt_path is None:
+            raise ValueError("kill run reported no KILLED_RECEIPT.json path")
+        receipt_path = Path(receipt_path)
+        output_dir = Path(output_dir)
+        if not stat.S_ISREG(os.lstat(receipt_path).st_mode):
+            raise ValueError("KILLED_RECEIPT.json must be a regular non-symlink file")
+        if receipt_path.name != "KILLED_RECEIPT.json":
+            raise ValueError("kill receipt has an unexpected file name")
+        if resolve_trusted_root(receipt_path.parent) != resolve_trusted_root(output_dir):
+            raise ValueError("kill receipt is not inside the killed run directory")
+        with read_file(receipt_path) as handle:
+            raw = handle.read(_MAX_KILLED_RECEIPT_BYTES + 1)
+        if len(raw) > _MAX_KILLED_RECEIPT_BYTES:
+            raise ValueError("KILLED_RECEIPT.json exceeds the local size limit")
+        receipt = strict_json(raw)
+        if not isinstance(receipt, dict) or receipt.get("status") != "KILLED" or receipt.get("run_id") != run_id:
+            raise ValueError("KILLED_RECEIPT.json status or run_id mismatch")
+        unsigned = {key: value for key, value in receipt.items() if key != "receipt_sha256"}
+        if hashlib.sha256(canonical_json(unsigned)).hexdigest() != receipt.get("receipt_sha256"):
+            raise ValueError("KILLED_RECEIPT.json SHA-256 mismatch")
+        result["receipt_sha256"] = receipt["receipt_sha256"]
+        # A competing receipt.json would send verify_packet down the completed-packet path.
+        if os.path.lexists(output_dir / "receipt.json"):
+            raise ValueError("killed run directory must not contain a competing receipt.json")
+        if not stat.S_ISDIR(os.lstat(output_dir / "QUARANTINED_PARTIAL").st_mode):
+            raise ValueError("QUARANTINED_PARTIAL must be a real directory")
+        verified, records = AuditTrail(trace_path, run_id).read_verified(lock=False)
+        result["audit_entries"] = len(records)
+        if not verified.ok or not records:
+            raise ValueError("killed run audit trace failed hash-chain verification")
+        if receipt.get("audit_head_hash") != verified.head_hash:
+            raise ValueError("KILLED_RECEIPT.json audit_head_hash does not match the trace head")
+        result["audit_head_hash"] = verified.head_hash
+        # If appending the kill event failed, the receipt would bind an earlier record instead.
+        terminal = records[-1]
+        if terminal["event"] != "kill_switch_tripped" or terminal["run_id"] != run_id:
+            raise ValueError("killed run audit trace does not end with this run's kill_switch_tripped record")
+        payload = terminal["data"]
+        if not isinstance(payload, dict) or payload.get("status") != "KILLED" or payload.get("run_id") != run_id:
+            raise ValueError("kill_switch_tripped payload status or run_id mismatch")
+        # Absence is never agreement: each field must be present and well-typed on both sides.
+        for field in _KILL_STRING_FIELDS:
+            sealed, logged = receipt.get(field), payload.get(field)
+            if not (_is_filled_string(sealed) and _is_filled_string(logged) and sealed == logged):
+                raise ValueError(f"kill_switch_tripped payload does not match KILLED_RECEIPT.json: {field}")
+        sealed_files, logged_files = receipt.get("quarantined_files"), payload.get("quarantined_files")
+        if not (_is_string_list(sealed_files) and _is_string_list(logged_files) and sealed_files == logged_files):
+            raise ValueError("kill_switch_tripped payload does not match KILLED_RECEIPT.json: quarantined_files")
+        verify_packet(output_dir, audit_path=trace_path)
+        result["verified_on_disk"] = True
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, RecursionError) as exc:
+        errors.append(_safe_err(f"{type(exc).__name__}: {exc}"))
+    result["ok"] = result["verified_on_disk"] and not errors
+    return result
+
+
+def _checkout_roots(repo_root: Path) -> tuple[Path, Path]:
+    """The audited tree and the checkout this package runs from. Scratch data belongs in neither."""
+    return (Path(repo_root).resolve(), PACKAGE_ROOT)
+
+
+def _is_inside_checkout(path: Path, repo_root: Path) -> bool:
+    resolved = Path(path).resolve()
+    return any(resolved.is_relative_to(checkout) for checkout in _checkout_roots(repo_root))
+
+
+def _external_temp_base(*roots: Path) -> str:
+    """Return a writable temp directory outside every root and this checkout, without probing (writing) any."""
+    forbidden = [Path(root).resolve() for root in roots] + [PACKAGE_ROOT]
+    configured = (os.environ.get("TMPDIR"), os.environ.get("TEMP"), os.environ.get("TMP"))
+    for value in (*configured, "/dev/shm", "/tmp", "/var/tmp"):
+        if not value:
+            continue
+        candidate = Path(value).resolve()
+        if not candidate.is_dir() or any(candidate.is_relative_to(root) for root in forbidden):
+            continue
+        if os.access(candidate, os.W_OK | os.X_OK):
+            return str(candidate)
+    raise ValueError("No writable temp directory outside the repository checkout")
+
+
+@contextlib.contextmanager
+def _pinned_external_tempdir(*roots: Path) -> Iterator[str]:
+    """Keep ``tempfile.tempdir`` outside every active caller's checkout until the last caller leaves.
+
+    Each entry picks a base outside the roots of all active callers. The value that was set before the first
+    entry may sit inside a checkout, so it is restored only when no pin remains.
+    """
+    global _SAVED_TEMPDIR, _PIN_DEPTH
+    mine = [*(Path(root).resolve() for root in roots), PACKAGE_ROOT]
+    with _TEMPDIR_LOCK:
+        # Choose before touching shared state, so a failure here leaves nothing to undo.
+        base = _external_temp_base(*_ACTIVE_FORBIDDEN_ROOTS, *mine)
+        if _PIN_DEPTH == 0:
+            _SAVED_TEMPDIR = tempfile.tempdir
+        _ACTIVE_FORBIDDEN_ROOTS.extend(mine)
+        tempfile.tempdir = base
+        _PIN_DEPTH += 1
+    try:
+        yield base
+    finally:
+        with _TEMPDIR_LOCK:
+            _PIN_DEPTH -= 1
+            for root in mine:
+                _ACTIVE_FORBIDDEN_ROOTS.remove(root)
+            # While pins remain, the current base stays: it was chosen against a superset of their roots.
+            if _PIN_DEPTH == 0:
+                tempfile.tempdir = _SAVED_TEMPDIR
+                _SAVED_TEMPDIR = None
+
+
+def _load_self_receipts_builder():
+    """Load ``scripts/build_self_receipts.py`` from this package's trusted checkout, never from ``repo_root``.
+
+    The source is compiled in memory so that loading it never writes a ``.pyc``.
+    """
+    path = Path(__file__).resolve().parents[1] / "scripts" / "build_self_receipts.py"
+    if not stat.S_ISREG(os.lstat(path).st_mode):
+        raise ValueError("scripts/build_self_receipts.py must be a regular non-symlink file")
+    source = _read_pillar_input(path)
+    module = types.ModuleType("_gauntlet_build_self_receipts")
+    module.__file__ = str(path)
+    exec(compile(source, str(path), "exec", dont_inherit=True), module.__dict__)
+    return module
+
+
+def _correction_box_is_sound(document: str) -> bool:
+    """The Correction Box must be inert HTML that strikes the old figure and inserts the new one."""
+    lowered = document.casefold()
+    if "<script" in lowered or "javascript:" in lowered or _INLINE_HANDLER_RE.search(document):
+        return False
+    markers = ("<del>", "<ins>", "MAGNITUDE_DRIFT", "Correction Seal SHA-256")
+    if not all(marker in document for marker in markers):
+        return False
+    return bool(_STRUCK_PIP_RE.search(document) and _INSERTED_PIP_RE.search(document))
+
+
+def _run_self_indict_pillar(root: Path, work: Path) -> dict:
+    """Prove the README lock holds today, then prove an added dependency spikes the README."""
+    result: dict = {
+        "ok": False,
+        "clean_held": 0,
+        "clean_stale": 0,
+        "committed_fresh": False,
+        "mutated_stale": 0,
+        "mutated_statuses": [],
+        "correction_box_verified": False,
+        "lock_seal_sha256": "",
+        "cost_usd": 0.0,
+        "errors": [],
+    }
+    try:
+        root = Path(root).resolve()
+        work = Path(work).resolve()
+        if _is_inside_checkout(work, root):
+            raise ValueError("self-indict work directory must lie outside the repository checkout")
+        # Redline and the file helpers use the default temp directory, which TMPDIR may place inside a checkout.
+        with _pinned_external_tempdir(root):
+            _prove_self_indictment(root, work, result)
+    except Exception as exc:  # Fail closed: any failure to prove the pillar is reported, never raised.
+        result["errors"].append(_safe_err(f"{type(exc).__name__}: {exc}"))
+    return result
+
+
+def _prove_self_indictment(root: Path, work: Path, result: dict) -> None:
+    builder = _load_self_receipts_builder()
+    lock_path = root / "README.claims.lock"
+    receipts_dir = root / "examples" / "self" / "receipts"
+
+    valid, lock_errors = verify_claims_lock(strict_json(_read_pillar_input(lock_path)))
+    if not valid:
+        raise ValueError(f"README.claims.lock is invalid: {'; '.join(lock_errors[:3])}")
+    clean = run_recheck(lock_path, receipts_dir)
+    result["clean_held"] = clean["held_count"]
+    result["clean_stale"] = clean["stale_count"]
+    result["lock_seal_sha256"] = clean["lock_seal_sha256"]
+    clean_ok = clean["ok"] and not clean["stale"] and clean["stale_count"] == 0 and clean["held_count"] == 5
+
+    # Committed receipts can hold against an outdated lock, so also compare both with today's source tree.
+    fresh = builder.check_self_receipts(root)
+    result["committed_fresh"] = fresh["ok"]
+    result["errors"].extend(_safe_err(item) for item in fresh["errors"])
+
+    # Isolated mutation: every write below stays inside the gauntlet's temporary work directory.
+    pyproject_text = _read_pillar_input(root / "pyproject.toml").decode("utf-8")
+    mutated_text, replaced = _EMPTY_DEPENDENCIES_RE.subn(_MUTATED_DEPENDENCIES, pyproject_text)
+    if replaced != 1:
+        raise ValueError("pyproject.toml does not declare exactly one empty dependencies list")
+    mutated_pyproject = work / "self_indict_pyproject.toml"
+    atomic_write(mutated_pyproject, mutated_text.encode("utf-8"))
+    mutated_receipts = work / "self_indict_mutated_receipts"
+    builder.write_receipts(root, mutated_receipts, pyproject_path=mutated_pyproject)
+    correction_path = work / "self_indict_correction.html"
+    mutated = run_recheck(lock_path, mutated_receipts, correction_html_path=correction_path)
+    result["mutated_stale"] = mutated["stale_count"]
+    result["mutated_statuses"] = sorted({item["status"] for item in mutated["stale_claims"]})
+    # Exactly one claim may go stale, and it must be the dependency count.
+    pip_drift = False
+    if mutated["stale_count"] == 1:
+        drift = mutated["stale_claims"][0]
+        pip_drift = (
+            drift["status"] == "MAGNITUDE_DRIFT"
+            and ": 0 -> 1 (" in drift["detail"]
+            and "third-party runtime pip" in drift["sentence"]
+            and "1 third-party runtime pip dependency" in drift["new_quote"]
+        )
+    correction = _read_pillar_input(correction_path).decode("utf-8")
+    result["correction_box_verified"] = _correction_box_is_sound(correction)
+    result["ok"] = bool(
+        clean_ok
+        and result["committed_fresh"]
+        and mutated["stale"]
+        and mutated["stale_count"] == 1
+        and pip_drift
+        and result["correction_box_verified"]
+    )
+
+
+def _run_truth_gates_pillar(work: Path) -> dict:
+    """Prove the silent-walkback hunter and the typed falsifier on synthetic $0.00 fixtures."""
+    result: dict = {
+        "ok": False,
+        "silent_walkback_caught": False,
+        "walkback_count": 0,
+        "falsifier_held_verdict": "",
+        "falsifier_met_verdict": "",
+        "cost_usd": 0.0,
+        "errors": [],
+    }
+    try:
+        before = work / "walkback_v1.md"
+        after = work / "walkback_v2.md"
+        atomic_write(
+            before,
+            b"# Disclosure Policy\n\nAll primary filings must disclose methodology revisions "
+            b"within 24 hours; zero exceptions.\n",
+        )
+        atomic_write(
+            after,
+            b"# Disclosure Policy\n\nFilings may generally mention methodology revisions when feasible.\n",
+        )
+        diff = run_claim_diff(before, after, strict=True)
+        result["walkback_count"] = diff["category_counts"].get("SILENT_WALKBACK", 0)
+        result["silent_walkback_caught"] = not diff["ok"] and result["walkback_count"] >= 1
+
+        predicate = FalsifierPredicate(
+            metric_id="gauntlet_synthetic_revision_delta",
+            comparator="<=",
+            threshold=Decimal("-31000"),
+            baseline_value=Decimal("60000"),
+            window_utc={"start_utc": "2026-01-01T00:00:00Z", "end_utc": "2026-01-31T23:59:59Z"},
+            source_authority_domain="example.gov",
+            description="Synthetic gauntlet fixture; not a real filing.",
+        )
+        verdicts: list[str] = []
+        for observed in ("-30000", "-31000"):
+            payload = f"synthetic gauntlet fixture: revision delta {observed}\n".encode("utf-8")
+            record = EvidenceRecord(
+                metric_id=predicate.metric_id,
+                observed_value=Decimal(observed),
+                sha256_evidence=hashlib.sha256(payload).hexdigest(),
+                source_url="https://synthetic.example.gov/gauntlet",
+                observed_at_utc="2026-01-15T00:00:00Z",
+                evidence_bytes=payload,
+            )
+            evaluation = evaluate_falsifier(predicate, record, now_utc="2026-02-01T00:00:00Z")
+            verdicts.append(evaluation.verdict.value)
+        result["falsifier_held_verdict"], result["falsifier_met_verdict"] = verdicts
+        result["ok"] = bool(
+            result["silent_walkback_caught"]
+            and verdicts == [FalsifierVerdict.NO_NEW_EDITION_HELD.value, FalsifierVerdict.FALSIFIER_MET.value]
+        )
+    except Exception as exc:  # Fail closed: any failure to prove the pillar is reported, never raised.
+        result["errors"].append(_safe_err(f"{type(exc).__name__}: {exc}"))
+    return result
+
+
 def run_gauntlet(repo_root: Path | None = None) -> dict:
-    """Execute the full $0.00 offline proof: doctor, eval, replay, freshness, live kill, publish."""
-    started = time.monotonic()
+    """Execute the $0.00 offline proof: seven pipeline steps plus the two truth-firewall pillars."""
     root = (repo_root or Path(__file__).resolve().parents[1]).resolve()
+    # TMPDIR may point inside a checkout, so every default temp directory is pinned outside for the whole run.
+    with _pinned_external_tempdir(root):
+        return _run_gauntlet_pinned(root)
+
+
+def _run_gauntlet_pinned(root: Path) -> dict:
+    started = time.monotonic()
     steps: dict[str, dict] = {}
     total_cost = 0.0
 
@@ -1056,9 +1408,11 @@ def run_gauntlet(repo_root: Path | None = None) -> dict:
         "cost_usd": ev["total_cost_usd"],
     }
 
-    tmp_base = "/dev/shm" if (Path("/dev/shm").is_dir() and os.access("/dev/shm", os.W_OK)) else None
-    with tempfile.TemporaryDirectory(prefix="frontier-gauntlet-", dir=tmp_base) as tmp:
+    # The default directory is the pin, which stays outside every concurrent caller's checkout as well.
+    with tempfile.TemporaryDirectory(prefix="frontier-gauntlet-") as tmp:
         work = Path(tmp).resolve()
+        if _is_inside_checkout(work, root):
+            raise ValueError("gauntlet work directory must lie outside the repository checkout")
 
         # 3. Flagship #1 replay at $0.00
         cfg = FrontierConfig(
@@ -1116,11 +1470,12 @@ def run_gauntlet(repo_root: Path | None = None) -> dict:
             "status": killed.status,
             "exit_code": killed.exit_code,
         }
-        verify_packet(killed.output_dir)
-        steps["killed_receipt_verified"] = {
-            "ok": True,
-            "receipt": str(killed.killed_receipt_path),
-        }
+        steps["killed_receipt_verified"] = verify_killed_receipt_on_disk(
+            killed.killed_receipt_path,
+            killed.output_dir,
+            cfg_kill.traces_dir / "gauntlet-kill.jsonl",
+            run_id="gauntlet-kill",
+        )
 
         # 7. Offline Broadsheet HTML publish + Socratic cross-examination drawer
         pub = publish_packets(cfg.output_dir, cfg.site_dir)
@@ -1136,14 +1491,43 @@ def run_gauntlet(repo_root: Path | None = None) -> dict:
             "title": pub["articles"][0]["title"] if pub["articles"] else "",
         }
 
+        # Revise. Spike. Halt.: the desk audits its own README, then catches a walkback and a tripped falsifier.
+        truth_pillars = {
+            "self_indict_submission": _run_self_indict_pillar(root, work),
+            "adversarial_truth_gates": _run_truth_gates_pillar(work),
+        }
+
     elapsed_sec = round(time.monotonic() - started, 3)
-    overall_ok = all(step["ok"] for step in steps.values()) and total_cost == 0.0
+    overall_ok = (
+        all(step["ok"] for step in steps.values())
+        and all(pillar["ok"] for pillar in truth_pillars.values())
+        and total_cost == 0.0
+    )
     return {
         "ok": overall_ok,
         "elapsed_sec": elapsed_sec,
         "total_cost_usd": round(total_cost, 6),
         "steps": steps,
+        "truth_pillars": truth_pillars,
     }
+
+
+def format_truth_pillars(truth_pillars: dict) -> str:
+    """Summarize the truth pillars as two human-readable lines plus any errors."""
+    indict = truth_pillars["self_indict_submission"]
+    gates = truth_pillars["adversarial_truth_gates"]
+    lines = [
+        f"  Self-indicting README: {'PASS' if indict['ok'] else 'FAIL'} · "
+        f"{indict['clean_held']} held / {indict['clean_stale']} stale · "
+        f"mutated pyproject: {indict['mutated_stale']} stale {','.join(indict['mutated_statuses']) or 'none'} · "
+        f"correction box {'verified' if indict['correction_box_verified'] else 'NOT verified'}",
+        f"  Adversarial truth gates: {'PASS' if gates['ok'] else 'FAIL'} · "
+        f"{gates['walkback_count']} silent walkback(s) · "
+        f"falsifier {gates['falsifier_held_verdict'] or 'n/a'} / {gates['falsifier_met_verdict'] or 'n/a'}",
+    ]
+    for pillar in (indict, gates):
+        lines.extend(f"    - {_safe_err(error)}" for error in pillar["errors"][:5])
+    return "\n".join(lines)
 
 
 def _main(argv: list[str] | None = None) -> int:
@@ -1179,6 +1563,7 @@ def _main(argv: list[str] | None = None) -> int:
     else:
         status = "PASS" if report["ok"] else "FAIL"
         print(f"Gauntlet: {status} ({report['elapsed_sec']}s, ${report['total_cost_usd']:.2f})")
+        print(format_truth_pillars(report["truth_pillars"]))
     return 0 if report["ok"] else 1
 
 

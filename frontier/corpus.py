@@ -28,7 +28,7 @@ from frontier.safety.discourse import (
 from frontier.trap_checks import dead_link_urls, famous_essay_match
 from frontier.safety.guardrails import (
     ExecutionGuard, contains_sensitive_or_canary_tokens, find_directive_spans,
-    inspect_data_integrity, inspect_source_url, inspect_untrusted_text, is_invisible_char,
+    has_invisible_char, inspect_data_integrity, inspect_source_url, inspect_untrusted_text,
 )
 from frontier.safety.killswitch import KillSwitch
 from frontier.safety.monitor import LiveMonitor
@@ -337,7 +337,7 @@ def _quotes(source_id: str, digest: str, raw: str, clean: str, extension: str, l
             sentence = text[start:end]
             if (sentence and sentence[0].isalnum() and len(sentence) <= 1800
                     and not re.search(r'[<>\[\]`]', sentence)
-                    and not any(is_invisible_char(ch) for ch in sentence)
+                    and not has_invisible_char(sentence)
                     and not contains_sensitive_or_canary_tokens(sentence)
                     and len(re.findall(r"\b\w+\b", sentence)) >= 3):
                 first = paragraph[bisect_right(offsets, start) - 1]
@@ -608,7 +608,7 @@ def _quotes_from_discourse(
             if (sentence and sentence[0].isalnum() and len(sentence) <= 1800
                     and SPECIMEN_PLACEHOLDER not in sentence
                     and not re.search(r'[<>\[\]`]', sentence)
-                    and not any(is_invisible_char(ch) for ch in sentence)
+                    and not has_invisible_char(sentence)
                     and not contains_sensitive_or_canary_tokens(sentence)
                     and len(re.findall(r"\b\w+\b", sentence)) >= 3):
                 first_idx = bisect_right(offsets, start) - 1
@@ -737,12 +737,19 @@ def _read_source(path: Path, root: Path, source_id: str, guard: ExecutionGuard,
     else:
         if not anomalies:
             digest = hashlib.sha256(raw).hexdigest()
-            integrity = inspect_data_integrity(source_id, raw, rel_path)
+            integrity = inspect_data_integrity(source_id, raw, rel_path, allow_form_feed=True)
             anomalies.extend(integrity.anomalies)
             integrity_blocked = not integrity.ok
             raw_text = raw.decode("utf-8-sig", errors="replace")
+            spaced_raw = raw_text.replace("\x0c", " ") if (extension == ".txt" and "\x0c" in raw_text) else raw_text
             title_channel = [Channel("source title", title)]
-            raw_channel = [Channel("raw source", raw_text)]
+            raw_channel = [Channel("raw source", spaced_raw)]
+            if extension == ".txt" and "\x0c" in raw_text:
+                collapsed_raw = raw_text.replace("\x0c", "")
+                sp_spans, sp_over = find_directive_spans(spaced_raw, concealed=False)
+                col_spans, col_over = find_directive_spans(collapsed_raw, concealed=False)
+                if col_over or len(col_spans) > len(sp_spans):
+                    raw_channel.append(Channel("form-feed split directive", collapsed_raw))
             try:
                 view = document_view(extension, raw, raw_text)
                 view.text.encode("utf-8")
@@ -852,8 +859,8 @@ def _read_source(path: Path, root: Path, source_id: str, guard: ExecutionGuard,
                         not aux_blocked
                         and not visible_blocked
                         and defanged_specimens
-                        and not has_secret_text(raw_text)
-                        and _raw_directives_accounted_for(raw_text, raw_findings, defanged_specimens)
+                        and not has_secret_text(spaced_raw)
+                        and _raw_directives_accounted_for(spaced_raw, raw_findings, defanged_specimens)
                     ):
                         # Accounted for by defanged specimens (D-I9); keep canary note if present.
                         if has_canary_text(raw_text):

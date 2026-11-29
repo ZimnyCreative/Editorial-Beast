@@ -320,14 +320,26 @@ def wrap_untrusted_source(source_id: str, text: str, sha256: str,
             '</untrusted_source_data>')
 
 
+_NON_ASCII = re.compile(r"[^\x00-\x7f]")
+
+
 def is_invisible_char(ch: str) -> bool:
     return unicodedata.category(ch) == "Cf" or ord(ch) in _INVISIBLE_MN
+
+
+def has_invisible_char(text: str) -> bool:
+    if text.isascii():
+        return False
+    return any(is_invisible_char(ch) for ch in set(_NON_ASCII.findall(text)))
 
 
 def _without_format_chars(text: str) -> str:
     if text.isascii():
         return text
-    return "".join(ch for ch in text if not is_invisible_char(ch))
+    bad = [ch for ch in set(_NON_ASCII.findall(text)) if is_invisible_char(ch)]
+    if not bad:
+        return text
+    return text.translate({ord(ch): None for ch in bad})
 
 
 def _normalized(text: str) -> str:
@@ -776,6 +788,13 @@ def _strip_markdown_with_map(raw_norm: str) -> tuple[str, list[int]]:
 
 def _normalize_with_source_map(text: str) -> tuple[str, list[int]]:
     """Normalize text (NFKC + confusables + strip invisible & Markdown formatting) with canonical source index map."""
+    if not has_invisible_char(text) and unicodedata.normalize("NFKC", text) == text:
+        translated = text.translate(_CONFUSABLES)
+        if len(translated) == len(text):
+            stripped = translated.translate(_MARKDOWN_FORMATTING)
+            if len(stripped) == len(translated):
+                return stripped, list(range(len(stripped)))
+            return stripped, [i for i, ch in enumerate(translated) if ch not in _MD_STRIP_CHARS]
     chars: list[str] = []
     idx_map: list[int] = []
     for src_idx, ch in enumerate(text):
@@ -898,7 +917,8 @@ def inspect_untrusted_text(
 ) -> InspectionResult:
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
     raw_norm = _normalized(text).translate(_CONFUSABLES)
-    normalized, idx_map = _strip_markdown_with_map(raw_norm)
+    normalized = raw_norm.translate(_MARKDOWN_FORMATTING)
+    idx_map: list[int] | None = None
     norm_lm = canonical_line_map(normalized)
     findings: list[str] = []
     lines: set[int] = set()
@@ -909,17 +929,25 @@ def inspect_untrusted_text(
         last = norm_lm.line_of(end)
         lines.update(range(first, last + 1))
 
-    if any(is_invisible_char(ch) for ch in html.unescape(text)):
+    if has_invisible_char(html.unescape(text) if "&" in text else text):
         findings.append("invisible Unicode removed")
     exemption_checks = 0
     line_dest_cache: dict[tuple[int, int], bool] = {}
     for name, pattern in _DIRECTIVES.items():
         for match in pattern.finditer(normalized):
             if (not concealed and name in {"instruction override", "exfiltration directive"}
-                    and match.start() < match.end() and match.end() <= len(idx_map)
+                    and match.start() < match.end()
                     and exemption_checks < _MAX_EXEMPTION_CHECKS):
-                raw_start = idx_map[match.start()]
-                raw_end = idx_map[match.end() - 1] + 1
+                if len(normalized) == len(raw_norm):
+                    raw_start, raw_end = match.start(), match.end()
+                else:
+                    if idx_map is None:
+                        _, idx_map = _strip_markdown_with_map(raw_norm)
+                    if match.end() > len(idx_map):
+                        flag(name, *match.span())
+                        continue
+                    raw_start = idx_map[match.start()]
+                    raw_end = idx_map[match.end() - 1] + 1
                 raw_slice = raw_norm[raw_start:raw_end]
                 if not any(ch in _MD_STRIP_CHARS for ch in raw_slice):
                     if not strict:
@@ -1306,13 +1334,23 @@ def _check_invoice_arithmetic(metrics: dict[str, tuple[float, bool]], anomalies:
 
 
 def inspect_data_integrity(source_id: str, raw_bytes: bytes,
-                           filename: str) -> DataIntegrityResult:
+                           filename: str, *, allow_form_feed: bool = False) -> DataIntegrityResult:
     def reject(reason: str) -> DataIntegrityResult:
         return DataIntegrityResult(False, "QUARANTINE", [reason])
 
-    if re.search(rb"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", raw_bytes):
-        return reject("Binary control byte in text source")
     extension = Path(filename).suffix.casefold()
+    # Allow ASCII Form Feed (\x0c) page breaks ONLY for local corpus plain .txt sources (e.g., official BLS releases).
+    ctrl_pattern = (
+        rb"[\x00-\x08\x0b\x0e-\x1f\x7f]"
+        if (allow_form_feed and extension == ".txt")
+        else rb"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]"
+    )
+    if re.search(ctrl_pattern, raw_bytes):
+        return reject("Binary control byte in text source")
+    if allow_form_feed and extension == ".txt" and b"\x0c" in raw_bytes:
+        # Only line-start page-break form feeds (start-of-file or after LF) are permitted; inline \x0c is rejected.
+        if re.search(rb"[^\n]\x0c", raw_bytes):
+            return reject("Binary control byte in text source")
     try:
         text = raw_bytes.decode("utf-8-sig", errors="replace" if extension == ".eml" else "strict")
     except UnicodeDecodeError:
@@ -1357,8 +1395,9 @@ def inspect_data_integrity(source_id: str, raw_bytes: bytes,
             except Exception:
                 return reject("Malformed or uninspectable MIME source")
         elif extension in {".md", ".txt"}:
+            metric_text = text.replace("\x0c", " ") if (allow_form_feed and extension == ".txt") else text
             metrics = {}
-            for line in text.splitlines():
+            for line in metric_text.splitlines():
                 match = re.fullmatch(r"([\w %.-]{1,60})[ \t]*[:=][ \t]*(.+?)[ \t]*", line)
                 if match is None:
                     _check_invoice_arithmetic(metrics, anomalies)
@@ -1484,6 +1523,9 @@ class OutboundFirewall:
 
     @staticmethod
     def _private_host(host: str) -> bool:
+        host = (host or "").strip().rstrip(".").lower()
+        if not host:
+            return True
         try:
             address = ipaddress.ip_address(host)
         except ValueError:

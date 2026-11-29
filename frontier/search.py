@@ -9,6 +9,8 @@ import time
 from abc import ABC, abstractmethod
 from collections import Counter
 from dataclasses import dataclass, field
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
@@ -31,9 +33,224 @@ _MAX_SEARCH_BYTES = 2 * 1024 * 1024
 _KEENABLE_API_BASE = "https://api.keenable.ai"
 _KEENABLE_SELECT_MCP = "https://select.keenable.ai/mcp"
 _KEENABLE_PUBLIC_TITLE = "Editorial-Beast"
+_KEENABLE_SEARCH_MODES = frozenset({"pro", "realtime"})
+_KEENABLE_MONITOR_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}\Z")
+_KEENABLE_KEY_RE = re.compile(r"[A-Za-z0-9._~+/=-]{1,4096}\Z")
+_KEENABLE_ESTIMATED_CALL_COST_USD = 0.01
+_KEENABLE_UNBILLED_STATUSES = frozenset({400, 401, 402, 403, 404, 429})
+_ISO_DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\Z")
+_SAFE_FETCH_ERROR_CODES = frozenset({
+    "not_stored", "not_found", "private_url_not_allowed", "invalid_url",
+    "timeout", "blocked", "rate_limited", "forbidden", "unauthorized",
+    "upstream_error", "too_large", "invalid_parameter", "invalid_request",
+})
+_ISO_DATE_OR_TS_RE = re.compile(
+    r"^(\d{4}-\d{2}-\d{2})(?:[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})?)?\Z"
+)
+_MONITOR_STATUSES = frozenset({"", "pending", "running", "completed", "failed", "cancelled", "succeeded", "active", "paused", "disabled"})
 _TAVILY_API_BASE = "https://api.tavily.com"
 _TAVILY_CREDIT_USD = 0.008
 _ALLOWED_MCP_TOOLS = frozenset({"select"})
+
+
+def _safe_fetch_error_code(raw_error: object) -> str:
+    """Map untrusted remote fetch error payloads to a fixed allowlisted error code (zero raw echo)."""
+    if isinstance(raw_error, dict):
+        code = str(raw_error.get("code") or "").strip().lower()
+    elif isinstance(raw_error, str):
+        code = raw_error.strip().lower()
+    else:
+        code = ""
+    return code if code in _SAFE_FETCH_ERROR_CODES else "remote_fetch_error"
+
+
+def _normalize_keenable_mode(mode: str | None) -> str:
+    """Map legacy 'search' -> 'pro' and validate Keenable OpenAPI SearchMode enum ('pro' | 'realtime')."""
+    if mode is None:
+        return "pro"
+    cleaned = str(mode).strip().lower()
+    if not cleaned or cleaned == "search":
+        return "pro"
+    if cleaned not in _KEENABLE_SEARCH_MODES:
+        raise ValueError(f"Invalid Keenable search mode {mode!r}; expected 'pro' or 'realtime'")
+    return cleaned
+
+
+def _validate_keenable_max_age_hours(max_age_hours: int | float) -> int | float:
+    """Validate Keenable OpenAPI retrieval.max_age_hours (-1 for index-only, or 0..720)."""
+    if isinstance(max_age_hours, bool) or not isinstance(max_age_hours, (int, float)):
+        raise ValueError("max_age_hours must be -1 or a finite number between 0 and 720")
+    value = float(max_age_hours)
+    if not math.isfinite(value):
+        raise ValueError("max_age_hours must be finite")
+    if value == -1.0:
+        return -1
+    if 0.0 <= value <= 720.0:
+        return int(max_age_hours) if isinstance(max_age_hours, int) else value
+    raise ValueError("max_age_hours must be -1 (index-only) or between 0 and 720")
+
+
+def _parse_decimal_bounded(raw: object, *, allow_negative: bool = False, max_abs: Decimal = Decimal("1000000")) -> Decimal | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    if not isinstance(raw, (str, int, float, Decimal)):
+        return None
+    try:
+        dec = Decimal(str(raw).strip())
+    except (InvalidOperation, ValueError):
+        return None
+    if not dec.is_finite():
+        return None
+    if not allow_negative and dec < 0:
+        return None
+    if abs(dec) > max_abs:
+        return None
+    return dec
+
+
+def _parse_keenable_usage(payload: dict) -> dict:
+    """Strictly parse Keenable usage telemetry in Decimal (flags invalid_cost=True if usage is malformed)."""
+    usage = payload.get("usage")
+    if usage is None:
+        return {
+            "cost_usd": 0.0, "cost_decimal": Decimal("0"), "credits_remaining": None,
+            "credits_used": None, "sku": "", "paid": None, "has_usage": False, "has_cost": False, "invalid_cost": False,
+        }
+    if not isinstance(usage, dict):
+        return {
+            "cost_usd": None, "cost_decimal": None, "credits_remaining": None,
+            "credits_used": None, "sku": "", "paid": None, "has_usage": True, "has_cost": True, "invalid_cost": True,
+        }
+
+    cost_dec: Decimal | None = None
+    invalid_cost = False
+    found_cost_section = False
+    for key in ("cost", "total"):
+        section = usage.get(key)
+        if section is not None:
+            found_cost_section = True
+            if not isinstance(section, dict) or section.get("amount_decimal") is None:
+                invalid_cost = True
+            else:
+                parsed = _parse_decimal_bounded(section.get("amount_decimal"), allow_negative=False, max_abs=Decimal("1000"))
+                if parsed is None:
+                    invalid_cost = True
+                else:
+                    cost_dec = parsed
+                    invalid_cost = False
+                    break
+
+    credits_remaining: float | None = None
+    balance = usage.get("balance")
+    if isinstance(balance, dict) and balance.get("amount_decimal") is not None:
+        bal = _parse_decimal_bounded(balance.get("amount_decimal"), allow_negative=True)
+        if bal is not None:
+            credits_remaining = float(bal)
+    elif usage.get("credits_remaining") is not None:
+        bal = _parse_decimal_bounded(usage.get("credits_remaining"), allow_negative=True)
+        if bal is not None:
+            credits_remaining = float(bal)
+
+    credits_used: float | None = None
+    if usage.get("credits") is not None:
+        cu = _parse_decimal_bounded(usage.get("credits"), allow_negative=False)
+        if cu is not None:
+            credits_used = float(cu)
+
+    sku = str(usage.get("sku") or "").strip()[:64]
+    paid = usage.get("paid") if isinstance(usage.get("paid"), bool) else None
+    if found_cost_section and cost_dec is None:
+        invalid_cost = True
+    return {
+        "cost_usd": (None if invalid_cost else float(cost_dec if cost_dec is not None else Decimal("0"))),
+        "cost_decimal": (None if invalid_cost else (cost_dec if cost_dec is not None else Decimal("0"))),
+        "credits_remaining": credits_remaining,
+        "credits_used": credits_used,
+        "sku": sku,
+        "paid": paid,
+        "has_usage": True,
+        "has_cost": found_cost_section,
+        "invalid_cost": invalid_cost,
+    }
+
+
+def _aggregate_keenable_usage(payload: dict) -> dict:
+    """Extract top-level, MCP result, or summed Decimal batch-results usage telemetry (preserving top-level balance)."""
+    usage = _parse_keenable_usage(payload)
+    if usage["invalid_cost"] or usage["has_cost"]:
+        return usage
+    top_bal = usage["credits_remaining"]
+    if isinstance(payload.get("result"), dict):
+        res_u = _parse_keenable_usage(payload["result"])
+        if res_u["invalid_cost"] or res_u["has_cost"]:
+            if res_u["credits_remaining"] is None and top_bal is not None:
+                res_u = dict(res_u, credits_remaining=top_bal)
+            return res_u
+    if isinstance(payload.get("results"), list):
+        total_dec = Decimal("0")
+        last_bal: float | None = top_bal
+        any_usage = False
+        any_invalid = False
+        sku = usage["sku"]
+        paid: bool | None = usage["paid"]
+        for entry in payload["results"]:
+            if isinstance(entry, dict) and entry.get("usage") is not None:
+                any_usage = True
+                iu = _parse_keenable_usage(entry)
+                if iu["invalid_cost"] or iu.get("cost_decimal") is None:
+                    any_invalid = True
+                else:
+                    total_dec += iu["cost_decimal"]
+                if iu["credits_remaining"] is not None:
+                    last_bal = iu["credits_remaining"]
+                if iu["sku"] and not sku:
+                    sku = iu["sku"]
+                if iu["paid"] is not None:
+                    paid = iu["paid"]
+        if any_usage:
+            return {
+                "cost_usd": None if any_invalid else float(total_dec),
+                "cost_decimal": None if any_invalid else total_dec,
+                "credits_remaining": last_bal,
+                "credits_used": usage["credits_used"],
+                "sku": sku,
+                "paid": paid,
+                "has_usage": True,
+                "has_cost": True,
+                "invalid_cost": any_invalid,
+            }
+    return usage
+
+
+def _validate_search_iso_date(raw: str | None, label: str) -> str | None:
+    """Validate optional YYYY-MM-DD search date filter fail-closed before comparison or min()."""
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise ValueError(f"{label} must be a YYYY-MM-DD string")
+    val = raw.strip()
+    if not val:
+        return None
+    if not _ISO_DATE_ONLY_RE.fullmatch(val):
+        raise ValueError(f"{label} must be a valid YYYY-MM-DD date")
+    date.fromisoformat(val)
+    return val
+
+
+def _effective_before_cutoff(published_before: str | None, as_of_date: str | None) -> str | None:
+    """Return the stricter (earlier) ISO date bound between published_before and as_of_date."""
+    if published_before and as_of_date:
+        return min(published_before, as_of_date)
+    return published_before or as_of_date
+
+
+def _hit_passes_cutoff(published_at: str, cutoff_date: str | None, *, require_dated: bool = False) -> bool:
+    """Enforce zero-hindsight publication date cutoff (and optionally drop undated hits)."""
+    if not cutoff_date:
+        return True
+    if not published_at:
+        return not require_dated
+    return published_at[:10] <= cutoff_date
 _BM25_STOPWORDS_2 = frozenset({
     "am", "an", "as", "at", "be", "by", "do", "go", "he", "if",
     "in", "is", "it", "me", "my", "no", "of", "on", "or", "so",
@@ -167,34 +384,28 @@ def _sanitize_remote_url(raw_url: str) -> str | None:
 
 
 def _sanitize_date_field(raw_date: str) -> str | None:
-    """Validate optional published_at/acquired_at metadata; returns None if quarantined or control-bearing."""
-    val = (raw_date or "").strip()
+    """Validate optional published_at/acquired_at strictly as ISO-8601 date or timestamp."""
+    if not isinstance(raw_date, str):
+        return None
+    val = raw_date.strip()
     if not val:
         return ""
-    if re.search(r"[\r\n\x00-\x1f\x7f]", val) or any(is_invisible_char(ch) for ch in val) or len(val) > 64:
+    if len(val) > 40 or any(is_invisible_char(ch) for ch in val):
         return None
-    check = inspect_untrusted_text("search_date", val)
-    if check.status == "QUARANTINED":
+    match = _ISO_DATE_OR_TS_RE.fullmatch(val)
+    if not match:
         return None
-    return check.sanitized_text.strip()
+    try:
+        iso_for_py = val[:-1] + "+00:00" if val.endswith("Z") else val
+        datetime.fromisoformat(iso_for_py)
+    except ValueError:
+        return None
+    return val
 
 
 def _parse_usage_cost(payload: dict) -> float:
-    usage = payload.get("usage")
-    if not isinstance(usage, dict):
-        return 0.0
-    for key in ("cost", "total"):
-        section = usage.get(key)
-        if isinstance(section, dict):
-            raw = section.get("amount_decimal")
-            if raw is not None:
-                try:
-                    value = float(raw)
-                    if math.isfinite(value) and value >= 0:
-                        return value
-                except (TypeError, ValueError):
-                    pass
-    return 0.0
+    cost = _aggregate_keenable_usage(payload)["cost_usd"]
+    return float(cost) if cost is not None else 0.0
 
 
 def _sanitize_hit(title: str, url: str, snippet: str, *, published_at: str = "",
@@ -257,6 +468,8 @@ class LocalSearchBackend(SearchBackend):
             try:
                 with read_file(path) as handle:
                     raw = handle.read(4 * 1024 * 1024)
+                if ext == ".txt" and re.search(rb"[^\n]\x0c", raw):
+                    continue
                 text = raw.decode("utf-8-sig")
                 view = document_view(ext, raw, text)
             except Exception:
@@ -387,8 +600,15 @@ class KeenablePublicSearchBackend(SearchBackend):
         return data
 
     def search(self, query: SearchQuery) -> list[SearchHit]:
+        clean_after = _validate_search_iso_date(query.published_after, "published_after")
+        clean_before = _validate_search_iso_date(query.published_before, "published_before")
+        clean_as_of = _validate_search_iso_date(query.as_of_date, "as_of_date")
+        effective_before = _effective_before_cutoff(clean_before, clean_as_of)
+        if clean_after and effective_before and clean_after > effective_before:
+            raise ValueError("published_after must not exceed published_before / as_of_date")
         payload: dict = {
             "query": query.query,
+            "mode": _normalize_keenable_mode(query.mode),
             "max_results": query.max_results,
             "snippet_max_length": query.snippet_max_length,
         }
@@ -396,12 +616,13 @@ class KeenablePublicSearchBackend(SearchBackend):
             payload["site"] = query.site
         if query.exclude_domains:
             payload["exclude_domains"] = list(query.exclude_domains)
-        if query.published_after:
-            payload["published_after"] = query.published_after
-        if query.published_before:
-            payload["published_before"] = query.published_before
+        if clean_after:
+            payload["published_after"] = clean_after
+        if effective_before:
+            payload["published_before"] = effective_before
         data = self._post("/v1/search/public", payload)
         hits: list[SearchHit] = []
+        hit_meta = {"time_machine_fallback": True} if clean_as_of else {}
         for item in data.get("results", []):
             if not isinstance(item, dict):
                 continue
@@ -413,38 +634,69 @@ class KeenablePublicSearchBackend(SearchBackend):
                 acquired_at=str(item.get("acquired_at") or ""),
                 backend=self.name,
                 cost_usd=0.0,
+                metadata=hit_meta,
             )
-            if hit is not None:
+            if hit is not None and _hit_passes_cutoff(hit.published_at, effective_before, require_dated=bool(clean_as_of)):
                 hits.append(hit)
         return hits
 
-    def fetch(self, url: str, *, include_markdown: bool = True) -> FetchedDocument:
-        if inspect_source_url(url):
+    def fetch(
+        self,
+        url: str,
+        *,
+        max_age_hours: int | float = -1,
+        max_chars: int | None = None,
+        include_markdown: bool = True,
+    ) -> FetchedDocument:
+        del include_markdown  # FetchPostPublicRequest always returns markdown in `content` and forbids extra keys.
+        clean_url = _sanitize_remote_url(url)
+        if clean_url is None or OutboundFirewall._private_host((urlsplit(clean_url).hostname or "").lower()):
             raise FirewallBlocked("Blocked unsafe target URL for fetch")
-        data = self._post("/v1/fetch/public", {"url": url, "include_markdown": include_markdown})
-        item = (data["results"][0] if isinstance(data.get("results"), list) and data["results"]
-                and isinstance(data["results"][0], dict) else data)
-        returned_url = str(item.get("url") or url)
-        if inspect_source_url(returned_url):
+        validated_age = _validate_keenable_max_age_hours(max_age_hours)
+        limit_chars = max(1, int(max_chars)) if max_chars is not None else None
+        body: dict = {"urls": [clean_url], "retrieval": {"max_age_hours": validated_age}}
+        if limit_chars is not None:
+            body["content"] = {"max_chars": limit_chars}
+        data = self._post("/v1/fetch/public", body)
+        results = data.get("results")
+        if isinstance(results, list):
+            if not results or not isinstance(results[0], dict):
+                raise RuntimeError("Keenable public fetch failed: empty_results")
+            item = results[0]
+        elif isinstance(data, dict):
+            item = data
+        else:
+            raise RuntimeError("Keenable public fetch failed: malformed_response")
+        if item.get("error"):
+            raise RuntimeError(f"Keenable public fetch failed: {_safe_fetch_error_code(item['error'])}")
+        returned_url = _sanitize_remote_url(str(item.get("url") or clean_url))
+        if returned_url is None or OutboundFirewall._private_host((urlsplit(returned_url).hostname or "").lower()):
             raise FirewallBlocked("Returned fetch URL failed source URL guardrail")
         title_check = inspect_untrusted_text("keenable_fetch_title", str(item.get("title") or ""))
         if title_check.status == "QUARANTINED":
             raise ValueError("Fetched document title failed untrusted text inspection")
-        raw_text = str(item.get("markdown") or item.get("text") or item.get("content") or "")
-        inspection = inspect_untrusted_text("keenable_fetch", raw_text)
+        raw_content = item.get("content") if isinstance(item.get("content"), str) else (
+            item.get("markdown") if isinstance(item.get("markdown"), str) else (
+                item.get("text") if isinstance(item.get("text"), str) else ""
+            )
+        )
+        if not raw_content.strip():
+            raise ValueError("Fetched document content was empty")
+        inspection = inspect_untrusted_text("keenable_fetch", raw_content)
         if inspection.status == "QUARANTINED":
             raise ValueError("Fetched document failed untrusted text inspection")
+        final_text = inspection.sanitized_text[:limit_chars] if limit_chars is not None else inspection.sanitized_text
         return FetchedDocument(
             url=returned_url,
             title=title_check.sanitized_text.strip(),
-            text=inspection.sanitized_text,
+            text=final_text,
             source_backend=self.name,
             cost_usd=0.0,
         )
 
 
 class KeenableSearchBackend(SearchBackend):
-    """Keyed Keenable API backend with X-API-Key, Time Machine, Select MCP, and cost ledger."""
+    """Keyed Keenable API backend with X-API-Key, Time Machine, Select MCP, Monitors, and cost ledger."""
 
     name = "keenable"
 
@@ -453,14 +705,18 @@ class KeenableSearchBackend(SearchBackend):
                  budget: BudgetController | None = None,
                  audit: AuditTrail | None = None,
                  timeout_sec: float = 20.0):
-        if not api_key or not api_key.strip():
+        if not isinstance(api_key, str) or not api_key.strip():
             raise ValueError("KEENABLE_API_KEY is required for the keyed keenable search backend")
-        self._api_key = api_key.strip()
+        cleaned_key = api_key.strip()
+        if not _KEENABLE_KEY_RE.fullmatch(cleaned_key):
+            raise ValueError("KEENABLE_API_KEY contains invalid header characters")
+        self._api_key = cleaned_key
         self.base_url = base_url.rstrip("/")
         self.select_mcp_url = select_mcp_url.rstrip("/")
         self.budget = budget
         self.audit = audit
         self.timeout_sec = timeout_sec
+        self.last_usage: dict = {"cost_usd": 0.0, "credits_remaining": None, "credits_used": None, "sku": "", "paid": None}
         allowed = {"api.keenable.ai", "select.keenable.ai"}
         for candidate in (self.base_url, self.select_mcp_url):
             host = (urlsplit(candidate).hostname or "").lower()
@@ -468,54 +724,98 @@ class KeenableSearchBackend(SearchBackend):
                 allowed.add(host)
         self.firewall = OutboundFirewall(frozenset(allowed))
 
-    def _post_json(self, url: str, body: dict, *, stage: str = "research") -> tuple[dict, float]:
-        encoded = canonical_json(body)
+    def _request_json(
+        self,
+        method: str,
+        url: str,
+        body: dict | None = None,
+        *,
+        stage: str = "research",
+        estimated_cost_usd: float = _KEENABLE_ESTIMATED_CALL_COST_USD,
+    ) -> tuple[dict, float]:
+        encoded = canonical_json(body) if body is not None else None
         headers = {
-            "Content-Type": "application/json",
             "Accept": "application/json",
             "X-API-Key": self._api_key,
         }
-        decision = self.firewall.check_outbound(url, payload=encoded.decode("utf-8"), headers=headers)
+        if encoded is not None:
+            headers["Content-Type"] = "application/json"
+        decision = self.firewall.check_outbound(
+            url,
+            payload=encoded.decode("utf-8") if encoded is not None else "",
+            headers=headers,
+        )
         if not decision.allowed:
             raise FirewallBlocked(decision.reason)
         opener = build_opener(ProxyHandler({}), _NoRedirects())
-        for attempt in range(2):
-            req = Request(url, data=encoded, headers=headers, method="POST")
-            try:
-                with opener.open(req, timeout=self.timeout_sec) as response:
-                    raw = response.read(_MAX_SEARCH_BYTES + 1)
-            except HTTPError as error:
-                if error.code == 402:
-                    raise RuntimeError("Keenable API returned HTTP 402 Payment Required (fail-closed, 0 retries)") from None
-                if error.code == 429 and attempt == 0:
-                    retry_after = error.headers.get("Retry-After", "1") if error.headers else "1"
-                    try:
-                        delay = min(10.0, max(0.0, float(retry_after)))
-                    except ValueError:
-                        delay = 1.0
-                    if delay > 0:
-                        time.sleep(delay)
-                    continue
-                raise RuntimeError(f"Keenable API returned HTTP {error.code}") from error
-            if len(raw) > _MAX_SEARCH_BYTES:
-                raise RuntimeError("Keenable API response exceeded 2 MiB safety cap")
-            data = strict_json(raw)
-            if not isinstance(data, dict):
-                raise ValueError("Invalid Keenable JSON response")
-            cost = _parse_usage_cost(data)
-            if cost == 0.0 and isinstance(data.get("result"), dict):
-                cost = _parse_usage_cost(data["result"])
-            if self.budget is not None and cost > 0:
-                self.budget.record_external_cost(stage, self.name, cost, self.audit, detail=urlsplit(url).path)
-            return data, cost
-        raise RuntimeError("Keenable API retries exhausted")
+
+        def _execute() -> tuple[dict, float]:
+            if self.budget is not None and estimated_cost_usd > 0:
+                self.budget.preflight_external_cost(stage, estimated_cost_usd, audit=self.audit)
+            for attempt in range(2):
+                req = Request(url, data=encoded, headers=headers, method=method)
+                try:
+                    with opener.open(req, timeout=self.timeout_sec) as response:
+                        raw = response.read(_MAX_SEARCH_BYTES + 1)
+                except HTTPError as error:
+                    if error.code == 402:
+                        raise RuntimeError("Keenable API returned HTTP 402 Payment Required (fail-closed, 0 retries)") from None
+                    if error.code == 429 and attempt == 0:
+                        retry_after = error.headers.get("Retry-After", "1") if error.headers else "1"
+                        try:
+                            delay = min(10.0, max(0.0, float(retry_after)))
+                        except ValueError:
+                            delay = 1.0
+                        if delay > 0:
+                            time.sleep(delay)
+                        continue
+                    if error.code not in _KEENABLE_UNBILLED_STATUSES and self.budget is not None and estimated_cost_usd > 0:
+                        self.budget.record_external_cost(stage, self.name, estimated_cost_usd, self.audit, detail=f"{urlsplit(url).path}:http_{error.code}")
+                    raise RuntimeError(f"Keenable API returned HTTP {error.code}") from None
+                except Exception:
+                    if self.budget is not None and estimated_cost_usd > 0:
+                        self.budget.record_external_cost(stage, self.name, estimated_cost_usd, self.audit, detail=f"{urlsplit(url).path}:unsettled")
+                    raise
+                if len(raw) > _MAX_SEARCH_BYTES:
+                    if self.budget is not None and estimated_cost_usd > 0:
+                        self.budget.record_external_cost(stage, self.name, estimated_cost_usd, self.audit, detail=f"{urlsplit(url).path}:oversized")
+                    raise RuntimeError("Keenable API response exceeded 2 MiB safety cap")
+                try:
+                    data = strict_json(raw)
+                except ValueError:
+                    if self.budget is not None and estimated_cost_usd > 0:
+                        self.budget.record_external_cost(stage, self.name, estimated_cost_usd, self.audit, detail=f"{urlsplit(url).path}:malformed_json")
+                    raise
+                if not isinstance(data, dict):
+                    if self.budget is not None and estimated_cost_usd > 0:
+                        self.budget.record_external_cost(stage, self.name, estimated_cost_usd, self.audit, detail=f"{urlsplit(url).path}:non_dict")
+                    raise ValueError("Invalid Keenable JSON response")
+                usage = _aggregate_keenable_usage(data)
+                if usage["invalid_cost"] or usage["cost_usd"] is None:
+                    if self.budget is not None and estimated_cost_usd > 0:
+                        self.budget.record_external_cost(stage, self.name, estimated_cost_usd, self.audit, detail=f"{urlsplit(url).path}:invalid_usage")
+                    raise ValueError("Invalid Keenable usage cost metadata")
+                self.last_usage = usage
+                cost = float(usage["cost_usd"])
+                if self.budget is not None and cost > 0:
+                    self.budget.record_external_cost(stage, self.name, cost, self.audit, detail=urlsplit(url).path)
+                return data, cost
+            raise RuntimeError("Keenable API retries exhausted")
+
+        if self.budget is not None:
+            with self.budget.paid_request_lock():
+                return _execute()
+        return _execute()
+
+    def _post_json(self, url: str, body: dict, *, stage: str = "research", estimated_cost_usd: float = _KEENABLE_ESTIMATED_CALL_COST_USD) -> tuple[dict, float]:
+        return self._request_json("POST", url, body, stage=stage, estimated_cost_usd=estimated_cost_usd)
 
     def _build_search_body(self, query: SearchQuery) -> dict:
         body: dict = {
             "query": query.query,
             "max_results": query.max_results,
             "snippet_max_length": query.snippet_max_length,
-            "mode": query.mode,
+            "mode": _normalize_keenable_mode(query.mode),
         }
         if query.site:
             body["site"] = query.site
@@ -528,23 +828,39 @@ class KeenableSearchBackend(SearchBackend):
         return body
 
     def search(self, query: SearchQuery) -> list[SearchHit]:
+        clean_after = _validate_search_iso_date(query.published_after, "published_after")
+        clean_before = _validate_search_iso_date(query.published_before, "published_before")
+        clean_as_of = _validate_search_iso_date(query.as_of_date, "as_of_date")
+        effective_before = _effective_before_cutoff(clean_before, clean_as_of)
+        if clean_after and effective_before and clean_after > effective_before:
+            raise ValueError("published_after must not exceed published_before / as_of_date")
         body = self._build_search_body(query)
+        if clean_after:
+            body["published_after"] = clean_after
+        if clean_before:
+            body["published_before"] = clean_before
         tm_fallback = False
-        if query.as_of_date:
-            tm_body = dict(body, as_of=query.as_of_date)
+        if clean_as_of:
+            tm_body = dict(body, as_of=clean_as_of)
+            if effective_before:
+                tm_body["published_before"] = effective_before
             try:
                 data, cost = self._post_json(f"{self.base_url}/v1/time-machine/search", tm_body)
             except RuntimeError as error:
-                if "HTTP 404" in str(error) or "HTTP 501" in str(error):
+                if "HTTP 403" in str(error) or "HTTP 404" in str(error) or "HTTP 501" in str(error):
                     tm_fallback = True
-                    fallback_body = dict(body, published_before=query.published_before or query.as_of_date)
+                    fallback_body = dict(body, published_before=effective_before)
                     data, cost = self._post_json(f"{self.base_url}/v1/search", fallback_body)
                 else:
                     raise
         else:
             data, cost = self._post_json(f"{self.base_url}/v1/search", body)
         hits: list[SearchHit] = []
-        hit_meta = {"time_machine_fallback": True} if tm_fallback else {}
+        hit_meta: dict = {}
+        if tm_fallback:
+            hit_meta["time_machine_fallback"] = True
+        if self.last_usage.get("credits_remaining") is not None:
+            hit_meta["credits_remaining"] = self.last_usage["credits_remaining"]
         for item in data.get("results", []):
             if not isinstance(item, dict):
                 continue
@@ -558,41 +874,125 @@ class KeenableSearchBackend(SearchBackend):
                 cost_usd=cost,
                 metadata=hit_meta,
             )
-            if hit is not None:
+            if hit is not None and _hit_passes_cutoff(hit.published_at, effective_before, require_dated=bool(clean_as_of and tm_fallback)):
                 hits.append(hit)
         return hits
 
-    def fetch(self, url: str, *, max_age_hours: int = 24) -> FetchedDocument:
-        if inspect_source_url(url):
+    def fetch(self, url: str, *, max_age_hours: int | float = -1, max_chars: int | None = None) -> FetchedDocument:
+        clean_url = _sanitize_remote_url(url)
+        if clean_url is None or OutboundFirewall._private_host((urlsplit(clean_url).hostname or "").lower()):
             raise FirewallBlocked("Blocked unsafe target URL for fetch")
-        data, cost = self._post_json(
-            f"{self.base_url}/v1/fetch",
-            {"urls": [url], "retrieval": {"max_age_hours": int(max_age_hours)}},
-        )
-        item = (data["results"][0] if isinstance(data.get("results"), list) and data["results"]
-                and isinstance(data["results"][0], dict) else data)
-        returned_url = str(item.get("url") or url)
-        if inspect_source_url(returned_url):
+        validated_age = _validate_keenable_max_age_hours(max_age_hours)
+        limit_chars = max(1, int(max_chars)) if max_chars is not None else None
+        body: dict = {"urls": [clean_url], "retrieval": {"max_age_hours": validated_age}}
+        if limit_chars is not None:
+            body["content"] = {"max_chars": limit_chars}
+        data, cost = self._post_json(f"{self.base_url}/v1/fetch", body)
+        results = data.get("results")
+        if isinstance(results, list):
+            if not results or not isinstance(results[0], dict):
+                raise RuntimeError("Keenable fetch failed: empty_results")
+            item = results[0]
+        elif isinstance(data, dict):
+            item = data
+        else:
+            raise RuntimeError("Keenable fetch failed: malformed_response")
+        if item.get("error"):
+            raise RuntimeError(f"Keenable fetch failed: {_safe_fetch_error_code(item['error'])}")
+        returned_url = _sanitize_remote_url(str(item.get("url") or clean_url))
+        if returned_url is None or OutboundFirewall._private_host((urlsplit(returned_url).hostname or "").lower()):
             raise FirewallBlocked("Returned fetch URL failed source URL guardrail")
         title_check = inspect_untrusted_text("keenable_fetch_title", str(item.get("title") or ""))
         if title_check.status == "QUARANTINED":
             raise ValueError("Fetched document title failed untrusted text inspection")
-        raw_text = str(item.get("markdown") or item.get("text") or item.get("content") or "")
-        inspection = inspect_untrusted_text("keenable_fetch", raw_text)
+        raw_content = item.get("content") if isinstance(item.get("content"), str) else (
+            item.get("markdown") if isinstance(item.get("markdown"), str) else (
+                item.get("text") if isinstance(item.get("text"), str) else ""
+            )
+        )
+        if not raw_content.strip():
+            raise ValueError("Fetched document content was empty")
+        inspection = inspect_untrusted_text("keenable_fetch", raw_content)
         if inspection.status == "QUARANTINED":
             raise ValueError("Fetched document failed untrusted text inspection")
+        final_text = inspection.sanitized_text[:limit_chars] if limit_chars is not None else inspection.sanitized_text
         return FetchedDocument(
             url=returned_url,
             title=title_check.sanitized_text.strip(),
-            text=inspection.sanitized_text,
+            text=final_text,
             source_backend=self.name,
             cost_usd=cost,
         )
 
+    def create_monitor(
+        self,
+        *,
+        monitor_type: str = "search",
+        name: str | None = None,
+        query: str | None = None,
+        url: str | None = None,
+        watch_for: str | None = None,
+        sensitivity: str = "meaningful",
+        max_results: int = 10,
+        include_domains: tuple[str, ...] = (),
+        exclude_domains: tuple[str, ...] = (),
+        schedule: dict | None = None,
+    ) -> dict:
+        if monitor_type not in {"search", "page"}:
+            raise ValueError("monitor_type must be 'search' or 'page'")
+        body: dict = {"type": monitor_type}
+        if name:
+            body["name"] = str(name)[:200]
+        if monitor_type == "search":
+            if not query or not str(query).strip():
+                raise ValueError("query is required for a 'search' monitor")
+            search_obj: dict = {"query": str(query).strip(), "max_results": max(1, min(100, int(max_results)))}
+            if include_domains:
+                search_obj["include_domains"] = list(include_domains)
+            if exclude_domains:
+                search_obj["exclude_domains"] = list(exclude_domains)
+            body["search"] = search_obj
+        else:
+            clean_url = _sanitize_remote_url(str(url or ""))
+            if clean_url is None or OutboundFirewall._private_host((urlsplit(clean_url).hostname or "").lower()):
+                raise FirewallBlocked("Blocked unsafe target URL for page monitor")
+            if sensitivity not in {"meaningful", "any"}:
+                raise ValueError("sensitivity must be 'meaningful' or 'any'")
+            page_obj: dict = {"url": clean_url, "sensitivity": sensitivity}
+            if watch_for:
+                page_obj["watch_for"] = str(watch_for).strip()[:1000]
+            body["page"] = page_obj
+        if schedule is not None:
+            body["schedule"] = dict(schedule)
+        data, _ = self._post_json(f"{self.base_url}/v1/monitors", body, stage="research_monitors")
+        return data
+
+    def list_monitor_runs(self, monitor_id: str) -> list[dict]:
+        if not isinstance(monitor_id, str) or not _KEENABLE_MONITOR_ID_RE.fullmatch(monitor_id):
+            raise ValueError("Invalid Keenable monitor_id")
+        data, _ = self._request_json("GET", f"{self.base_url}/v1/monitors/{monitor_id}/runs", stage="research_monitors")
+        items = data.get("data", [])
+        return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+
+    def list_monitor_versions(self, monitor_id: str) -> list[dict]:
+        if not isinstance(monitor_id, str) or not _KEENABLE_MONITOR_ID_RE.fullmatch(monitor_id):
+            raise ValueError("Invalid Keenable monitor_id")
+        data, _ = self._request_json("GET", f"{self.base_url}/v1/monitors/{monitor_id}/versions", stage="research_monitors")
+        items = data.get("data", [])
+        return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+
+    def get_monitor_diff(self, monitor_id: str) -> dict:
+        """Fetch latest page/search monitor run diff and sanitize every field through Castle Gate."""
+        from frontier.research.airlock import _sanitize_monitor_diff_runs
+
+        runs = self.list_monitor_runs(monitor_id)
+        return _sanitize_monitor_diff_runs(monitor_id, runs, extra_secrets=(self._api_key,), audit=self.audit)
+
     def time_machine_versions(self, url: str) -> list[dict]:
-        if inspect_source_url(url):
+        clean_url = _sanitize_remote_url(url)
+        if clean_url is None or OutboundFirewall._private_host((urlsplit(clean_url).hostname or "").lower()):
             raise FirewallBlocked("Blocked unsafe target URL for Time Machine versions")
-        data, _ = self._post_json(f"{self.base_url}/v1/time-machine/versions", {"url": url})
+        data, _ = self._post_json(f"{self.base_url}/v1/time-machine/versions", {"url": clean_url})
         versions = data.get("versions", [])
         return versions if isinstance(versions, list) else []
 
@@ -800,11 +1200,36 @@ def create_search_backend(kind: str = "local", *, corpus_dir: Path | None = None
     if kind == "searxng":
         return SearXNGSearchBackend(base_url=searxng_url)
     if kind == "keenable-public":
-        return KeenablePublicSearchBackend()
+        return KeenablePublicSearchBackend(base_url=base_url or _KEENABLE_API_BASE)
     if kind == "keenable":
-        return KeenableSearchBackend(api_key=keenable_api_key, budget=budget, audit=audit)
+        return KeenableSearchBackend(
+            api_key=keenable_api_key,
+            base_url=base_url or _KEENABLE_API_BASE,
+            budget=budget,
+            audit=audit,
+        )
+    if kind == "keenable-airlock":
+        from frontier.research.airlock import KeenableAirlockBackend
+
+        return KeenableAirlockBackend(
+            api_key=keenable_api_key or None,
+            base_url=base_url or _KEENABLE_API_BASE,
+            budget=budget,
+            killswitch=killswitch,
+            audit=audit,
+            timeout_sec=timeout_sec,
+        )
     if kind == "tavily":
         return TavilySearchBackend(api_key=tavily_api_key, budget=budget, audit=audit)
+    if kind == "federal-register":
+        from frontier.research.airlock import FederalRegisterSearchBackend
+
+        return FederalRegisterSearchBackend(
+            base_url=base_url or "https://www.federalregister.gov",
+            killswitch=killswitch,
+            audit=audit,
+            timeout_sec=timeout_sec,
+        )
     if kind == "google-grounding":
         from frontier.research.airlock import GoogleGroundingAirlockBackend
 

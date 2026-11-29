@@ -19,6 +19,15 @@ _JSON_DATE = re.compile(
     r'"(?:published_at|published_date|date|updated)"\s*:\s*"([^"]{8,40})"'
 )
 _XML_DATE = re.compile(r"<(?:pubDate|published|updated)>([^<]{8,60})</(?:pubDate|published|updated)>", re.I)
+_EMBARGO_RELEASE_DATE = re.compile(
+    r"(?im)^Transmission\s+of\s+material\s+in\s+this\s+(?:news\s+)?release\s+is\s+embargoed\s+until\b"
+    r"[^\n]{0,40}\r?\n[^\n]{0,60}?\b"
+    r"(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2}),\s+(\d{4})\b"
+)
+_MONTH_MAP = {
+    "january": 1, "february": 2, "march": 3, "april": 4, "may": 5, "june": 6,
+    "july": 7, "august": 8, "september": 9, "october": 10, "november": 11, "december": 12,
+}
 
 
 def normalize_as_of_utc(value: str | None) -> str:
@@ -64,6 +73,16 @@ def extract_published_at(text: str) -> str | None:
             parsed = _parse_any_date(match.group(1))
             if parsed:
                 return parsed
+    embargo = _EMBARGO_RELEASE_DATE.search(head)
+    if embargo:
+        month = _MONTH_MAP.get(embargo.group(1).casefold())
+        day = int(embargo.group(2))
+        year = int(embargo.group(3))
+        if month is not None:
+            try:
+                return date(year, month, day).isoformat()
+            except ValueError:
+                pass
     return None
 
 

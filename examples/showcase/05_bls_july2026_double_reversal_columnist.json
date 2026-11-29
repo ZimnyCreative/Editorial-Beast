@@ -1,0 +1,59 @@
+{
+  "audit_trace": "examples/showcase/bls-2026-oct.jsonl",
+  "basis_sources": [
+    "03_employment_situation_september_2026_payroll_revisions.txt"
+  ],
+  "beat": "markets",
+  "cold_read_critiques": {
+    "anthropic_claude_opus_5_5_high": {
+      "pillars": {
+        "clearness_of_style": 6.5,
+        "moral_public_stakes": 6.5,
+        "persuasive_power_narrative_propulsion": 7.5,
+        "sound_reasoning_fair_steelman": 8.0
+      },
+      "score_out_of_10": 7.3,
+      "transcript_sha256": "87f651fe01b054d53b062925c67c00147a07abb263d5332988b99dacfb606935"
+    },
+    "openai_codex_gpt_6_2_sol_high": {
+      "pillars": {
+        "clearness_of_style": 7.5,
+        "moral_public_stakes": 6.5,
+        "persuasive_power_narrative_propulsion": 8.0,
+        "sound_reasoning_fair_steelman": 7.5
+      },
+      "score_out_of_10": 7.4,
+      "transcript_sha256": "5598890c0392423b6e70c32c0e713265268e60fafb0eb3c81f59a3293e070a3b"
+    }
+  },
+  "dissent_galley_relpath": "examples/showcase/05_bls_july2026_dissent_polemicist.md",
+  "dissent_packet_relpath": "examples/showcase/05_bls_july2026_dissent_polemicist.json",
+  "dissent_replay_file": "examples/replays/bls_2026_dissent_replay.jsonl",
+  "dissent_voice": "polemicist",
+  "flagship_id": "flagship-05-bls-july2026-double-reversal",
+  "galley_relpath": "examples/showcase/05_bls_july2026_double_reversal_columnist.md",
+  "galley_sha256": "80aa768e8c34da3a25673341253276f8e3cb3de0c8281d3e5758ddb490bd2d16",
+  "live_cost_usd": 0.768912,
+  "mode": "evolving",
+  "model": "gemini-4-carbon",
+  "packet_dir": "examples/showcase/bls-2026-oct",
+  "prior_run_id": "bls-2026-sep",
+  "public_domain_authority": "17 U.S.C. § 105 (U.S. Bureau of Labor Statistics via St. Louis Fed FRASER archive)",
+  "replay_files": [
+    "examples/replays/bls_2026_aug_replay.jsonl",
+    "examples/replays/bls_2026_sep_replay.jsonl",
+    "examples/replays/bls_2026_oct_replay.jsonl",
+    "examples/replays/bls_2026_dissent_replay.jsonl"
+  ],
+  "run_id": "bls-2026-oct",
+  "shift": "reversed",
+  "shift_chain": {
+    "bls-2026-oct<-bls-2026-aug": "held",
+    "bls-2026-oct<-bls-2026-sep": "reversed",
+    "bls-2026-sep<-bls-2026-aug": "refined"
+  },
+  "title": "The Minus Sign Returns to July, and Still Changes Little",
+  "voice": "critic",
+  "voice_passed": true,
+  "voice_score": 50
+}

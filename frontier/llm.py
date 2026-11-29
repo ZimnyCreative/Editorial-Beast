@@ -874,7 +874,7 @@ class ReplayBackend(LLMBackend):
         """G-I1: Strictness comes from the recording (GALLEY_RULE marker present), never backend type."""
         return any(
             isinstance(rec.get("request"), dict)
-            and (rec.get("stage") or rec["request"].get("stage")) in {"draft", "revision"}
+            and (rec.get("stage") or rec["request"].get("stage")) in {"draft", "revision", "dissent", "dissent_revision"}
             and isinstance(rec["request"].get("system_prompt"), str)
             and GALLEY_RULE in rec["request"]["system_prompt"]
             for rec in self._entries

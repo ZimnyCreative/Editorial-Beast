@@ -10,8 +10,10 @@ from dataclasses import asdict
 from pathlib import Path
 
 from frontier._files import assert_non_symlink_dir, resolve_trusted_root
+from frontier.claim_diff import run_claim_diff
 from frontier.config import BACKENDS, BEATS, MODES, SEARCH_BACKENDS, FrontierConfig
 from frontier.desk import FrontierDeskRunner
+from frontier.dissent import DISSENT_VOICES, run_dissent, verify_dissent_packet
 from frontier.doctor import run_doctor
 from frontier.eval_runner import run_eval_suite
 from frontier.freshness import check_packet_freshness
@@ -19,12 +21,14 @@ from frontier.gauntlet import run_gauntlet
 from frontier.memory import EditorialMemory
 from frontier.pipeline import FrontierPipeline, verify_packet
 from frontier.publish import publish_packets
+from frontier.redline import run_recheck, run_redline
 from frontier.socratic import run_socratic_seminar
 from frontier.safety.audit import AuditVerificationResult, GENESIS, redact_secrets, verify_audit_log
 from frontier.safety.budget import BudgetController, ModelPricing
 from frontier.safety.killswitch import KillSwitch
 from frontier.safety.monitor import LiveMonitor, MonitorServer
 from frontier.trap_runner import run_trap_pack, run_trap_suite
+from frontier.watchdog import main as _watchdog_main, register_watchdog_subparser
 
 
 def _parser():
@@ -183,6 +187,81 @@ def _parser():
     mem_status.add_argument("--memory-dir", type=Path, default=None)
     mem_status.add_argument("--state-dir", type=Path, default=Path("state"))
     mem_status.add_argument("--json", action="store_true")
+
+    redline = subcommands.add_parser(
+        "redline",
+        aliases=["spike"],
+        help="Hostile pre-publication copy-desk, standing claims lockfile, and filing recheck ($0.00)",
+    )
+    redline.add_argument("draft", nargs="?", type=Path, default=None, help="Draft Markdown/text file to audit")
+    redline.add_argument("--receipts", type=Path, default=None, help="Source receipts directory (Tier 2)")
+    redline.add_argument("--lock", type=Path, default=None, help="Claims lockfile path (write in Tier 2, read in Tier 3)")
+    redline.add_argument("--recheck", type=Path, default=None, help="New filings directory to recheck against --lock (Tier 3)")
+    redline.add_argument("--expect-seal", default="", help="Optional expected lock_seal_sha256 for CI --recheck")
+    redline.add_argument("--html", type=Path, default=None, help="Write zero-JS static margin redline HTML galley")
+    redline.add_argument(
+        "--correction-html",
+        type=Path,
+        default=None,
+        help="Write zero-JS Editor's Correction / Update HTML box (Tier 3)",
+    )
+    redline.add_argument("--line", type=int, default=None, help="Focus findings strictly on line N")
+    redline.add_argument(
+        "--ignore-line",
+        type=int,
+        action="append",
+        default=[],
+        help="Suppress findings on line N (repeatable)",
+    )
+    redline.add_argument("--state-dir", type=Path, default=Path("state"), help="Operator state directory for KILL_SWITCH")
+    redline.add_argument("--strict", action="store_true", help="Exit 1 when any Tier 1/2 finding is detected")
+    redline.add_argument("--json", action="store_true")
+
+    diff_cmd = subcommands.add_parser(
+        "diff",
+        help="Silent-Walkback & Numeric Shift Hunter comparing two document versions ($0.00)",
+    )
+    diff_cmd.add_argument("--before", required=True, type=Path, help="Earlier document version (v1)")
+    diff_cmd.add_argument("--after", required=True, type=Path, help="Later document version (v2)")
+    diff_cmd.add_argument("--state-dir", type=Path, default=Path("state"), help="Operator state directory for KILL_SWITCH")
+    diff_cmd.add_argument("--strict", action="store_true", help="Exit 1 if any silent walkback/shift/drop is detected")
+    diff_cmd.add_argument("--json", action="store_true")
+
+    dis = subcommands.add_parser(
+        "dissent",
+        help="Generate a cited dissenting opinion bound to a verified packet's exact locked quotes",
+    )
+    dis.add_argument("--packet", type=Path, default=None, help="Existing verified majority output/<run_id> packet directory")
+    dis.add_argument("--corpus", type=Path, default=None, help="Corpus directory (runs Stages 1–5 majority once, then dissent)")
+    dis.add_argument("--audit-trace", type=Path, default=None, help="Optional explicit audit trace for --packet")
+    dis.add_argument("--voice", choices=DISSENT_VOICES, default=None, help="Opposing voice blueprint for the dissent")
+    dis.add_argument("--allow-same-voice", action="store_true", help="Permit using the same voice as the majority opinion")
+    dis.add_argument("--backend", choices=BACKENDS)
+    dis.add_argument("--model")
+    dis.add_argument("--api-base")
+    dis.add_argument("--thinking-level")
+    dis.add_argument("--max-cost-usd", type=float, dest="max_run_cost_usd")
+    dis.add_argument("--max-total-cost-usd", type=float)
+    dis.add_argument("--max-tokens", type=int, dest="max_run_tokens")
+    dis.add_argument("--max-llm-calls", type=int)
+    dis.add_argument("--replay-file", type=Path)
+    dis.add_argument("--majority-replay-file", type=Path, default=None, help="Majority replay file when using --corpus with --backend replay")
+    dis.add_argument("--record-file", type=Path)
+    dis.add_argument("--as-of", dest="as_of_utc")
+    dis.add_argument("--brief", default=None)
+    dis.add_argument("--out-dir", type=Path, default=None)
+    dis.add_argument("--dissent-id", default=None)
+    dis.add_argument("--env-file", type=Path)
+    for name in ("state", "output", "traces"):
+        dis.add_argument(f"--{name}-dir", type=Path)
+    dis.add_argument("--json", action="store_true")
+
+    vdis = subcommands.add_parser("verify-dissent", help="Verify a dissent packet and its sealed audit chain")
+    vdis.add_argument("dissent_dir", type=Path)
+    vdis.add_argument("--audit-trace", type=Path, default=None)
+    vdis.add_argument("--json", action="store_true")
+
+    register_watchdog_subparser(subcommands)
     return parser
 
 
@@ -374,6 +453,61 @@ def _desk_run(args):
     return outcome.exit_code
 
 
+def _dissent(args):
+    cwd = resolve_trusted_root(Path.cwd())
+    root, state_dir, output_dir, traces_dir = _resolve_workspace(
+        cwd, args.state_dir, args.output_dir, args.traces_dir, (args.out_dir, args.record_file),
+    )
+    env_file = resolve_trusted_root(args.env_file) if args.env_file is not None else None
+    if env_file is not None and not env_file.is_relative_to(root) and not env_file.is_relative_to(cwd):
+        raise ValueError("The environment file must be within the configured workspace")
+    config = FrontierConfig.load(
+        workspace_root=root, env_file=env_file, backend=args.backend, model=args.model,
+        api_base=args.api_base, thinking_level=args.thinking_level,
+        max_run_cost_usd=args.max_run_cost_usd, max_total_cost_usd=args.max_total_cost_usd,
+        max_run_tokens=args.max_run_tokens, max_llm_calls=args.max_llm_calls,
+        state_dir=state_dir, output_dir=output_dir, traces_dir=traces_dir,
+    )
+    killswitch = KillSwitch(config.state_dir, cwd)
+    replay_path = (
+        resolve_trusted_root(args.replay_file if args.replay_file.is_absolute() else cwd / args.replay_file)
+        if args.replay_file is not None else None
+    )
+    maj_replay_path = (
+        resolve_trusted_root(
+            args.majority_replay_file if args.majority_replay_file.is_absolute() else cwd / args.majority_replay_file
+        )
+        if args.majority_replay_file is not None else None
+    )
+    outcome = run_dissent(
+        packet_dir=args.packet,
+        corpus_dir=args.corpus,
+        config=config,
+        voice=args.voice,
+        allow_same_voice=args.allow_same_voice,
+        out_dir=args.out_dir,
+        dissent_id=args.dissent_id,
+        audit_trace=args.audit_trace,
+        replay_file=replay_path,
+        majority_replay_file=maj_replay_path,
+        record_file=args.record_file,
+        as_of_utc=args.as_of_utc,
+        brief=args.brief,
+        killswitch=killswitch,
+    )
+    if args.json:
+        _print_json(asdict(outcome))
+    else:
+        print(
+            f"{outcome.status} · {outcome.dissent_id} · {outcome.dissent_voice} vs {outcome.majority_voice} · "
+            f"Voice {outcome.voice_score}/50 · ${outcome.cost_usd:.4f}"
+        )
+        if outcome.dissent_md_path is not None:
+            print(f"Dissent: {_safe_text(outcome.dissent_md_path)}")
+        print(f"Audit:   {_safe_text(outcome.trace_path)}")
+    return outcome.exit_code
+
+
 def main(argv=None) -> int:
     try:
         args = _parser().parse_args(argv)
@@ -384,6 +518,20 @@ def main(argv=None) -> int:
             return _run(args)
         if args.command == "desk-run":
             return _desk_run(args)
+        if args.command == "check-falsifiers":
+            return _watchdog_main(list(argv) if argv is not None else sys.argv[1:])
+        if args.command == "dissent":
+            return _dissent(args)
+        if args.command == "verify-dissent":
+            receipt = verify_dissent_packet(
+                args.dissent_dir.absolute(),
+                audit_path=args.audit_trace.absolute() if args.audit_trace is not None else None,
+            )
+            if args.json:
+                _print_json({"verified": True, "dissent_dir": str(args.dissent_dir.absolute()), "dissent_id": receipt["dissent_id"]})
+            else:
+                print(f"VERIFIED · dissent packet {receipt['dissent_id']} and sealed audit chain")
+            return 0
         if args.command == "trap-run":
             return _trap_run(args)
         if args.command == "eval":
@@ -496,6 +644,101 @@ def main(argv=None) -> int:
             else:
                 print(f"Published {summary['articles_published']} article(s) to {_safe_text(summary['index_path'])}")
             return 0
+        if args.command in ("redline", "spike"):
+            op_kill = KillSwitch(args.state_dir, Path.cwd())
+            if args.recheck is not None:
+                if args.lock is None:
+                    raise ValueError("--recheck requires --lock <path.claims.lock>")
+                conflicts = []
+                if args.draft is not None:
+                    conflicts.append("draft")
+                if args.receipts is not None:
+                    conflicts.append("--receipts")
+                if args.html is not None:
+                    conflicts.append("--html")
+                if args.strict:
+                    conflicts.append("--strict")
+                if args.line is not None:
+                    conflicts.append("--line")
+                if args.ignore_line:
+                    conflicts.append("--ignore-line")
+                if conflicts:
+                    raise ValueError(f"--recheck cannot be combined with: {', '.join(conflicts)}")
+                report = run_recheck(
+                    args.lock,
+                    args.recheck,
+                    correction_html_path=args.correction_html,
+                    expect_seal=args.expect_seal,
+                    killswitch=op_kill,
+                )
+                if args.json:
+                    _print_json(report)
+                else:
+                    verdict_lbl = "STALE" if report["stale"] else "HELD"
+                    print(
+                        f"REDLINE RECHECK · {verdict_lbl} · {report['stale_count']} stale · "
+                        f"{report['held_count']} held · quarantined={report['quarantined_sources_count']} · "
+                        f"seal {report['lock_seal_sha256'][:12]}"
+                    )
+                    for item in report["stale_claims"]:
+                        print(f"  [{item['status']}] {item['claim_id']}: {_safe_text(item['detail'])}")
+                    if report["correction_html_path"]:
+                        print(f"Correction box: {_safe_text(report['correction_html_path'])}")
+                return 1 if report["stale"] else 0
+
+            if args.correction_html is not None:
+                raise ValueError("--correction-html requires --recheck <dir> --lock <file>")
+            if args.expect_seal:
+                raise ValueError("--expect-seal requires --recheck <dir> --lock <file>")
+            if args.draft is None:
+                raise ValueError("Provide a draft file path (or use --recheck <dir> --lock <file>)")
+            report = run_redline(
+                args.draft,
+                receipts_dir=args.receipts,
+                lock_path=args.lock,
+                html_path=args.html,
+                focus_line=args.line,
+                ignore_lines=tuple(args.ignore_line or ()),
+                strict=args.strict,
+                killswitch=op_kill,
+            )
+            if args.json:
+                _print_json(report)
+            else:
+                src_meta = report["sources"]
+                print(
+                    f"REDLINE Tier {report['tier']} · {_safe_text(report['draft_name'])} · "
+                    f"draft={report['draft_guardrail_status']} · "
+                    f"receipts={src_meta['eligible']}ok/{src_meta['quarantined']}quarantined · "
+                    f"{len(report['findings'])} finding(s) · $0.00"
+                )
+                for f in report["findings"]:
+                    print(f"  L{f['line_no']} [{f['kind']}] {_safe_text(f['message'])}")
+                if report.get("top_uncited_counter_evidence"):
+                    ce = report["top_uncited_counter_evidence"]
+                    print(f"  [UNCITED COUNTER-EVIDENCE] [{ce['source_id']}:L{ce['line_start']}] {_safe_text(ce['text'])}")
+                if report.get("lock_path"):
+                    print(f"  Lockfile: {_safe_text(report['lock_path'])} (seal {report['lock_seal_sha256'][:12]})")
+                if report.get("html_path"):
+                    print(f"  Redline HTML: {_safe_text(report['html_path'])}")
+            return 0 if report["ok"] else 1
+
+        if args.command == "diff":
+            op_kill = KillSwitch(args.state_dir, Path.cwd())
+            report = run_claim_diff(args.before, args.after, strict=args.strict, killswitch=op_kill)
+            if args.json:
+                _print_json(report)
+            else:
+                print(
+                    f"DIFF · {_safe_text(report['before_name'])} -> {_safe_text(report['after_name'])} · "
+                    f"{len(report['changes'])} change(s) ({report['silent_issue_count']} silent) · $0.00"
+                )
+                for ch in report["changes"]:
+                    v1_loc = f"L{ch['v1_line']}" if ch["v1_line"] is not None else "ADDED"
+                    v2_loc = f"L{ch['v2_line']}" if ch["v2_line"] is not None else "REMOVED"
+                    print(f"  [{ch['category']}] {v1_loc} -> {v2_loc}: {_safe_text(ch['summary'])}")
+            return 0 if report["ok"] else 1
+
         if args.command == "doctor":
             report = run_doctor()
             if args.json:
@@ -542,6 +785,6 @@ def main(argv=None) -> int:
                     print("KILL_SWITCH " + (f"TRIPPED · {_safe_text(state['kill_reason'])}"
                                             if state["kill_switch_tripped"] else "clear"))
         return 0
-    except (OSError, RuntimeError, ValueError, RecursionError) as error:
+    except (OSError, RuntimeError, ValueError, RecursionError, ArithmeticError, KeyError, TypeError) as error:
         print(f"frontier: {_safe_text(error)}", file=sys.stderr)
         return 1

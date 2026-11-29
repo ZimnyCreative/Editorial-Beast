@@ -1,0 +1,5 @@
+# Authentic Public-Domain U.S. Bureau of Labor Statistics Releases (17 U.S.C. § 105)
+# Unmodified official text retrieved from the Federal Reserve Bank of St. Louis FRASER archive.
+# Format: <sha256>  <filename>  # <release> | fraser_txt=<url> | bls_canonical=<url> | fraser_item=<url>
+8dbcdb6877786a8250cca50dde188871a6e1c0f2d3cbf34859dae52e1a0e316d  01_employment_situation_july_2026_payroll_release.txt  # USDL-26-1291 (July 2026, released 2026-08-07) | fraser_txt=https://fraser.stlouisfed.org/files/text/releases/bls/bls_employnews_202608.txt | bls_canonical=https://www.bls.gov/news.release/archives/empsit_08072026.htm | fraser_item=https://fraser.stlouisfed.org/title/employment-situation-144/july-2026-735910
+7ee07863a2f52b2aeda47996cce67aa6c3a55d4d8102f67ed83ff109cbcfff26  02_employment_situation_august_2026_payroll_revisions.txt  # USDL-26-1435 (August 2026, released 2026-09-04) | fraser_txt=https://fraser.stlouisfed.org/files/text/releases/bls/bls_employnews_202609.txt | bls_canonical=https://www.bls.gov/news.release/archives/empsit_09042026.htm | fraser_item=https://fraser.stlouisfed.org/title/employment-situation-144/august-2026-735948

@@ -295,13 +295,18 @@ class ReviewFixTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             backend2.fetch("https://docs.example.org/spec")
 
-        # HttpKeenableClient handles bad published_at per-record without aborting whole set, and marks fallback.
+        # HttpKeenableClient handles bad published_at per-record without aborting whole set,
+        # and under as_of_date Time Machine fallback fail-closed drops undated records (M13-E).
         client = HttpKeenableClient(api_key="keen_test_1234", base_url=base, budget=budget_big)
+        res_plain = client.search("spec")
+        self.assertEqual(len(res_plain.records), 2)
+        self.assertEqual(res_plain.records[0].published_date, "2026-02-10")
+        self.assertIsNone(res_plain.records[1].published_date)
+
         res = client.search("spec", as_of_date="2026-03-01")
         self.assertTrue(res.time_machine_fallback)
-        self.assertEqual(len(res.records), 2)
+        self.assertEqual(len(res.records), 1)
         self.assertEqual(res.records[0].published_date, "2026-02-10")
-        self.assertIsNone(res.records[1].published_date)
 
     # P2 #8: Audit .head 2-crash resilience (repair before append + invalidate cache on failure)
     def test_p2_8_audit_head_two_consecutive_head_failures_never_corrupt_chain(self):

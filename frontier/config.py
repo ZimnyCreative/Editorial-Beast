@@ -17,7 +17,16 @@ from frontier._files import (
 from frontier.safety.budget import CompetitionCaps, ModelPricing
 
 BACKENDS = ("mock", "replay", "gemini-api", "ollama", "openai-compatible")
-SEARCH_BACKENDS = ("local", "searxng", "keenable-public", "keenable", "tavily", "google-grounding")
+SEARCH_BACKENDS = (
+    "local",
+    "searxng",
+    "keenable-public",
+    "keenable",
+    "keenable-airlock",
+    "tavily",
+    "google-grounding",
+    "federal-register",
+)
 BEATS = ("auto", "politics", "markets", "culture", "law", "science", "tech", "general")
 MODES = ("stateless", "evolving")
 THINKING_LEVELS = frozenset({"minimal", "low", "medium", "high"})
@@ -248,6 +257,8 @@ class FrontierConfig:
             object.__setattr__(self, "gemini_api_key", "")
         if self.gemini_api_key and not re.fullmatch(r"[A-Za-z0-9._~+/=-]{1,4096}", self.gemini_api_key):
             raise ValueError("GEMINI_API_KEY contains invalid header characters")
+        if self.keenable_api_key and not re.fullmatch(r"[A-Za-z0-9._~+/=-]{1,4096}", self.keenable_api_key):
+            raise ValueError("KEENABLE_API_KEY contains invalid header characters")
         if self.tavily_api_key and not re.fullmatch(r"[A-Za-z0-9._~+/=-]{1,4096}", self.tavily_api_key):
             raise ValueError("TAVILY_API_KEY contains invalid header characters")
         object.__setattr__(self, "governing_intent", trusted_governing_intent(self.governing_intent))
@@ -271,7 +282,7 @@ class FrontierConfig:
                 label = "gemini-api" if kind == "gemini-api" else "google-grounding"
                 raise ValueError(f"Set GEMINI_API_KEY_FILE or GEMINI_API_KEY for {label}")
         keenable_key = ""
-        if search_backend == "keenable":
+        if search_backend in {"keenable", "keenable-airlock"}:
             keenable_key = _load_key(
                 get("KEENABLE_API_KEY_FILE", _DEFAULT_KEENABLE_KEY_FILE), root, label="KEENABLE_API_KEY_FILE",
             )

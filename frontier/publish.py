@@ -48,6 +48,33 @@ details.provenance summary{cursor:pointer;font-family:var(--font-ui);font-weight
 .quote-list{list-style:none;padding:0;margin:12px 0 0}
 .quote-list li{border-top:1px solid var(--paper-rule);padding:10px 0;font-size:.92rem}
 .quote-list blockquote{margin:4px 0;padding-left:12px;border-left:3px solid var(--verified-green);color:var(--ink-secondary)}
+/* Zero-JS Reader Galley <-> Editor's X-Ray pure CSS toggle */
+.xray-checkbox{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}
+.xray-switch{display:inline-flex;align-items:center;gap:8px;cursor:pointer;user-select:none;font-family:var(--font-mono);font-size:.78rem;font-weight:700;padding:6px 12px;border:1px solid var(--paper-rule-strong);border-radius:4px;background:var(--paper-surface);color:var(--ink-primary)}
+.xray-switch .xray-dot{width:10px;height:10px;border-radius:50%;background:var(--ink-muted);display:inline-block}
+.xray-switch .lbl-xray{display:none}
+#eb-xray-toggle:focus-visible ~ .masthead .xray-switch{outline:2px solid var(--editorial-red);outline-offset:2px}
+#eb-xray-toggle:checked ~ .masthead .xray-switch{background:var(--paper-rule-strong);color:var(--paper-surface)}
+#eb-xray-toggle:checked ~ .masthead .xray-switch .xray-dot{background:#22C55E}
+#eb-xray-toggle:checked ~ .masthead .xray-switch .lbl-reader{display:none}
+#eb-xray-toggle:checked ~ .masthead .xray-switch .lbl-xray{display:inline}
+.xray-only,.xray-badge{display:none}
+#eb-xray-toggle:checked ~ .xray-only,#eb-xray-toggle:checked ~ * .xray-only{display:block}
+#eb-xray-toggle:checked ~ * .xray-badge{display:inline-block;margin-right:8px;padding:1px 7px;border-radius:3px;font-family:var(--font-mono);font-size:.72rem;font-weight:700;vertical-align:baseline}
+#eb-xray-toggle:checked ~ article.prose .xray-para{padding:8px 12px;margin:0 0 1.15em;border-left:4px solid var(--paper-rule);border-radius:0 4px 4px 0}
+#eb-xray-toggle:checked ~ article.prose .xray-evidence{border-left-color:var(--verified-green);background:rgba(22,101,52,.06)}
+#eb-xray-toggle:checked ~ article.prose .xray-inference{border-left-color:var(--amber-ink);background:rgba(154,91,0,.07)}
+#eb-xray-toggle:checked ~ article.prose .xray-standpoint{border-left-color:var(--editorial-red);background:rgba(184,29,36,.06)}
+.xray-badge-evidence{background:var(--verified-bg);color:var(--verified-green)}
+.xray-badge-inference{background:var(--amber-bg);color:var(--amber-ink)}
+.xray-badge-standpoint{background:#FEE2E2;color:var(--editorial-red)}
+.xray-legend{font-family:var(--font-mono);font-size:.76rem;background:var(--paper-surface);border:1px solid var(--paper-rule-strong);padding:10px 14px;margin-bottom:18px}
+.xray-shift-card{background:var(--paper-surface);border:1px solid var(--paper-rule-strong);border-left:5px solid #6D28D9;padding:16px 20px;margin:18px 0}
+.xray-shift-card h2{margin:0 0 10px;font-family:var(--font-ui);font-size:1.05rem;color:#4C1D95}
+.xray-shift-grid{display:grid;grid-template-columns:1fr;gap:8px;font-size:.9rem}
+.xray-quarantine{background:#FFF7F7;border:1px solid #FCA5A5;border-left:5px solid var(--editorial-red);padding:14px 18px;margin-top:18px}
+.xray-quarantine summary{cursor:pointer;font-family:var(--font-ui);font-weight:700;font-size:.92rem;color:var(--editorial-red)}
+.xray-index-strip{font-family:var(--font-mono);font-size:.75rem;margin-top:8px;padding-top:8px;border-top:1px dashed var(--paper-rule);color:var(--ink-secondary)}
 code{font-family:var(--font-mono);font-size:.84em}
 a{color:var(--editorial-red)}
 """
@@ -132,10 +159,383 @@ def _detect_private_leak_in_packet(title: str, deck: str, paragraphs: list[str],
     return _text_has_private_leak("\n".join([title, deck, *paragraphs]), needles)
 
 
+_WORD_TOKEN_RE = re.compile(r"[a-z0-9]{4,}")
+_SAFE_RUN_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_SAFE_SOURCE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+_SAFE_SHA_RE = re.compile(r"^[0-9a-fA-F]{8,64}$")
+_ALLOWED_XRAY_VERDICTS = frozenset({"HELD", "REFINED", "REVERSED"})
+_STANDPOINT_CUES = re.compile(
+    r"\b(?:should|must|ought|unfunded mandate|prove me wrong|will concede|until the|unless|i doubt|i argued|in this column)\b",
+    re.I,
+)
+_INFERENCE_CUES = re.compile(
+    r"\b(?:because|therefore|means|turns|starves|leaves|suggests|implies|indicates|drives|trapped|structurally|consequently)\b",
+    re.I,
+)
+_QUOTE_NEGATION_PREFIX_RE = re.compile(
+    r"\b(?:not|never|no|false|falsely|disproved|refuted|contradicted|denied|rejected|wrongly|mistakenly)\s+(?:\w+\s+){0,4}$",
+    re.I,
+)
+_URL_OR_PATH_REDACT_RE = re.compile(
+    r"(?i)(?:https?|hxxps?|ftp|file)://\S+|(?:/[\w.-]+){2,}|[A-Za-z]:\\[\w.\\-]+|\S+@\S+"
+)
+
+
+def _content_tokens(text: str) -> set[str]:
+    return set(_WORD_TOKEN_RE.findall(text.casefold()))
+
+
+def _safe_line_no(value: object) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
+
+
+def _is_private_source_record(rec: dict) -> bool:
+    if not isinstance(rec, dict):
+        return False
+    if rec.get("private_brief_only"):
+        return True
+    tier = str(rec.get("source_tier") or "free").strip().casefold()
+    if tier != "free":
+        return True
+    rel = str(rec.get("rel_path") or "").strip().casefold()
+    return rel.startswith("subscription/")
+
+
+def _safe_anomaly_label(raw: object) -> str:
+    low = str(raw or "").casefold()
+    if "dead link" in low:
+        return "dead link excluded"
+    if "empty" in low:
+        return "empty document anomaly"
+    if "format" in low or "malformed" in low or "invalid" in low:
+        return "format integrity anomaly"
+    return "data integrity anomaly"
+
+
+def _safe_finding_label(raw: object) -> str:
+    cleaned = _URL_OR_PATH_REDACT_RE.sub("[redacted]", str(raw or "").strip())
+    return cleaned[:120] if cleaned else "fail-closed quarantine"
+
+
+def _private_source_phrases(packet: dict) -> tuple[str, ...]:
+    phrases: list[str] = []
+    for bucket in (packet.get("clean_source_records") or [], packet.get("quarantined_source_records") or []):
+        for rec in bucket:
+            if not _is_private_source_record(rec):
+                continue
+            for key in ("rel_path", "title"):
+                raw = str(rec.get(key) or "").strip()
+                if not raw:
+                    continue
+                norm = normalize_private_text(Path(raw).stem if key == "rel_path" else raw)
+                if len(norm) >= 8 and norm not in phrases:
+                    phrases.append(norm)
+    return tuple(phrases)
+
+
+def _has_private_leak_any(
+    text: str,
+    private_norms: tuple[tuple[str, ...], tuple[str, ...]],
+    private_phrases: tuple[str, ...] = (),
+) -> bool:
+    if not text:
+        return False
+    if _text_has_private_leak(text, private_norms):
+        return True
+    if private_phrases:
+        norm = normalize_private_text(text)
+        if any(phrase in norm for phrase in private_phrases):
+            return True
+    return False
+
+
+def _classify_paragraph_epistemic(
+    paragraph: str,
+    quotes: list[dict],
+    claims: list[dict],
+) -> tuple[str, str]:
+    """Deterministically map a galley paragraph to its sidecar epistemic backing.
+
+    Reserves ``"evidence"`` strictly for normalized exact-quote containment of a
+    locked, non-private quote (without immediately preceding negation). Lexical
+    overlap against quotes or claims maps to ``"inference"`` with an explicit
+    related-record label.
+    """
+    p_norm = normalize_private_text(paragraph)
+    p_tokens = _content_tokens(paragraph)
+
+    locked_public_quotes: dict[str, dict] = {}
+    for q in quotes:
+        if not isinstance(q, dict) or _is_private_non_quotable(q):
+            continue
+        qid = str(q.get("quote_id") or "").strip()
+        if qid:
+            locked_public_quotes[qid] = q
+
+    # 1) Exact normalized locked-quote containment -> Evidence [S00x:Lyy]
+    for q in quotes:
+        if not isinstance(q, dict) or _is_private_non_quotable(q):
+            continue
+        q_text = str(q.get("text", "")).strip()
+        q_norm = normalize_private_text(q_text)
+        if len(q_norm) < 18:
+            continue
+        pos = p_norm.find(q_norm)
+        if pos != -1:
+            src_id = str(q.get("source_id") or "S000")
+            ln = _safe_line_no(q.get("line_start")) or _safe_line_no(q.get("line_no"))
+            ref = f"{src_id}:L{ln}" if ln is not None else src_id
+            prefix = p_norm[max(0, pos - 60) : pos]
+            if _QUOTE_NEGATION_PREFIX_RE.search(prefix):
+                return "inference", f"Explicit Inference · disputes [{ref}]"
+            return "evidence", f"Evidence [{ref}]"
+
+    # 2) Non-exact lexical overlap against locked non-private quotes -> Explicit Inference
+    best_quote: tuple[float, dict] | None = None
+    for q in quotes:
+        if not isinstance(q, dict) or _is_private_non_quotable(q):
+            continue
+        q_tokens = _content_tokens(str(q.get("text", "")))
+        if len(q_tokens) < 4 or not p_tokens:
+            continue
+        shared = p_tokens & q_tokens
+        if len(shared) < 4:
+            continue
+        overlap = len(shared) / len(q_tokens)
+        if overlap >= 0.45 and (best_quote is None or overlap > best_quote[0]):
+            best_quote = (overlap, q)
+
+    if best_quote is not None:
+        q = best_quote[1]
+        src_id = str(q.get("source_id") or "S000")
+        ln = _safe_line_no(q.get("line_start")) or _safe_line_no(q.get("line_no"))
+        ref = f"{src_id}:L{ln}" if ln is not None else src_id
+        if _STANDPOINT_CUES.search(paragraph):
+            return "standpoint", f"Editorial Standpoint · cites {ref}"
+        return "inference", f"Explicit Inference · related record [{ref}]"
+
+    # 3) Sidecar evidence claims lexical match -> Explicit Inference (verified quote refs only)
+    best_claim_score = 0.0
+    best_claim_ref = ""
+    for cl in claims:
+        if not isinstance(cl, dict):
+            continue
+        c_tokens = _content_tokens(str(cl.get("claim", "")))
+        if len(c_tokens) < 4 or not p_tokens:
+            continue
+        shared = p_tokens & c_tokens
+        if len(shared) < 4:
+            continue
+        score = len(shared) / len(c_tokens)
+        if score > best_claim_score:
+            best_claim_score = score
+            cites = cl.get("quote_ids") or cl.get("citations") or []
+            verified_ref = ""
+            if isinstance(cites, list):
+                for cid in cites:
+                    cid_str = str(cid).strip()
+                    if cid_str in locked_public_quotes:
+                        verified_ref = cid_str
+                        break
+            best_claim_ref = verified_ref
+
+    if _STANDPOINT_CUES.search(paragraph):
+        return "standpoint", "Editorial Standpoint"
+    if best_claim_score >= 0.30 or _INFERENCE_CUES.search(paragraph):
+        suffix = f" · grounded in [{best_claim_ref}]" if best_claim_ref else ""
+        return "inference", f"Explicit Inference{suffix}"
+    return "standpoint", "Editorial Standpoint"
+
+
+def _render_xray_shift_card(packet: dict, private_norms: tuple[tuple[str, ...], tuple[str, ...]]) -> str:
+    """Render the zero-JS Editor's X-Ray Position Shift / Ledger Card when present."""
+    esc = html.escape
+    reviews = packet.get("prior_position_review") or []
+    consulted = packet.get("memory_consulted") or []
+    if not isinstance(reviews, list) or not reviews:
+        return ""
+
+    private_phrases = _private_source_phrases(packet)
+    has_private_sources = (
+        any(_is_private_non_quotable(q) for q in packet.get("quotes") or [] if isinstance(q, dict))
+        or any(_is_private_source_record(s) for s in packet.get("clean_source_records") or [])
+        or any(_is_private_source_record(s) for s in packet.get("quarantined_source_records") or [])
+    )
+    # Fail-closed (P2-1): whenever ANY private/subscription source exists in the packet,
+    # withhold all memory free-text fields because unquoted private source body text may not
+    # appear in verified_quotes.
+    withhold_all_free_text = has_private_sources
+
+    prior_by_run: dict[str, dict] = {}
+    if isinstance(consulted, list):
+        for item in consulted:
+            if isinstance(item, dict) and item.get("run_id"):
+                prior_by_run[str(item["run_id"])] = item
+
+    quotes_by_id: dict[str, dict] = {
+        str(q.get("quote_id")): q
+        for q in packet.get("quotes") or []
+        if isinstance(q, dict) and q.get("quote_id")
+    }
+    sources_by_id: dict[str, str] = {}
+    for s in packet.get("clean_source_records") or []:
+        if not isinstance(s, dict) or not s.get("source_id"):
+            continue
+        sid = str(s["source_id"])
+        if _is_private_source_record(s):
+            sources_by_id[sid] = "Subscription source (path withheld)"
+        else:
+            sources_by_id[sid] = str(s.get("rel_path") or sid)
+
+    cards: list[str] = []
+    for rev in reviews:
+        if not isinstance(rev, dict):
+            continue
+        raw_prior_id = str(rev.get("run_id") or rev.get("prior_run_id") or "").strip()
+        if not _SAFE_RUN_ID_RE.fullmatch(raw_prior_id) or _has_private_leak_any(
+            raw_prior_id, private_norms, private_phrases
+        ):
+            prior_id_display = "[withheld-run-id]"
+        else:
+            prior_id_display = raw_prior_id
+
+        raw_verdict = str(rev.get("verdict") or rev.get("shift") or "").strip().upper()
+        verdict = raw_verdict if raw_verdict in _ALLOWED_XRAY_VERDICTS else "UNSPECIFIED"
+
+        what_changed = str(rev.get("what_changed") or "")
+        prior_obj = prior_by_run.get(raw_prior_id, {})
+        prior_thesis = str(prior_obj.get("thesis") or "")
+        prior_falsifier = str(prior_obj.get("falsifier") or "")
+
+        if withhold_all_free_text:
+            what_changed = "[Withheld: packet includes private-brief-only sources]" if what_changed else ""
+            prior_thesis = "[Withheld: packet includes private-brief-only sources]" if prior_thesis else ""
+            prior_falsifier = "[Withheld: packet includes private-brief-only sources]" if prior_falsifier else ""
+        else:
+            if what_changed and _has_private_leak_any(what_changed, private_norms, private_phrases):
+                what_changed = "[Withheld: private-brief-only content]"
+            if prior_thesis and _has_private_leak_any(prior_thesis, private_norms, private_phrases):
+                prior_thesis = "[Withheld: private-brief-only content]"
+            if prior_falsifier and _has_private_leak_any(prior_falsifier, private_norms, private_phrases):
+                prior_falsifier = "[Withheld: private-brief-only content]"
+
+        basis_bits: list[str] = []
+        for qid in rev.get("basis_quote_ids") or ():
+            qid_str = str(qid).strip()
+            qobj = quotes_by_id.get(qid_str)
+            if qobj is not None:
+                if _is_private_non_quotable(qobj):
+                    basis_bits.append(f"<code>{esc(qid_str)}</code> (Subscription source — path withheld)")
+                else:
+                    sid = str(qobj.get("source_id") or "")
+                    rel = sources_by_id.get(sid, sid)
+                    basis_bits.append(f"<code>{esc(qid_str)}</code> ({esc(rel)})")
+            else:
+                basis_bits.append("<code>[unverified-quote-ref]</code>")
+        basis_html = ", ".join(basis_bits) or "<em>None recorded</em>"
+
+        verdict_cls = "pill pill-warn" if verdict == "REVERSED" else "pill"
+        rows = [
+            f'<div><strong>New Shift:</strong> <span class="{verdict_cls}">{esc(verdict)}</span> · Prior Run: <code>{esc(prior_id_display)}</code></div>',
+        ]
+        if prior_thesis:
+            rows.append(f"<div><strong>Prior Thesis:</strong> {esc(prior_thesis)}</div>")
+        if prior_falsifier:
+            rows.append(f"<div><strong>Recorded Falsifier:</strong> {esc(prior_falsifier)}</div>")
+        rows.append(f"<div><strong>Triggering Quotes:</strong> {basis_html}</div>")
+        if what_changed:
+            rows.append(f"<div><strong>Ledger Basis:</strong> {esc(what_changed)}</div>")
+        cards.append(
+            '<section class="xray-shift-card xray-only">'
+            "<h2>Editor's X-Ray · Position Shift &amp; Memory Ledger</h2>"
+            f'<div class="xray-shift-grid">{"".join(rows)}</div>'
+            "</section>"
+        )
+    return "\n".join(cards)
+
+
+def _render_xray_quarantine_drawer(packet: dict) -> str:
+    """Render the Spiked-at-the-Gate quarantine forensics drawer with strict HTML escaping."""
+    esc = html.escape
+    records = packet.get("quarantined_source_records") or []
+    if not isinstance(records, list) or not records:
+        return (
+            '<details class="xray-quarantine xray-only">'
+            "<summary>Spiked at the Gate · 0 sources quarantined (all inputs passed fail-closed intake)</summary>"
+            '<p class="meta">No corpus sources were spiked during ingestion.</p>'
+            "</details>"
+        )
+
+    items: list[str] = []
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        raw_sid = str(rec.get("source_id") or "S???").strip()
+        sid = esc(raw_sid)
+        if _is_private_source_record(rec):
+            safe_sid = raw_sid if _SAFE_SOURCE_ID_RE.fullmatch(raw_sid) else "S???"
+            items.append(
+                f'<li><span class="pill pill-warn">SPIKED · {esc(safe_sid)}</span> '
+                "<strong>Subscription source quarantined; details withheld</strong></li>"
+            )
+            continue
+        rel = esc(str(rec.get("rel_path") or Path(str(rec.get("source_path") or "unknown")).name))
+        media = esc(str(rec.get("media_type") or "unknown"))
+        raw_sha = str(rec.get("sha256") or rec.get("citation_sha256") or "").strip()
+        sha = esc(raw_sha[:16]) if _SAFE_SHA_RE.fullmatch(raw_sha) else "unverified"
+        labels: list[str] = []
+        raw_findings = rec.get("guardrail_findings")
+        if isinstance(raw_findings, list) and raw_findings:
+            labels.extend(_safe_finding_label(f) for f in raw_findings)
+        raw_anomalies = rec.get("anomalies")
+        if isinstance(raw_anomalies, list) and raw_anomalies:
+            labels.extend(_safe_anomaly_label(a) for a in raw_anomalies)
+        dedup_labels = list(dict.fromkeys(labels))
+        if dedup_labels:
+            findings_html = ", ".join(f"<code>{esc(lbl)}</code>" for lbl in dedup_labels)
+        else:
+            findings_html = "<code>fail-closed quarantine</code>"
+        items.append(
+            f'<li><span class="pill pill-warn">SPIKED · {sid}</span> <strong>{rel}</strong> '
+            f'({media} · <code>sha256:{sha}…</code>)<br>'
+            f"<span>Detector findings: {findings_html}</span></li>"
+        )
+    return (
+        '<details class="xray-quarantine xray-only" open>'
+        f"<summary>Spiked at the Gate · Quarantine Forensics ({len(items)} source(s) blocked before LLM)</summary>"
+        f'<ul class="quote-list">{"".join(items)}</ul>'
+        "</details>"
+    )
+
+
 def _render_packet_article_html(packet: dict) -> str:
     esc = html.escape
     private_norms = _private_leak_needles(packet["quotes"])
-    paragraphs_html = "\n".join(f"<p>{esc(p)}</p>" for p in packet["paragraphs"])
+    claims = packet.get("evidence_claims") or []
+    para_blocks: list[str] = []
+    epistemic_counts = {"evidence": 0, "inference": 0, "standpoint": 0}
+    for p in packet["paragraphs"]:
+        kind, badge_label = _classify_paragraph_epistemic(p, packet["quotes"], claims)
+        epistemic_counts[kind] += 1
+        para_blocks.append(
+            f'<p class="xray-para xray-{kind}">'
+            f'<span class="xray-badge xray-badge-{kind}">{esc(badge_label)}</span>'
+            f"{esc(p)}</p>"
+        )
+    paragraphs_html = "\n".join(para_blocks)
+    shift_card_html = _render_xray_shift_card(packet, private_norms)
+    quarantine_drawer_html = _render_xray_quarantine_drawer(packet)
+    xray_legend_html = (
+        '<div class="xray-legend xray-only">'
+        "<strong>EDITOR'S X-RAY ACTIVE (ZERO JS · PURE CSS):</strong> "
+        f'<span class="pill">Evidence ({epistemic_counts["evidence"]})</span> '
+        f'<span class="pill pill-warn">Explicit Inference ({epistemic_counts["inference"]})</span> '
+        f'<span class="pill" style="background:#FEE2E2;color:var(--editorial-red)">Editorial Standpoint ({epistemic_counts["standpoint"]})</span>'
+        " · Galley prose in <code>draft.md</code> remains 100% pure &amp; unmodified."
+        "</div>"
+    )
     quote_items = []
     for q in packet["quotes"]:
         src_id = esc(str(q.get("source_id", "")))
@@ -203,17 +603,24 @@ def _render_packet_article_html(packet: dict) -> str:
 </head>
 <body>
 <div class="page">
+<input type="checkbox" id="eb-xray-toggle" class="xray-checkbox" aria-label="Toggle Editor's X-Ray">
 <header class="masthead">
   <div><div class="kicker">The Frontier · Private Offline Broadsheet</div><h1>Editorial Beast</h1></div>
-  <div><a href="../index.html">&larr; Edition Index</a></div>
+  <div style="display:flex;align-items:center;gap:14px">
+    <label for="eb-xray-toggle" class="xray-switch"><span class="xray-dot"></span><span class="lbl-reader">Reader Galley &rarr; Editor's X-Ray</span><span class="lbl-xray">Editor's X-Ray ON &rarr; Reader Galley</span></label>
+    <a href="../index.html">&larr; Edition Index</a>
+  </div>
 </header>
-<div class="banner">OFFLINE STATIC EDITION · ZERO CDN / ZERO TRACKING · Run <code>{esc(packet['run_id'])}</code>{dateline} · Cost ${packet['cost_usd']:.4f} · Voice {packet['voice_score']}/50</div>
+<div class="banner">OFFLINE STATIC EDITION · ZERO CDN / ZERO JS / ZERO TRACKING · Run <code>{esc(packet['run_id'])}</code>{dateline} · Cost ${packet['cost_usd']:.4f} · Voice {packet['voice_score']}/50</div>
+{xray_legend_html}
+{shift_card_html}
 <article class="prose">
   <h1>{esc(packet['title'])}</h1>
   <p class="deck">{esc(packet['deck'])}</p>
   <p class="meta">Backend: {esc(packet['backend'])} · Model: {esc(packet['model'])} · Clean sources: {packet['clean_sources']} · Quarantined: {packet['quarantined_sources']}{fresh_badge}</p>
   {paragraphs_html}
 </article>
+{quarantine_drawer_html}
 <details class="provenance" open>
   <summary>Verified Quote Provenance Drawer ({len(packet['quotes'])} locked verbatim quotes)</summary>
   <ul class="quote-list">{quotes_html}</ul>
@@ -233,6 +640,20 @@ def _render_packet_article_html(packet: dict) -> str:
 def _render_edition_card(pkt: dict) -> str:
     esc = html.escape
     urgent_badge = ' <span class="pill pill-warn">URGENT</span>' if pkt.get("urgent") else ""
+    reviews = pkt.get("prior_position_review") or []
+    shift_badge = ""
+    if isinstance(reviews, list) and reviews and isinstance(reviews[0], dict):
+        raw_verdict = str(reviews[0].get("verdict") or reviews[0].get("shift") or "").strip().upper()
+        if raw_verdict in _ALLOWED_XRAY_VERDICTS:
+            shift_cls = "pill pill-warn" if raw_verdict == "REVERSED" else "pill"
+            shift_badge = f' · Position Shift: <span class="{shift_cls}">{esc(raw_verdict)}</span>'
+    xray_strip = (
+        '<div class="xray-index-strip xray-only">'
+        f'<strong>X-Ray:</strong> Clean sources {pkt["clean_sources"]} · '
+        f'Spiked at Gate {pkt["quarantined_sources"]}{shift_badge} · '
+        f'Audit <code>{esc(pkt["audit_head_hash"][:24])}…</code>'
+        "</div>"
+    )
     return (
         f'<article class="card">'
         f'<div class="kicker">Run {esc(pkt["run_id"])} · {esc(pkt["backend"])}{urgent_badge}</div>'
@@ -241,6 +662,7 @@ def _render_edition_card(pkt: dict) -> str:
         f'<p class="meta"><span class="pill">VERIFIED</span> Voice {pkt["voice_score"]}/50 · '
         f'Quotes: {len(pkt["quotes"])} · Cost: ${pkt["cost_usd"]:.4f} · '
         f'Audit: <code>{esc(pkt["audit_head_hash"][:16])}…</code></p>'
+        f"{xray_strip}"
         f'</article>'
     )
 
@@ -278,9 +700,13 @@ def _render_edition_index_html(packets: list[dict]) -> str:
 </head>
 <body>
 <div class="page">
+<input type="checkbox" id="eb-xray-toggle" class="xray-checkbox" aria-label="Toggle Editor's X-Ray">
 <header class="masthead">
   <div><div class="kicker">The Frontier · Private Offline Broadsheet</div><h1>Editorial Beast</h1></div>
-  <div class="meta">{len(packets)} Verified Article(s)</div>
+  <div style="display:flex;align-items:center;gap:14px">
+    <label for="eb-xray-toggle" class="xray-switch"><span class="xray-dot"></span><span class="lbl-reader">Reader Galley &rarr; Editor's X-Ray</span><span class="lbl-xray">Editor's X-Ray ON &rarr; Reader Galley</span></label>
+    <div class="meta" style="margin:0">{len(packets)} Verified Article(s)</div>
+  </div>
 </header>
 <div class="banner">LOCAL STATIC BROADSHEET · ZERO EXTERNAL JS / ZERO CDN / ZERO TRACKING</div>
 {cards_html}
@@ -366,6 +792,24 @@ def publish_packets(output_dir: Path, site_dir: Path) -> dict:
             or evidence_data.get("urgent")
             or re.search(r"\b(?:urgent|breaking|deadline)\b", title, re.I)
         )
+        evidence_obj = evidence_data.get("evidence") if isinstance(evidence_data.get("evidence"), dict) else {}
+        evidence_claims = evidence_obj.get("claims") if isinstance(evidence_obj.get("claims"), list) else []
+        clean_source_records = evidence_data.get("clean_sources") if isinstance(evidence_data.get("clean_sources"), list) else []
+        quarantined_source_records = (
+            evidence_data.get("quarantined_sources")
+            if isinstance(evidence_data.get("quarantined_sources"), list)
+            else []
+        )
+        prior_position_review = (
+            evidence_data.get("prior_position_review")
+            if isinstance(evidence_data.get("prior_position_review"), list)
+            else []
+        )
+        memory_consulted = (
+            evidence_data.get("memory_consulted")
+            if isinstance(evidence_data.get("memory_consulted"), list)
+            else []
+        )
         packet = {
             "slug": slug,
             "run_id": str(receipt.get("run_id") or run_dir.name),
@@ -373,6 +817,11 @@ def publish_packets(output_dir: Path, site_dir: Path) -> dict:
             "deck": deck,
             "paragraphs": paragraphs,
             "quotes": quotes_list,
+            "evidence_claims": evidence_claims,
+            "clean_source_records": clean_source_records,
+            "quarantined_source_records": quarantined_source_records,
+            "prior_position_review": prior_position_review,
+            "memory_consulted": memory_consulted,
             "socratic_challenges": socratic_challenges,
             "urgent": urgent_flag,
             "backend": str(evidence_data.get("backend") or receipt.get("backend") or "local"),
@@ -381,8 +830,8 @@ def publish_packets(output_dir: Path, site_dir: Path) -> dict:
             "freshness": freshness_report,
             "voice_score": int(receipt.get("voice_score") or 0),
             "cost_usd": float(receipt.get("cost_usd") or 0.0),
-            "clean_sources": int(counts.get("clean_sources", len(evidence_data.get("clean_sources", [])))),
-            "quarantined_sources": int(counts.get("quarantined_sources", len(evidence_data.get("quarantined_sources", [])))),
+            "clean_sources": int(counts.get("clean_sources", len(clean_source_records))),
+            "quarantined_sources": int(counts.get("quarantined_sources", len(quarantined_source_records))),
             "audit_head_hash": str(receipt.get("audit_head_hash") or ""),
             "artifact_hashes": receipt.get("artifact_hashes") or {},
         }

@@ -1,0 +1,10484 @@
+Transmission of material in this news release is embargoed until
+8:30 a.m. (ET) Friday, August 7, 2026
+
+USDL-26-1291
+
+Technical information:
+Household data:
+(202) 691-6378 • cpsinfo@bls.gov • www.bls.gov/cps
+Establishment data: (202) 691-6555 • cesinfo@bls.gov • www.bls.gov/ces
+Media contact:
+
+(202) 691-5902 • PressOffice@bls.gov
+
+THE EMPLOYMENT SITUATION — JULY 2026
+Both nonfarm payroll employment (-23,000) and the unemployment rate (4.1 percent) changed little
+in July, the U.S. Bureau of Labor Statistics reported today. Employment declined in local government
+education and retail trade. Employment continued to trend up in health care.
+Chart 1. Unemployment rate, seasonally adjusted,
+July 2024 – July 2026
+
+Chart 2. Nonfarm payroll employment over-the-month change,
+seasonally adjusted, July 2024 – July 2026
+
+Percent
+
+Thousands
+
+5.5
+
+300
+
+5.0
+
+200
+
+4.5
+
+100
+
+4.0
+
+0
+
+3.5
+
+-100
+
+3.0
+
+Jul-24
+
+Oct-24
+
+Jan-25
+
+Apr-25
+
+Jul-25
+
+Oct-25
+
+Jan-26
+
+Apr-26
+
+Jul-26
+
+-200
+
+Jul-24
+
+Oct-24 Jan-25 Apr-25
+
+Jul-25
+
+Oct-25 Jan-26 Apr-26
+
+Jul-26
+
+Note: Data for October 2025 were not collected due to the federal
+government shutdown.
+
+This news release presents statistics from two monthly surveys. The household survey measures labor
+force status, including unemployment, by demographic characteristics. The establishment survey
+measures nonfarm employment, hours, and earnings by industry. For more information about the
+concepts and statistical methodology used in these two surveys, see the Technical Note.
+Household Survey Data
+Both the unemployment rate, at 4.1 percent, and the number of unemployed people, at 6.9 million,
+changed little in July. These measures also changed little over the year. (See table A-1.)
+Among the major worker groups, the unemployment rates for teenagers (12.1 percent) and people who
+are Hispanic (4.6 percent) declined in July. The jobless rates for adult men (3.9 percent), adult women
+
+(3.7 percent), and people who are White (3.6 percent), Black (6.3 percent), or Asian (4.0 percent)
+showed little or no change over the month. (See tables A-1, A-2, and A-3.)
+Among the unemployed, the number of people on temporary layoff increased by 153,000 to 921,000 in
+July. The number of permanent job losers changed little at 1.7 million. (See table A-11.)
+In July, the number of people jobless less than 5 weeks edged down to 2.0 million and is down by
+344,000 over the year. The number of long-term unemployed (those jobless for 27 weeks or more)
+edged down over the month to 1.8 million but changed little over the year. The long-term unemployed
+accounted for 25.5 percent of all unemployed people in July. (See table A-12.)
+Both the labor force participation rate, at 61.4 percent, and the employment-population ratio, at 58.9
+percent, changed little in July. Since January, the labor force participation rate declined by 0.7
+percentage point, and the employment-population ratio decreased by 0.5 percentage point.
+(See table A-1.)
+The number of people employed part time for economic reasons changed little at 4.8 million in July.
+These individuals would have preferred full-time employment but were working part time because their
+hours had been reduced or they were unable to find full-time jobs. (See table A-8.)
+In July, the number of people not in the labor force who currently want a job changed little at 5.9
+million. These individuals were not counted as unemployed because they were not actively looking for
+work during the 4 weeks preceding the survey or were unavailable to take a job. (See table A-1.)
+Among those not in the labor force who wanted a job, the number of people marginally attached to the
+labor force changed little at 1.8 million in July. These individuals wanted and were available for work
+and had looked for a job sometime in the prior 12 months but had not looked for work in the 4 weeks
+preceding the survey. The number of discouraged workers, a subset of the marginally attached who
+believed that no jobs were available for them, was essentially unchanged in July at 476,000.
+(See Summary table A.)
+Establishment Survey Data
+Total nonfarm payroll employment changed little in July (-23,000), following an average monthly
+gain of 34,000 over the prior 12 months. In July, employment declined in local government education
+and retail trade. Employment continued to trend up in health care. (See table B-1.)
+Employment in local government education declined by 50,000 in July, after showing little net change
+over the prior 12 months.
+Retail trade lost 19,000 jobs in July. Employment declined in warehouse clubs, supercenters, and other
+general merchandise retailers (-21,000) and in gasoline stations and fuel dealers (-5,000). Sporting
+goods, hobby, musical instrument, book, and miscellaneous retailers added 10,000 jobs. Retail trade
+employment had shown little net change over the prior 12 months.
+Employment in financial activities continued to trend down in July (-14,000), reflecting losses in credit
+intermediation and related activities (-9,000) and insurance carriers and related activities (-7,000).
+Financial activities employment is down by 121,000 since a recent peak in May 2025.
+
+-2-
+
+In July, employment in health care continued its upward trend (+22,000) but at a slower pace than the
+average monthly gain over the prior 12 months (+36,000). Employment in ambulatory health care
+services continued to trend up over the month (+18,000).
+Employment showed little change over the month in other major industries, including mining,
+quarrying, and oil and gas extraction; construction; manufacturing; wholesale trade;
+transportation and warehousing; information; professional and business services; social
+assistance; leisure and hospitality; and other services.
+In July, average hourly earnings for all employees on private nonfarm payrolls, at $37.62, were little
+changed (+2 cents). Over the year, average hourly earnings have increased by 3.2 percent. In July,
+average hourly earnings of private-sector production and nonsupervisory employees, at $32.40, were
+little changed (+4 cents). (See tables B-3 and B-8.)
+The average workweek for all employees on private nonfarm payrolls was unchanged at 34.3 hours in
+July. In manufacturing, the average workweek was also unchanged at 40.4 hours, and overtime edged
+down by 0.1 hour to 3.1 hours. The average workweek for production and nonsupervisory employees
+on private nonfarm payrolls remained at 33.8 hours. (See tables B-2 and B-7.)
+The change in total nonfarm payroll employment for May was revised down by 66,000, from +129,000
+to +63,000, and the change for June was revised down by 37,000, from +57,000 to +20,000. With these
+revisions, employment in May and June combined is 103,000 lower than previously reported. (Monthly
+revisions result from additional reports received from businesses and government agencies since the last
+published estimates and from the recalculation of seasonal factors.)
+_____________
+The Employment Situation for August 2026 is scheduled to be published on Friday, September 4,
+2026, at 8:30 a.m. (ET).
+
+2026 Preliminary Benchmark Revision to Establishment Survey Data
+to be Published on August 28, 2026
+Each year, the establishment survey estimates are benchmarked to comprehensive counts of employment
+from the Quarterly Census of Employment and Wages (QCEW) for the month of March. These counts
+are derived from state unemployment insurance (UI) tax records that nearly all employers are required to
+file. At 10:00 a.m. (ET) on August 28, 2026, the Bureau of Labor Statistics (BLS) will publish the
+preliminary estimate of the upcoming annual benchmark revision to the establishment survey data. This
+is the same day that the first-quarter 2026 data from QCEW will be issued. Official establishment survey
+estimates are not updated based on this preliminary benchmark revision.
+The final benchmark revision will be issued with the publication of the January 2027 Employment
+Situation news release in February 2027.
+
+-3-
+
+HOUSEHOLD DATA
+Summary table A. Household data, seasonally adjusted
+[Numbers in thousands]
+Category
+
+July
+2025
+
+May
+2026
+
+June
+2026
+
+Change from:
+June 2026July 2026
+
+July
+2026
+
+Employment status
+Civilian noninstitutional population1. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Civilian labor force.......................................................... .
+Participation rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employed.................................................................. .
+Employment-population ratio......................................... .
+Unemployed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployment rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Not in labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+273,785
+170,412
+62.2
+163,140
+59.6
+7,272
+4.3
+103,373
+
+275,054
+170,078
+61.8
+162,771
+59.2
+7,307
+4.3
+104,976
+
+275,166
+169,358
+61.5
+162,264
+59.0
+7,094
+4.2
+105,808
+
+275,282
+169,094
+61.4
+162,177
+58.9
+6,916
+4.1
+106,189
+
+116
+-264
+-0.1
+-87
+-0.1
+-178
+-0.1
+381
+
+Unemployment rates
+Total, 16 years and over. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Adult men (20 years and over). . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Adult women (20 years and over). . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Teenagers (16 to 19 years). . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+White. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Black or African American. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Asian. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Hispanic or Latino ethnicity................................................ .
+
+4.3
+4.0
+3.7
+15.2
+3.7
+7.2
+3.9
+5.0
+
+4.3
+4.0
+3.8
+14.7
+3.8
+6.6
+3.8
+5.0
+
+4.2
+3.9
+3.7
+14.6
+3.6
+6.6
+3.9
+5.2
+
+4.1
+3.9
+3.7
+12.1
+3.6
+6.3
+4.0
+4.6
+
+-0.1
+0.0
+0.0
+-2.5
+0.0
+-0.3
+0.1
+-0.6
+
+Total, 25 years and over. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Less than a high school diploma. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+High school graduates, no college. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Some college or associate degree. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Bachelor’s degree and higher............................................. .
+
+3.4
+5.6
+4.4
+3.0
+2.7
+
+3.5
+6.0
+4.4
+3.6
+2.7
+
+3.4
+5.5
+4.2
+3.6
+2.7
+
+3.4
+5.4
+4.0
+3.6
+2.7
+
+0.0
+-0.1
+-0.2
+0.0
+0.0
+
+Reason for unemployment
+Job losers and people who completed temporary jobs................... .
+Job leavers..................................................................... .
+Reentrants...................................................................... .
+New entrants................................................................... .
+
+3,412
+785
+2,199
+982
+
+3,385
+916
+2,209
+818
+
+3,278
+776
+2,237
+772
+
+3,309
+793
+2,123
+761
+
+31
+17
+-114
+-11
+
+Duration of unemployment
+Less than 5 weeks. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+5 to 14 weeks.................................................................. .
+15 to 26 weeks. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+27 weeks and over............................................................ .
+
+2,304
+2,041
+1,166
+1,822
+
+2,210
+1,946
+1,077
+1,988
+
+2,182
+1,936
+1,052
+1,937
+
+1,960
+2,049
+1,157
+1,771
+
+-222
+113
+105
+-166
+
+Employed people at work part time
+Part time for economic reasons. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Slack work or business conditions. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Could only find part-time work. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Part time for noneconomic reasons......................................... .
+
+4,689
+3,040
+1,289
+22,773
+
+4,805
+3,263
+1,208
+22,853
+
+4,681
+3,010
+1,409
+22,618
+
+4,804
+3,019
+1,428
+22,770
+
+123
+9
+19
+152
+
+People not in the labor force
+Marginally attached to the labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Discouraged workers....................................................... .
+
+1,697
+430
+
+1,723
+486
+
+1,761
+477
+
+1,806
+476
+
+45
+-1
+
+1
+
+The population figures are not adjusted for seasonal variation.
+NOTE: People whose ethnicity is identified as Hispanic or Latino may be of any race. Detail for the seasonally adjusted data shown in this table will
+not necessarily add to totals because of the independent seasonal adjustment of the various series. Updated population controls are introduced
+annually with the release of January data.
+
+ESTABLISHMENT DATA
+Summary table B. Establishment data, seasonally adjusted
+Category
+EMPLOYMENT BY SELECTED INDUSTRY
+(Over-the-month change, in thousands)
+Total nonfarm. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Total private. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Goods-producing. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Mining and logging. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Construction. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Manufacturing. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Durable goods1. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Motor vehicles and parts. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Nondurable goods. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Private service-providing. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Wholesale trade. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Retail trade. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Transportation and warehousing. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Utilities. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Information. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Financial activities. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Professional and business services1. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Temporary help services. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Private education and health services1. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Health care and social assistance. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Leisure and hospitality. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Other services. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Government. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+64
+65
+-23
+-6
+-6
+-11
+1
+4.4
+-12
+88
+-5.7
+4.7
+3.9
+0.4
+-2
+0
+-16
+-10.4
+87
+82.6
+11
+5
+-1
+
+(3-month average change, in thousands)
+Total nonfarm. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Total private. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+19
+13
+
+WOMEN AND PRODUCTION AND NONSUPERVISORY EMPLOYEES
+AS A PERCENT OF ALL EMPLOYEES2
+Total nonfarm women employees. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Total private women employees. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Total private production and nonsupervisory employees. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+50.0
+48.5
+81.5
+
+HOURS AND EARNINGS
+ALL EMPLOYEES
+Total private
+Average weekly hours. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Average hourly earnings. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Average weekly earnings. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Index of aggregate weekly hours (2007=100)3. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Over-the-month percent change. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Index of aggregate weekly payrolls (2007=100)4. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Over-the-month percent change. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+DIFFUSION INDEX
+(Over 1-month span)5
+Total private (250 industries). . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Manufacturing (72 industries). . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+1
+
+July
+2025
+
+34.2
+$36.47
+$1,247.27
+115.9
+0.1
+202.0
+0.3
+
+45.8
+42.4
+
+May
+2026
+
+63
+61
+3
+3
+2
+-2
+14
+3.3
+-16
+58
+2.5
+5.0
+0.8
+0.8
+-5
+-20
+6
+0.2
+24
+34.8
+42
+2
+2
+142
+138
+
+50.0
+48.6
+81.7
+
+34.3
+$37.49
+$1,285.91
+116.7
+0.1
+209.2
+0.3
+
+54.2
+47.9
+
+June
+2026p
+
+July
+2026p
+
+20
+30
+14
+-2
+5
+11
+12
+-0.4
+-1
+16
+3.3
+-3.7
+-11.4
+-0.2
+-13
+-2
+34
+11.0
+54
+41.0
+-43
+-2
+-10
+
+-23
+30
+25
+-2
+22
+5
+18
+7.9
+-13
+5
+4.7
+-19.4
+9.7
+0.7
+11
+-14
+18
+3.4
+25
+22.6
+-40
+9
+-53
+
+77
+80
+
+20
+40
+
+50.1
+48.6
+81.6
+
+50.1
+48.6
+81.6
+
+34.3
+$37.60
+$1,289.68
+116.7
+0.0
+209.8
+0.3
+
+53.2
+56.9
+
+34.3
+$37.62
+$1,290.37
+116.7
+0.0
+210.0
+0.1
+
+51.8
+50.0
+
+Includes other industries, not shown separately.
+Data relate to production employees in mining and logging and manufacturing, construction employees in construction, and nonsupervisory employees in the
+service-providing industries.
+3
+The indexes of aggregate weekly hours are calculated by dividing the current month’s estimates of aggregate hours by the corresponding annual average aggregate
+hours.
+4
+The indexes of aggregate weekly payrolls are calculated by dividing the current month’s estimates of aggregate weekly payrolls by the corresponding annual average
+aggregate weekly payrolls.
+5
+Figures are the percent of industries with employment increasing plus one-half of the industries with unchanged employment, where 50 percent indicates an equal
+balance between industries with increasing and decreasing employment.
+p Preliminary
+NOTE: Data have been revised to reflect March 2025 benchmark levels and updated seasonal adjustment factors.
+2
+
+Frequently Asked Questions about Employment and Unemployment Estimates
+1. Why are there two monthly measures of employment?
+The household survey and establishment survey both produce sample-based estimates of
+employment, and both have strengths and limitations. The establishment survey employment series
+has a smaller margin of error on the measurement of month-to-month change than the household
+survey because of its much larger sample size. An over-the-month employment change of about
+122,000 is statistically significant in the establishment survey, while the threshold for a statistically
+significant change in the household survey is about 650,000. However, the household survey has a
+more expansive scope than the establishment survey because it includes self-employed workers
+whose businesses are unincorporated, unpaid family workers, agricultural workers, and private
+household workers, who are excluded by the establishment survey. The household survey also
+provides estimates of employment for demographic groups. For more information on the differences
+between the two surveys, please visit www.bls.gov/web/empsit/ces_cps_trends.htm.
+2. Are undocumented immigrants counted in the surveys?
+It is likely that both surveys include at least some undocumented immigrants. However, neither the
+establishment nor the household survey is designed to identify the legal status of workers. Therefore,
+it is not possible to determine how many are counted in either survey. The establishment survey does
+not collect data on the legal status of workers. The household survey does include questions which
+identify the foreign and native born, but it does not include questions about the legal status of the
+foreign born. Data on the foreign and native born are published each month in table A-7 of The
+Employment Situation news release.
+3. Why does the establishment survey have revisions?
+The establishment survey revises published estimates to improve its data series by incorporating
+additional information that was not available at the time of the initial publication of the estimates.
+The establishment survey revises its initial monthly estimates twice, in the immediately succeeding
+2 months, to incorporate additional sample receipts from respondents in the survey and recalculated
+seasonal adjustment factors. For more information on the monthly revisions, please visit
+www.bls.gov/web/empsit/cestn.htm#Revisions-Between-Preliminary-and-Final-Data.
+On an annual basis, the establishment survey incorporates a benchmark revision that re-anchors
+estimates to nearly complete employment counts available from unemployment insurance tax
+records. The benchmark helps to control for sampling and modeling errors in the estimates. For more
+information on the annual benchmark revision, please visit www.bls.gov/web/empsit/cesbmart.htm.
+4. Does the establishment survey sample include small firms?
+Yes. About 46 percent of the establishment survey sample is comprised of business establishments
+with fewer than 20 employees. The establishment survey sample is designed to maximize the
+reliability of the statewide total nonfarm employment estimate; firms from all states, size classes, and
+industries are appropriately sampled to achieve that goal.
+
+5. Does the establishment survey account for employment from new businesses?
+Yes. Monthly establishment survey estimates include an adjustment to account for the net
+employment change generated by business births and deaths. The adjustment comes from an
+econometric model that forecasts the monthly net jobs impact of business births and deaths based
+on the actual past values of the net impact that can be observed with a lag from the Quarterly
+Census of Employment and Wages. The establishment survey uses modeling rather than
+sampling for this purpose because the survey is not immediately able to bring new businesses
+into the sample. There is an unavoidable lag between the birth of a new firm and its appearance
+on the sampling frame and availability for selection. BLS adds new businesses to the survey
+twice a year. More information on business births and deaths in the establishment survey is
+available at www.bls.gov/web/empsit/cesbd.htm.
+6. Is the count of unemployed people limited to just those receiving unemployment
+insurance benefits?
+No. The estimate of unemployment is based on a monthly sample survey of households. All people
+who are without jobs and are actively seeking and available to work are included among the
+unemployed. (People on temporary layoff are included even if they do not actively seek work.) There
+is no requirement or question relating to unemployment insurance benefits in the monthly survey.
+7. Does the official unemployment rate exclude people who want a job but are not currently
+looking for work?
+Yes. However, there are separate estimates of people outside the labor force who want a job,
+including those who are not currently looking because they believe no jobs are available (discouraged
+workers). In addition, alternative measures of labor underutilization (some of which include
+discouraged workers and other groups not officially counted as unemployed) are published each
+month in table A-15 of The Employment Situation news release. For more information about these
+alternative measures, please visit www.bls.gov/cps/lfcharacteristics.htm#altmeasures.
+8. How can unusually severe weather affect employment and hours estimates?
+In the establishment survey, the reference period is the pay period that includes the 12th of the
+month. Unusually severe weather is more likely to have an impact on average weekly hours than
+on employment. Average weekly hours are estimated for paid time during the pay period, including
+pay for holidays, sick leave, or other time off. The impact of severe weather on hours estimates
+typically, but not always, results in a reduction in average weekly hours. For example, some
+employees may be off work for part of the pay period and not receive pay for the time missed,
+while some workers, such as those dealing with cleanup or repair, may work extra hours.
+It is not possible to precisely quantify the effect of extreme weather on payroll employment
+estimates. In order for severe weather conditions to reduce employment estimates, employees
+have to be off work without pay for the entire pay period. Employees who receive pay for any
+part of the pay period, even 1 hour, are counted in the payroll employment figures. For more
+information on how often employees are paid, please visit
+www.bls.gov/ces/publications/length-pay-period.htm.
+In the household survey, the reference period is generally the calendar week that includes the 12th
+of the month. People who miss the entire week's work for weather-related events are counted as
+employed whether or not they are paid for the time off. The household survey collects data on the
+number of people who had a job but were not at work due to bad weather. It also provides a
+measure of the number of people who usually work full time but had reduced hours due to bad
+weather.
+Current and historical data are available on the household survey's most requested statistics page,
+please visit data.bls.gov/toppicks?survey=ln.
+
+Technical Note
+This news release presents statistics from two major
+surveys, the Current Population Survey (CPS; household
+survey) and the Current Employment Statistics survey (CES;
+establishment survey). The household survey provides
+information on the labor force, employment, and
+unemployment that appears in the "A" tables, marked
+HOUSEHOLD DATA. It is a sample survey of about 60,000
+eligible households conducted by the U.S. Census Bureau for
+the U.S. Bureau of Labor Statistics (BLS).
+The establishment survey provides information on
+employment, hours, and earnings of employees on nonfarm
+payrolls; the data appear in the "B" tables, marked
+ESTABLISHMENT DATA. BLS collects these data each
+month from the payroll records of a sample of
+nonagricultural business establishments. Each month the
+CES program surveys about 119,000 businesses and
+government agencies, representing approximately 622,000
+individual worksites, in order to provide detailed industry
+data on employment, hours, and earnings of workers on
+nonfarm payrolls. The active sample includes approximately
+26 percent of all nonfarm payroll jobs.
+For both surveys, the data for a given month relate to a
+particular week or pay period. In the household survey, the
+reference period is generally the calendar week that contains
+the 12th day of the month. In the establishment survey, the
+reference period is the pay period including the 12th, which
+may or may not correspond directly to the calendar week.
+Coverage, definitions, and differences between surveys
+Household survey. The sample is selected to reflect
+the entire civilian noninstitutional population. Based on
+responses to a series of questions on work and job search
+activities, each person 16 years and over in a sample
+household is classified as employed, unemployed, or not in
+the labor force.
+People are classified as employed if they did any work
+at all as paid employees during the reference week; worked
+in their own business, profession, or on their own farm; or
+worked without pay at least 15 hours in a family business or
+farm. People are also counted as employed if they were
+temporarily absent from their jobs because of illness, bad
+weather, vacation, labor-management disputes, or personal
+reasons.
+People are classified as unemployed if they meet all of
+the following criteria: they had no employment during the
+reference week; they were available for work at that time;
+and they made specific active efforts to find employment
+sometime during the 4-week period ending with the
+reference week. People laid off from a job and expecting
+recall need not be looking for work to be counted as
+unemployed. The unemployment data derived from the
+household survey in no way depend upon the eligibility for
+or receipt of unemployment insurance benefits.
+The civilian labor force is the sum of the employed and
+unemployed. Those people not classified as employed or
+unemployed are not in the labor force. The
+
+unemployment rate is the number unemployed as a percent
+of the labor force. The labor force participation rate is the
+labor force as a percent of the population, and
+the employment-population ratio is the employed as a
+percent of the population. Additional information
+about the household survey can be found at
+www.bls.gov/cps/documentation.htm.
+Establishment survey. The sample establishments are
+drawn from private nonfarm businesses such as factories,
+offices, and stores, as well as from federal, state, and local
+government entities. Employees on nonfarm payrolls are
+those who worked or received pay for any part of the
+reference pay period, including people on paid leave. People
+are counted in each job they hold. Hours and earnings data
+are produced for the private sector for all employees and for
+production and nonsupervisory employees. Production and
+nonsupervisory employees are defined as production and
+related employees in manufacturing and mining and logging,
+construction workers in construction, and non-supervisory
+employees in private service-providing industries.
+Industries are classified on the basis of an
+establishment's principal activity in accordance with the
+2022 version of the North American Industry Classification
+System. Additional information about the establishment
+survey can be found at www.bls.gov/ces/.
+Differences in employment estimates. The numerous
+conceptual and methodological differences between the
+household and establishment surveys result in important
+distinctions in the employment estimates derived from the
+surveys. Among these are:
+•
+
+The household survey includes agricultural
+workers, self-employed workers whose businesses
+are unincorporated, unpaid family workers, and
+private household workers among the employed.
+These groups are excluded from the establishment
+survey.
+
+•
+
+The household survey includes people on unpaid
+leave among the employed. The establishment
+survey does not.
+
+•
+
+The household survey is limited to workers 16 years
+of age and older. The establishment survey is not
+limited by age.
+
+•
+
+The household survey has no duplication of
+individuals, because individuals are counted only
+once, even if they hold more than one job. In the
+establishment survey, employees working at more
+than one job and thus appearing on more than one
+payroll are counted separately for each appearance.
+
+Seasonal adjustment
+
+Reliability of the estimates
+
+Over the course of a year, the size of the nation's labor
+force and the levels of employment and unemployment
+undergo regularly occurring fluctuations. These events may
+result from seasonal changes in weather, major holidays, and
+the opening and closing of schools. The effect of such
+seasonal variation can be very large.
+Because these seasonal events follow a more or less
+regular pattern each year, their influence on the level of a
+series can be tempered by adjusting for regular seasonal
+variation.
+These
+adjustments
+make
+nonseasonal
+developments, such as declines in employment or increases
+in the participation of women in the labor force, easier to
+spot. For example, in the household survey, the large number
+of youth entering the labor force each June is likely to
+obscure any other changes that have taken place relative to
+May, making it difficult to determine if the level of economic
+activity has risen or declined. Similarly, in the establishment
+survey, payroll employment in education declines by about
+20 percent at the end of the spring term and later rises with
+the start of the fall term, obscuring the underlying
+employment trends in the industry. Because seasonal
+employment changes at the end and beginning of the school
+year can be estimated, the statistics can be adjusted to make
+underlying employment patterns more discernible. The
+seasonally adjusted figures provide a more useful tool with
+which to analyze changes in month-to-month economic
+activity.
+Many seasonally adjusted series are independently
+adjusted in both the household and establishment surveys.
+However, the adjusted series for many major estimates, such
+as total payroll employment, employment in most major
+sectors, total employment, and unemployment are computed
+by aggregating independently adjusted component series.
+For example, total unemployment is derived by summing the
+adjusted series for four major age-sex components; this
+differs from the unemployment estimate that would be
+obtained by directly adjusting the total or by combining the
+duration, reasons, or more detailed age categories.
+Percentage distributions of unemployment by reason and
+duration are derived from the sum of the independently
+seasonally adjusted component series and will not
+necessarily match calculations made using the seasonally
+adjusted total unemployment level. Additional information
+about seasonal adjustment in the household survey can be
+found at www.bls.gov/cps/documentation.htm#sa.
+For both the household and establishment surveys, a
+concurrent seasonal adjustment methodology is used in
+which new seasonal factors are calculated each month using
+all relevant data, up to and including the data for the current
+month. In the household survey, new seasonal factors are
+used to adjust only the current month's data. In the
+establishment survey, however, new seasonal factors are
+used each month to adjust the three most recent monthly
+estimates. The prior 2 months are routinely revised to
+incorporate additional sample reports and recalculated
+seasonal adjustment factors. In both surveys, 5-year
+revisions to historical data are made once a year.
+
+Statistics based on the household and establishment
+surveys are subject to both sampling and nonsampling error.
+When a sample, rather than the entire population, is
+surveyed, there is a chance that the sample estimates may
+differ from the true population values they represent. The
+component of this difference that occurs because samples
+differ by chance is known as sampling error, and its
+variability is measured by the standard error of the estimate.
+There is about a 90-percent chance, or level of confidence,
+that an estimate based on a sample will differ by no more
+than 1.6 standard errors from the true population value
+because of sampling error. BLS analyses are generally
+conducted at the 90-percent level of confidence.
+For example, the confidence interval for the monthly
+change in total nonfarm employment from the establishment
+survey is on the order of plus or minus 122,000. Suppose the
+estimate of nonfarm employment increases by 50,000 from
+one month to the next. The 90-percent confidence interval on
+the monthly change would range from -72,000 to +172,000
+(50,000 +/- 122,000). These figures do not mean that the
+sample results are off by these magnitudes, but rather that
+there is about a 90-percent chance that the true over-themonth change lies within this interval. Since this range
+includes values of less than zero, we could not say with
+confidence that nonfarm employment had, in fact, increased
+that month. If, however, the reported nonfarm employment
+rise was 250,000, then all of the values within the 90-percent
+confidence interval would be greater than zero. In this case,
+it is likely (at least a 90-percent chance) that nonfarm
+employment had, in fact, risen that month. At an
+unemployment rate of around 6.0 percent, the 90-percent
+confidence interval for the monthly change in unemployment
+as measured by the household survey is about +/- 425,000,
+and for the monthly change in the unemployment rate it is
+about +/- 0.3 percentage point.
+In general, estimates involving many individuals or
+establishments have lower standard errors (relative to the
+size of the estimate) than estimates which are based on a
+small number of observations. The precision of estimates
+also is improved when the data are cumulated over time, such
+as for quarterly and annual averages.
+The household and establishment surveys are also
+affected by nonsampling error, which can occur for many
+reasons, including the failure to sample a segment of the
+population, inability to obtain information for all respondents
+in the sample, inability or unwillingness of respondents to
+provide correct information on a timely basis, mistakes made
+by respondents, and errors made in the collection or
+processing of the data.
+For example, in the establishment survey, estimates for
+the most recent 2 months are based on incomplete returns;
+for this reason, these estimates are labeled preliminary in the
+tables. It is only after two successive revisions to a monthly
+estimate, when nearly all sample reports have been received,
+that the estimate is considered final.
+
+Another major source of nonsampling error in the
+establishment survey is the inability to capture, on a timely
+basis, employment generated by new firms. To correct for
+this systematic underestimation of employment growth, an
+estimation procedure with two components is used to
+account for business births. The first component excludes
+employment losses from business deaths from sample-based
+estimation in order to offset the missing employment gains
+from business births. This is incorporated into the samplebased estimation procedure by simply not reflecting sample
+units going out of business, but imputing to them the same
+employment trend as the other firms in the sample. This
+procedure accounts for most of the net birth/death
+employment.
+The second component is an ARIMA time series model
+designed to estimate the residual net birth-death employment
+not accounted for by the imputation. The historical time
+series used in the ARIMA model is derived from the
+unemployment insurance universe micro-level database and
+reflects the actual residual net of births and deaths over the
+past 5 years. In addition to this time series of actual residual
+net of births and deaths series, the ARIMA-based component
+of the birth-death model includes current sample information
+to inform the forecasts. More information on business births
+and deaths in the establishment survey is available at
+www.bls.gov/web/empsit/cesbd.htm.
+
+The sample-based estimates from the establishment
+survey are adjusted once a year (on a lagged basis) to
+universe counts of payroll employment obtained from
+administrative records of the unemployment insurance
+program. The difference between the March sample-based
+employment estimates and the March universe counts is
+known as a benchmark revision, and serves as a rough proxy
+for total survey error. Benchmarks also incorporate changes
+in the classification of industries when necessary. The
+absolute average benchmark revision for total nonfarm
+employment over the prior 10 years is 0.2 percent. Over this
+time, revisions ranged from -0.4 percent to 0.3 percent.
+Other information
+If you are deaf, hard of hearing, or have a speech
+disability, please dial 7-1-1 to access telecommunications
+relay services.
+
+HOUSEHOLD DATA
+Table A-1. Employment status of the civilian population by sex and age
+[Numbers in thousands]
+Seasonally adjusted1
+
+Not seasonally adjusted
+Employment status, sex, and age
+
+July
+2025
+
+June
+2026
+
+July
+2026
+
+July
+2025
+
+Mar.
+2026
+
+Apr.
+2026
+
+May
+2026
+
+June
+2026
+
+July
+2026
+
+TOTAL
+Civilian noninstitutional population. . . . . . . . . . . . . . . . . . . . . .
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employment-population ratio. . . . . . . . . . . . . . . . . . . . .
+Unemployed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployment rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Not in labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+People who currently want a job. . . . . . . . . . . . . . . . . . .
+
+273,785
+171,646
+62.7
+163,799
+59.8
+7,847
+4.6
+102,140
+6,533
+
+275,166
+170,198
+61.9
+162,722
+59.1
+7,476
+4.4
+104,968
+6,463
+
+275,282
+170,235
+61.8
+162,800
+59.1
+7,435
+4.4
+105,047
+6,258
+
+273,785
+170,412
+62.2
+163,140
+59.6
+7,272
+4.3
+103,373
+6,186
+
+274,858
+170,087
+61.9
+162,848
+59.2
+7,239
+4.3
+104,771
+6,040
+
+274,955
+169,995
+61.8
+162,622
+59.1
+7,373
+4.3
+104,959
+6,111
+
+275,054
+170,078
+61.8
+162,771
+59.2
+7,307
+4.3
+104,976
+6,187
+
+275,166
+169,358
+61.5
+162,264
+59.0
+7,094
+4.2
+105,808
+6,045
+
+275,282
+169,094
+61.4
+162,177
+58.9
+6,916
+4.1
+106,189
+5,920
+
+Men, 16 years and over
+Civilian noninstitutional population. . . . . . . . . . . . . . . . . . . . . .
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employment-population ratio. . . . . . . . . . . . . . . . . . . . .
+Unemployed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployment rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Not in labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+133,546
+91,334
+68.4
+87,317
+65.4
+4,017
+4.4
+42,212
+
+132,763
+89,384
+67.3
+85,498
+64.4
+3,886
+4.3
+43,380
+
+132,816
+89,680
+67.5
+85,897
+64.7
+3,782
+4.2
+43,136
+
+133,546
+90,360
+67.7
+86,375
+64.7
+3,985
+4.4
+43,186
+
+132,627
+88,846
+67.0
+85,111
+64.2
+3,736
+4.2
+43,780
+
+132,670
+88,936
+67.0
+85,007
+64.1
+3,929
+4.4
+43,734
+
+132,714
+89,138
+67.2
+85,172
+64.2
+3,966
+4.4
+43,576
+
+132,763
+88,690
+66.8
+84,854
+63.9
+3,836
+4.3
+44,073
+
+132,816
+88,739
+66.8
+84,978
+64.0
+3,761
+4.2
+44,077
+
+Men, 20 years and over
+Civilian noninstitutional population. . . . . . . . . . . . . . . . . . . . . .
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employment-population ratio. . . . . . . . . . . . . . . . . . . . .
+Unemployed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployment rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Not in labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+124,462
+87,478
+70.3
+84,106
+67.6
+3,372
+3.9
+36,984
+
+123,822
+85,820
+69.3
+82,589
+66.7
+3,231
+3.8
+38,003
+
+123,887
+86,002
+69.4
+82,739
+66.8
+3,263
+3.8
+37,885
+
+124,462
+87,160
+70.0
+83,696
+67.2
+3,464
+4.0
+37,302
+
+123,657
+85,796
+69.4
+82,562
+66.8
+3,235
+3.8
+37,860
+
+123,704
+85,791
+69.4
+82,353
+66.6
+3,438
+4.0
+37,913
+
+123,760
+85,982
+69.5
+82,539
+66.7
+3,443
+4.0
+37,778
+
+123,822
+85,690
+69.2
+82,333
+66.5
+3,356
+3.9
+38,133
+
+123,887
+85,690
+69.2
+82,352
+66.5
+3,338
+3.9
+38,198
+
+Women, 16 years and over
+Civilian noninstitutional population. . . . . . . . . . . . . . . . . . . . . .
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employment-population ratio. . . . . . . . . . . . . . . . . . . . .
+Unemployed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployment rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Not in labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+140,239
+80,311
+57.3
+76,482
+54.5
+3,830
+4.8
+59,928
+
+142,403
+80,814
+56.8
+77,224
+54.2
+3,590
+4.4
+61,589
+
+142,467
+80,555
+56.5
+76,903
+54.0
+3,653
+4.5
+61,911
+
+140,239
+80,052
+57.1
+76,765
+54.7
+3,287
+4.1
+60,187
+
+142,231
+81,241
+57.1
+77,737
+54.7
+3,503
+4.3
+60,991
+
+142,284
+81,059
+57.0
+77,615
+54.5
+3,444
+4.2
+61,225
+
+142,340
+80,940
+56.9
+77,599
+54.5
+3,341
+4.1
+61,400
+
+142,403
+80,668
+56.6
+77,410
+54.4
+3,258
+4.0
+61,735
+
+142,467
+80,354
+56.4
+77,199
+54.2
+3,155
+3.9
+62,112
+
+Women, 20 years and over
+Civilian noninstitutional population. . . . . . . . . . . . . . . . . . . . . .
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employment-population ratio. . . . . . . . . . . . . . . . . . . . .
+Unemployed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployment rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Not in labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+131,481
+76,672
+58.3
+73,404
+55.8
+3,268
+4.3
+54,809
+
+133,789
+77,080
+57.6
+74,093
+55.4
+2,987
+3.9
+56,709
+
+133,864
+76,909
+57.5
+73,666
+55.0
+3,243
+4.2
+56,955
+
+131,481
+77,008
+58.6
+74,150
+56.4
+2,857
+3.7
+54,473
+
+133,593
+78,007
+58.4
+74,861
+56.0
+3,146
+4.0
+55,587
+
+133,648
+77,898
+58.3
+74,872
+56.0
+3,026
+3.9
+55,750
+
+133,715
+77,827
+58.2
+74,882
+56.0
+2,945
+3.8
+55,889
+
+133,789
+77,448
+57.9
+74,618
+55.8
+2,830
+3.7
+56,341
+
+133,864
+77,283
+57.7
+74,445
+55.6
+2,838
+3.7
+56,581
+
+Both sexes, 16 to 19 years
+Civilian noninstitutional population. . . . . . . . . . . . . . . . . . . . . .
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employment-population ratio. . . . . . . . . . . . . . . . . . . . .
+Unemployed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployment rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Not in labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+17,843
+7,496
+42.0
+6,288
+35.2
+1,207
+16.1
+10,347
+
+17,555
+7,298
+41.6
+6,040
+34.4
+1,258
+17.2
+10,257
+
+17,531
+7,324
+41.8
+6,394
+36.5
+929
+12.7
+10,207
+
+17,843
+6,244
+35.0
+5,294
+29.7
+950
+15.2
+11,599
+
+17,608
+6,284
+35.7
+5,425
+30.8
+858
+13.7
+11,324
+
+17,603
+6,307
+35.8
+5,397
+30.7
+910
+14.4
+11,297
+
+17,579
+6,269
+35.7
+5,350
+30.4
+919
+14.7
+11,309
+
+17,555
+6,221
+35.4
+5,313
+30.3
+907
+14.6
+11,334
+
+17,531
+6,121
+34.9
+5,380
+30.7
+740
+12.1
+11,410
+
+1
+The population figures are not adjusted for seasonal variation; therefore, identical numbers appear in the unadjusted and seasonally adjusted columns.
+NOTE: Updated population controls are introduced annually with the release of January data.
+
+HOUSEHOLD DATA
+Table A-2. Employment status of the civilian population by race, sex, and age
+[Numbers in thousands]
+Seasonally adjusted1
+
+Not seasonally adjusted
+Employment status, race, sex, and age
+
+WHITE
+Civilian noninstitutional population. . . . . . . . . . . . . . . . . . . . . .
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employment-population ratio. . . . . . . . . . . . . . . . . . . . .
+Unemployed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployment rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Not in labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Men, 20 years and over
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employment-population ratio. . . . . . . . . . . . . . . . . . . . .
+Unemployed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployment rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Women, 20 years and over
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employment-population ratio. . . . . . . . . . . . . . . . . . . . .
+Unemployed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployment rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Both sexes, 16 to 19 years
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employment-population ratio. . . . . . . . . . . . . . . . . . . . .
+Unemployed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployment rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+BLACK OR AFRICAN AMERICAN
+Civilian noninstitutional population. . . . . . . . . . . . . . . . . . . . . .
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employment-population ratio. . . . . . . . . . . . . . . . . . . . .
+Unemployed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployment rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Not in labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Men, 20 years and over
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employment-population ratio. . . . . . . . . . . . . . . . . . . . .
+Unemployed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployment rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Women, 20 years and over
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employment-population ratio. . . . . . . . . . . . . . . . . . . . .
+Unemployed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployment rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Both sexes, 16 to 19 years
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employment-population ratio. . . . . . . . . . . . . . . . . . . . .
+Unemployed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployment rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+See footnotes at end of table.
+
+July
+2025
+
+June
+2026
+
+July
+2026
+
+July
+2025
+
+Mar.
+2026
+
+Apr.
+2026
+
+May
+2026
+
+June
+2026
+
+July
+2026
+
+207,569
+129,515
+62.4
+124,367
+59.9
+5,149
+4.0
+78,054
+
+202,497
+123,471
+61.0
+118,741
+58.6
+4,730
+3.8
+79,026
+
+202,529
+123,822
+61.1
+119,055
+58.8
+4,766
+3.8
+78,707
+
+207,569
+128,596
+62.0
+123,821
+59.7
+4,775
+3.7
+78,973
+
+202,436
+123,841
+61.2
+119,371
+59.0
+4,470
+3.6
+78,595
+
+202,448
+123,673
+61.1
+119,071
+58.8
+4,602
+3.7
+78,775
+
+202,468
+123,868
+61.2
+119,133
+58.8
+4,735
+3.8
+78,600
+
+202,497
+122,956
+60.7
+118,472
+58.5
+4,484
+3.6
+79,541
+
+202,529
+123,005
+60.7
+118,574
+58.5
+4,431
+3.6
+79,524
+
+66,982
+69.9
+64,734
+67.6
+2,249
+3.4
+
+63,179
+68.2
+61,060
+65.9
+2,119
+3.4
+
+63,509
+68.5
+61,395
+66.3
+2,114
+3.3
+
+66,729
+69.6
+64,398
+67.2
+2,331
+3.5
+
+63,724
+68.8
+61,684
+66.6
+2,040
+3.2
+
+63,399
+68.5
+61,199
+66.1
+2,200
+3.5
+
+63,656
+68.7
+61,344
+66.2
+2,312
+3.6
+
+63,087
+68.1
+60,881
+65.7
+2,206
+3.5
+
+63,270
+68.3
+61,085
+65.9
+2,185
+3.5
+
+56,728
+57.3
+54,671
+55.2
+2,057
+3.6
+
+55,012
+56.2
+53,165
+54.3
+1,847
+3.4
+
+54,963
+56.1
+52,925
+54.0
+2,037
+3.7
+
+57,002
+57.6
+55,243
+55.8
+1,759
+3.1
+
+55,596
+56.8
+53,721
+54.9
+1,875
+3.4
+
+55,698
+56.9
+53,876
+55.1
+1,821
+3.3
+
+55,649
+56.8
+53,776
+54.9
+1,873
+3.4
+
+55,346
+56.5
+53,622
+54.8
+1,724
+3.1
+
+55,246
+56.4
+53,503
+54.6
+1,743
+3.2
+
+5,805
+45.4
+4,962
+38.8
+843
+14.5
+
+5,281
+44.2
+4,517
+37.8
+764
+14.5
+
+5,350
+44.9
+4,735
+39.7
+615
+11.5
+
+4,864
+38.0
+4,179
+32.7
+685
+14.1
+
+4,521
+37.7
+3,966
+33.1
+555
+12.3
+
+4,577
+38.2
+3,996
+33.3
+581
+12.7
+
+4,563
+38.1
+4,012
+33.5
+551
+12.1
+
+4,523
+37.9
+3,968
+33.2
+554
+12.3
+
+4,489
+37.6
+3,986
+33.4
+503
+11.2
+
+35,818
+22,314
+62.3
+20,543
+57.4
+1,771
+7.9
+13,504
+
+35,477
+22,072
+62.2
+20,549
+57.9
+1,523
+6.9
+13,405
+
+35,500
+21,922
+61.8
+20,427
+57.5
+1,495
+6.8
+13,578
+
+35,818
+22,095
+61.7
+20,495
+57.2
+1,601
+7.2
+13,723
+
+35,411
+22,195
+62.7
+20,621
+58.2
+1,574
+7.1
+13,216
+
+35,434
+22,044
+62.2
+20,442
+57.7
+1,602
+7.3
+13,390
+
+35,455
+21,996
+62.0
+20,543
+57.9
+1,453
+6.6
+13,459
+
+35,477
+21,957
+61.9
+20,514
+57.8
+1,443
+6.6
+13,520
+
+35,500
+21,753
+61.3
+20,391
+57.4
+1,361
+6.3
+13,747
+
+10,415
+68.4
+9,675
+63.5
+740
+7.1
+
+10,169
+68.2
+9,599
+64.4
+570
+5.6
+
+10,139
+68.0
+9,508
+63.7
+631
+6.2
+
+10,353
+68.0
+9,630
+63.2
+723
+7.0
+
+10,057
+67.6
+9,328
+62.7
+729
+7.3
+
+10,167
+68.3
+9,464
+63.6
+703
+6.9
+
+10,093
+67.8
+9,445
+63.4
+648
+6.4
+
+10,116
+67.9
+9,532
+63.9
+584
+5.8
+
+10,082
+67.6
+9,462
+63.4
+620
+6.2
+
+10,948
+61.2
+10,145
+56.7
+802
+7.3
+
+10,925
+61.0
+10,272
+57.4
+653
+6.0
+
+10,804
+60.3
+10,146
+56.6
+658
+6.1
+
+10,958
+61.2
+10,252
+57.3
+706
+6.4
+
+11,308
+63.3
+10,617
+59.4
+691
+6.1
+
+11,076
+61.9
+10,358
+57.9
+718
+6.5
+
+11,116
+62.1
+10,499
+58.7
+617
+5.6
+
+10,982
+61.3
+10,353
+57.8
+629
+5.7
+
+10,859
+60.6
+10,270
+57.3
+589
+5.4
+
+951
+35.5
+723
+26.9
+229
+24.1
+
+977
+36.7
+677
+25.4
+300
+30.7
+
+979
+36.8
+773
+29.1
+206
+21.1
+
+784
+29.2
+613
+22.9
+171
+21.8
+
+830
+31.1
+676
+25.4
+154
+18.5
+
+801
+30.0
+619
+23.2
+182
+22.7
+
+786
+29.5
+598
+22.5
+188
+23.9
+
+859
+32.3
+629
+23.6
+230
+26.8
+
+812
+30.5
+660
+24.8
+153
+18.8
+
+HOUSEHOLD DATA
+Table A-2. Employment status of the civilian population by race, sex, and age — Continued
+[Numbers in thousands]
+Seasonally adjusted1
+
+Not seasonally adjusted
+Employment status, race, sex, and age
+ASIAN
+Civilian noninstitutional population. . . . . . . . . . . . . . . . . . . . . .
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employment-population ratio. . . . . . . . . . . . . . . . . . . . .
+Unemployed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployment rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Not in labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+July
+2025
+19,313
+12,647
+65.5
+12,123
+62.8
+524
+4.1
+6,666
+
+June
+2026
+20,811
+13,807
+66.3
+13,228
+63.6
+578
+4.2
+7,004
+
+July
+2026
+20,627
+13,507
+65.5
+12,947
+62.8
+560
+4.1
+7,120
+
+July
+2025
+19,313
+12,537
+64.9
+12,043
+62.4
+495
+3.9
+6,776
+
+Mar.
+2026
+21,176
+13,860
+65.4
+13,348
+63.0
+512
+3.7
+7,317
+
+Apr.
+2026
+21,088
+13,806
+65.5
+13,350
+63.3
+456
+3.3
+7,282
+
+May
+2026
+20,939
+13,698
+65.4
+13,182
+63.0
+516
+3.8
+7,241
+
+June
+2026
+20,811
+13,729
+66.0
+13,194
+63.4
+535
+3.9
+7,082
+
+1
+The population figures are not adjusted for seasonal variation; therefore, identical numbers appear in the unadjusted and seasonally adjusted columns.
+NOTE: Estimates for the above race groups will not sum to totals shown in table A-1 because data are not presented for all races. Updated population controls are
+introduced annually with the release of January data.
+
+July
+2026
+20,627
+13,407
+65.0
+12,875
+62.4
+532
+4.0
+7,220
+
+HOUSEHOLD DATA
+Table A-3. Employment status of the Hispanic or Latino population by sex and age
+[Numbers in thousands]
+Seasonally adjusted1
+
+Not seasonally adjusted
+Employment status, sex, and age
+
+HISPANIC OR LATINO ETHNICITY
+Civilian noninstitutional population. . . . . . . . . . . . . . . .
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employment-population ratio.............. .
+Unemployed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployment rate. . . . . . . . . . . . . . . . . . . . . . . . .
+Not in labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Men, 20 years and over
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employment-population ratio.............. .
+Unemployed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployment rate. . . . . . . . . . . . . . . . . . . . . . . . .
+Women, 20 years and over
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employment-population ratio.............. .
+Unemployed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployment rate. . . . . . . . . . . . . . . . . . . . . . . . .
+Both sexes, 16 to 19 years
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employment-population ratio.............. .
+Unemployed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployment rate. . . . . . . . . . . . . . . . . . . . . . . . .
+1
+
+July
+2025
+
+June
+2026
+
+July
+2026
+
+July
+2025
+
+Mar.
+2026
+
+Apr.
+2026
+
+May
+2026
+
+June
+2026
+
+July
+2026
+
+51,514
+34,585
+67.1
+32,807
+63.7
+1,778
+5.1
+16,930
+
+52,861
+34,936
+66.1
+33,116
+62.6
+1,820
+5.2
+17,925
+
+52,923
+35,278
+66.7
+33,619
+63.5
+1,659
+4.7
+17,645
+
+51,514
+34,504
+67.0
+32,769
+63.6
+1,734
+5.0
+17,011
+
+52,675
+35,515
+67.4
+33,794
+64.2
+1,722
+4.8
+17,160
+
+52,740
+35,407
+67.1
+33,633
+63.8
+1,774
+5.0
+17,333
+
+52,799
+35,475
+67.2
+33,697
+63.8
+1,778
+5.0
+17,324
+
+52,861
+34,911
+66.0
+33,085
+62.6
+1,825
+5.2
+17,950
+
+52,923
+35,165
+66.4
+33,548
+63.4
+1,617
+4.6
+17,758
+
+18,448
+79.0
+17,723
+75.9
+725
+3.9
+
+18,193
+77.5
+17,531
+74.6
+663
+3.6
+
+18,436
+78.4
+17,705
+75.3
+731
+4.0
+
+18,447
+79.0
+17,658
+75.6
+789
+4.3
+
+18,330
+78.4
+17,621
+75.3
+709
+3.9
+
+18,311
+78.2
+17,542
+74.9
+769
+4.2
+
+18,407
+78.5
+17,688
+75.4
+720
+3.9
+
+18,191
+77.5
+17,444
+74.3
+747
+4.1
+
+18,425
+78.3
+17,635
+75.0
+790
+4.3
+
+14,348
+61.4
+13,662
+58.4
+686
+4.8
+
+15,050
+61.2
+14,271
+58.0
+779
+5.2
+
+15,245
+61.9
+14,531
+59.0
+714
+4.7
+
+14,446
+61.8
+13,792
+59.0
+654
+4.5
+
+15,648
+63.9
+14,857
+60.7
+792
+5.1
+
+15,512
+63.3
+14,774
+60.3
+738
+4.8
+
+15,514
+63.2
+14,721
+60.0
+793
+5.1
+
+15,159
+61.6
+14,395
+58.5
+764
+5.0
+
+15,318
+62.2
+14,630
+59.4
+688
+4.5
+
+1,789
+37.4
+1,421
+29.7
+368
+20.6
+
+1,692
+35.4
+1,314
+27.5
+378
+22.3
+
+1,597
+33.4
+1,383
+29.0
+214
+13.4
+
+1,610
+33.7
+1,319
+27.6
+292
+18.1
+
+1,537
+32.0
+1,315
+27.4
+221
+14.4
+
+1,584
+33.0
+1,317
+27.4
+267
+16.9
+
+1,554
+32.4
+1,288
+26.9
+265
+17.1
+
+1,560
+32.6
+1,247
+26.1
+314
+20.1
+
+1,423
+29.8
+1,284
+26.9
+139
+9.8
+
+The population figures are not adjusted for seasonal variation; therefore, identical numbers appear in the unadjusted and seasonally adjusted
+columns.
+NOTE: People whose ethnicity is identified as Hispanic or Latino may be of any race. Updated population controls are introduced annually with the
+release of January data.
+
+HOUSEHOLD DATA
+Table A-4. Employment status of the civilian population 25 years and over by educational attainment
+[Numbers in thousands]
+Not seasonally adjusted
+Educational attainment
+
+July
+2025
+
+June
+2026
+
+July
+2026
+
+Seasonally adjusted
+July
+2025
+
+Mar.
+2026
+
+Apr.
+2026
+
+May
+2026
+
+June
+2026
+
+July
+2026
+
+Less than a high school diploma
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employment-population ratio. . . . . . . . . . . . . . . . .
+Unemployed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployment rate. . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+8,839
+47.9
+8,365
+45.4
+474
+5.4
+
+8,516
+44.2
+8,112
+42.1
+404
+4.7
+
+7,922
+44.4
+7,518
+42.1
+404
+5.1
+
+9,036
+49.0
+8,530
+46.3
+506
+5.6
+
+8,578
+46.7
+8,076
+44.0
+502
+5.9
+
+8,395
+45.0
+7,860
+42.1
+534
+6.4
+
+8,267
+44.0
+7,768
+41.3
+499
+6.0
+
+8,314
+43.1
+7,856
+40.7
+458
+5.5
+
+8,126
+45.5
+7,688
+43.1
+439
+5.4
+
+High school graduates, no college1
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employment-population ratio. . . . . . . . . . . . . . . . .
+Unemployed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployment rate. . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+36,103
+56.2
+34,487
+53.7
+1,616
+4.5
+
+36,683
+56.3
+35,227
+54.1
+1,455
+4.0
+
+36,697
+56.4
+35,202
+54.1
+1,495
+4.1
+
+36,284
+56.5
+34,693
+54.0
+1,592
+4.4
+
+36,293
+56.3
+34,602
+53.7
+1,691
+4.7
+
+36,804
+56.8
+35,075
+54.1
+1,730
+4.7
+
+36,786
+56.8
+35,150
+54.3
+1,637
+4.4
+
+36,935
+56.7
+35,390
+54.4
+1,546
+4.2
+
+36,862
+56.6
+35,377
+54.3
+1,484
+4.0
+
+Some college or associate degree
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employment-population ratio. . . . . . . . . . . . . . . . .
+Unemployed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployment rate. . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+36,031
+62.7
+34,891
+60.7
+1,140
+3.2
+
+35,227
+61.0
+33,963
+58.8
+1,264
+3.6
+
+35,801
+61.2
+34,438
+58.9
+1,363
+3.8
+
+36,217
+63.0
+35,127
+61.1
+1,090
+3.0
+
+35,992
+61.8
+34,714
+59.6
+1,278
+3.6
+
+35,395
+61.2
+34,276
+59.3
+1,119
+3.2
+
+35,893
+62.0
+34,593
+59.7
+1,299
+3.6
+
+35,425
+61.4
+34,160
+59.2
+1,266
+3.6
+
+35,934
+61.4
+34,632
+59.2
+1,302
+3.6
+
+Bachelor’s degree and higher2
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employment-population ratio. . . . . . . . . . . . . . . . .
+Unemployed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployment rate. . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+67,011
+71.4
+64,940
+69.2
+2,071
+3.1
+
+66,347
+71.1
+64,491
+69.1
+1,856
+2.8
+
+66,364
+70.5
+64,323
+68.3
+2,042
+3.1
+
+67,166
+71.5
+65,321
+69.6
+1,845
+2.7
+
+67,265
+71.5
+65,364
+69.5
+1,900
+2.8
+
+67,390
+71.8
+65,509
+69.8
+1,881
+2.8
+
+67,291
+71.7
+65,479
+69.7
+1,813
+2.7
+
+66,926
+71.7
+65,144
+69.8
+1,782
+2.7
+
+66,602
+70.7
+64,779
+68.8
+1,823
+2.7
+
+1
+
+Includes people with a high school diploma or equivalent.
+Includes people with bachelor’s, master’s, professional, and doctoral degrees.
+NOTE: Detail for the seasonally adjusted data shown in this table will not necessarily add to totals for those 25 years and over because of the
+independent seasonal adjustment of the various series. Updated population controls are introduced annually with the release of January data.
+
+2
+
+HOUSEHOLD DATA
+Table A-5. Employment status of the civilian population 18 years and over by veteran status, period of service,
+and sex, not seasonally adjusted
+[Numbers in thousands]
+Total
+Employment status, veteran status, and period of service
+
+July
+2025
+
+Men
+July
+2026
+
+July
+2025
+
+Women
+July
+2026
+
+July
+2025
+
+July
+2026
+
+VETERANS, 18 years and over
+Civilian noninstitutional population. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employment-population ratio. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployment rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Not in labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+17,241
+8,240
+47.8
+7,996
+46.4
+244
+3.0
+9,001
+
+16,912
+8,158
+48.2
+7,819
+46.2
+339
+4.2
+8,754
+
+15,163
+7,044
+46.5
+6,852
+45.2
+192
+2.7
+8,119
+
+14,824
+7,001
+47.2
+6,706
+45.2
+295
+4.2
+7,823
+
+2,078
+1,196
+57.6
+1,144
+55.0
+52
+4.4
+882
+
+2,088
+1,157
+55.4
+1,113
+53.3
+44
+3.8
+931
+
+Gulf War-era II veterans
+Civilian noninstitutional population. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employment-population ratio. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployment rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Not in labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+5,692
+4,390
+77.1
+4,253
+74.7
+137
+3.1
+1,302
+
+5,770
+4,463
+77.3
+4,251
+73.7
+212
+4.7
+1,307
+
+4,674
+3,610
+77.2
+3,511
+75.1
+99
+2.7
+1,064
+
+4,786
+3,775
+78.9
+3,595
+75.1
+181
+4.8
+1,011
+
+1,018
+780
+76.6
+742
+72.9
+38
+4.9
+238
+
+984
+688
+69.9
+657
+66.7
+31
+4.5
+296
+
+Gulf War-era I veterans
+Civilian noninstitutional population. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employment-population ratio. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployment rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Not in labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+3,188
+2,010
+63.0
+1,980
+62.1
+29
+1.5
+1,178
+
+3,232
+2,067
+63.9
+1,992
+61.7
+74
+3.6
+1,165
+
+2,701
+1,761
+65.2
+1,741
+64.5
+20
+1.1
+940
+
+2,684
+1,734
+64.6
+1,668
+62.2
+66
+3.8
+950
+
+487
+249
+51.0
+239
+49.1
+9
+3.8
+238
+
+548
+333
+60.7
+324
+59.1
+9
+2.6
+215
+
+Vietnam-era and earlier wartime veterans
+Civilian noninstitutional population. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employment-population ratio. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployment rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Not in labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+4,857
+580
+11.9
+549
+11.3
+31
+5.3
+4,277
+
+4,548
+535
+11.8
+516
+11.3
+19
+3.5
+4,013
+
+4,672
+553
+11.8
+523
+11.2
+31
+5.5
+4,119
+
+4,373
+520
+11.9
+501
+11.4
+19
+3.6
+3,853
+
+185
+27
+14.4
+27
+14.4
+0
+–
+158
+
+175
+15
+8.7
+15
+8.7
+0
+–
+160
+
+Veterans of other service periods
+Civilian noninstitutional population. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employment-population ratio. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployment rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Not in labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+3,504
+1,261
+36.0
+1,213
+34.6
+47
+3.8
+2,243
+
+3,362
+1,094
+32.5
+1,060
+31.5
+34
+3.1
+2,268
+
+3,116
+1,120
+35.9
+1,077
+34.6
+43
+3.8
+1,996
+
+2,981
+972
+32.6
+942
+31.6
+30
+3.1
+2,009
+
+388
+141
+36.2
+136
+35.0
+5
+3.4
+247
+
+381
+122
+31.9
+117
+30.8
+4
+3.7
+259
+
+NONVETERANS, 18 years and over
+Civilian noninstitutional population. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Employment-population ratio. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployed. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployment rate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Not in labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+247,097
+160,499
+65.0
+153,377
+62.1
+7,121
+4.4
+86,598
+
+249,401
+159,542
+64.0
+152,827
+61.3
+6,715
+4.2
+89,859
+
+113,608
+82,858
+72.9
+79,311
+69.8
+3,547
+4.3
+30,750
+
+113,436
+81,447
+71.8
+78,178
+68.9
+3,269
+4.0
+31,989
+
+133,489
+77,641
+58.2
+74,066
+55.5
+3,574
+4.6
+55,848
+
+135,965
+78,095
+57.4
+74,649
+54.9
+3,446
+4.4
+57,870
+
+NOTE: Veterans served on active duty in the U.S. Armed Forces and were not on active duty at the time of the survey. Nonveterans never served on active duty in the
+U.S. Armed Forces. Veterans could have served anywhere in the world during these periods of service: Gulf War era II (September 2001-present), Gulf War era I (August
+1990-August 2001), Vietnam era (August 1964-April 1975), Korean War (July 1950-January 1955), World War II (December 1941-December 1946), and other service
+periods (all other time periods). Veterans who served in more than one wartime period are classified only in the most recent one. Veterans who served during one of the
+selected wartime periods and another period are classified only in the wartime period. Dash indicates no data or data that do not meet publication criteria (values not
+shown where base is less than 75,000).
+
+HOUSEHOLD DATA
+Table A-6. Employment status of the civilian population by sex, age, and disability status, not seasonally
+adjusted
+[Numbers in thousands]
+People with a disability
+Employment status, sex, and age
+
+July
+2025
+
+July
+2026
+
+People with no disability
+July
+2025
+
+July
+2026
+
+TOTAL, 16 years and over
+Civilian noninstitutional population..................................................... .
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate.................................................................... .
+Employed............................................................................ .
+Employment-population ratio. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployed......................................................................... .
+Unemployment rate.............................................................. .
+Not in labor force...................................................................... .
+
+35,889
+8,878
+24.7
+7,988
+22.3
+891
+10.0
+27,010
+
+37,029
+9,075
+24.5
+8,271
+22.3
+804
+8.9
+27,954
+
+237,897
+162,767
+68.4
+155,811
+65.5
+6,956
+4.3
+75,129
+
+238,254
+161,160
+67.6
+154,529
+64.9
+6,631
+4.1
+77,093
+
+Men, 16 to 64 years
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate.................................................................... .
+Employed............................................................................ .
+Employment-population ratio. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployed......................................................................... .
+Unemployment rate.............................................................. .
+Not in labor force...................................................................... .
+
+3,745
+42.4
+3,325
+37.6
+420
+11.2
+5,098
+
+3,676
+42.8
+3,312
+38.6
+364
+9.9
+4,909
+
+81,028
+84.0
+77,645
+80.5
+3,382
+4.2
+15,460
+
+79,512
+83.9
+76,295
+80.5
+3,217
+4.0
+15,296
+
+Women, 16 to 64 years
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate.................................................................... .
+Employed............................................................................ .
+Employment-population ratio. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployed......................................................................... .
+Unemployment rate.............................................................. .
+Not in labor force...................................................................... .
+
+3,606
+40.9
+3,210
+36.4
+396
+11.0
+5,220
+
+3,714
+41.9
+3,378
+38.1
+335
+9.0
+5,150
+
+71,509
+73.1
+68,238
+69.8
+3,271
+4.6
+26,320
+
+71,322
+72.8
+68,276
+69.7
+3,046
+4.3
+26,652
+
+Both sexes, 65 years and over
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate.................................................................... .
+Employed............................................................................ .
+Employment-population ratio. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployed......................................................................... .
+Unemployment rate.............................................................. .
+Not in labor force...................................................................... .
+
+1,527
+8.4
+1,453
+8.0
+74
+4.9
+16,692
+
+1,685
+8.6
+1,580
+8.1
+105
+6.2
+17,895
+
+10,230
+23.5
+9,927
+22.8
+302
+3.0
+33,349
+
+10,326
+22.7
+9,958
+21.9
+368
+3.6
+35,146
+
+NOTE: A person with a disability has at least one of the following conditions: is deaf or has serious difficulty hearing; is blind or has serious difficulty
+seeing even when wearing glasses; has serious difficulty concentrating, remembering, or making decisions because of a physical, mental, or
+emotional condition; has serious difficulty walking or climbing stairs; has difficulty dressing or bathing; or has difficulty doing errands alone such as
+visiting a doctor’s office or shopping because of a physical, mental, or emotional condition. Updated population controls are introduced annually with
+the release of January data.
+
+HOUSEHOLD DATA
+Table A-7. Employment status of the civilian population by nativity and sex, not seasonally adjusted
+[Numbers in thousands]
+Total
+Employment status and nativity
+
+July
+2025
+
+Men
+July
+2026
+
+July
+2025
+
+Women
+July
+2026
+
+July
+2025
+
+July
+2026
+
+Foreign born, 16 years and over
+Civilian noninstitutional population.................................. .
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate................................................. .
+Employed......................................................... .
+Employment-population ratio. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployed...................................................... .
+Unemployment rate........................................... .
+Not in labor force................................................... .
+
+48,510
+32,066
+66.1
+30,764
+63.4
+1,302
+4.1
+16,444
+
+48,109
+31,516
+65.5
+30,486
+63.4
+1,030
+3.3
+16,593
+
+23,595
+18,294
+77.5
+17,597
+74.6
+698
+3.8
+5,300
+
+22,776
+17,332
+76.1
+16,845
+74.0
+487
+2.8
+5,444
+
+24,915
+13,772
+55.3
+13,167
+52.8
+604
+4.4
+11,143
+
+25,333
+14,184
+56.0
+13,641
+53.8
+543
+3.8
+11,149
+
+Native born, 16 years and over
+Civilian noninstitutional population.................................. .
+Civilian labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Participation rate................................................. .
+Employed......................................................... .
+Employment-population ratio. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Unemployed...................................................... .
+Unemployment rate........................................... .
+Not in labor force................................................... .
+
+225,276
+139,580
+62.0
+133,035
+59.1
+6,545
+4.7
+85,696
+
+227,173
+138,719
+61.1
+132,315
+58.2
+6,404
+4.6
+88,455
+
+109,952
+73,040
+66.4
+69,720
+63.4
+3,320
+4.5
+36,912
+
+110,040
+72,348
+65.7
+69,053
+62.8
+3,295
+4.6
+37,692
+
+115,324
+66,540
+57.7
+63,315
+54.9
+3,225
+4.8
+48,784
+
+117,133
+66,371
+56.7
+63,262
+54.0
+3,109
+4.7
+50,762
+
+NOTE: The foreign born are those residing in the United States who were not U.S. citizens at birth. That is, they were born outside the United States
+or one of its outlying areas such as Puerto Rico or Guam, to parents neither of whom was a U.S. citizen. The native born are people who were born
+in the United States or one of its outlying areas such as Puerto Rico or Guam or who were born abroad of at least one parent who was a U.S. citizen.
+Updated population controls are introduced annually with the release of January data.
+
+HOUSEHOLD DATA
+Table A-8. Employed people by class of worker and part-time status
+[In thousands]
+Not seasonally adjusted
+Category
+
+CLASS OF WORKER
+Agriculture and related industries. . . . . . . . . . . . . . . . .
+Wage and salary workers1. . . . . . . . . . . . . . . . . . . . . .
+Self-employed workers, unincorporated. . . . . . .
+Unpaid family workers. . . . . . . . . . . . . . . . . . . . . . . . . . .
+Nonagricultural industries. . . . . . . . . . . . . . . . . . . . . . . . . .
+Wage and salary workers1. . . . . . . . . . . . . . . . . . . . . .
+Government.................................... .
+Private industries.............................. .
+Private households. . . . . . . . . . . . . . . . . . . . . . . . . .
+Other industries............................. .
+Self-employed workers, unincorporated. . . . . . .
+Unpaid family workers. . . . . . . . . . . . . . . . . . . . . . . . . . .
+PEOPLE AT WORK PART TIME2
+All industries
+Part time for economic reasons3. . . . . . . . . . . . . . . . . .
+Slack work or business conditions. . . . . . . . . . . . .
+Could only find part-time work. . . . . . . . . . . . . . . . . .
+Part time for noneconomic reasons4. . . . . . . . . . . . . .
+Nonagricultural industries
+Part time for economic reasons3. . . . . . . . . . . . . . . . . .
+Slack work or business conditions. . . . . . . . . . . . .
+Could only find part-time work. . . . . . . . . . . . . . . . . .
+Part time for noneconomic reasons4. . . . . . . . . . . . . .
+1
+
+Seasonally adjusted
+
+July
+2025
+
+June
+2026
+
+July
+2026
+
+July
+2025
+
+Mar.
+2026
+
+Apr.
+2026
+
+May
+2026
+
+June
+2026
+
+July
+2026
+
+2,365
+1,775
+571
+18
+161,434
+152,274
+20,688
+131,586
+587
+130,998
+9,146
+14
+
+2,415
+1,739
+652
+24
+160,307
+151,395
+21,231
+130,165
+647
+129,518
+8,879
+33
+
+2,356
+1,667
+676
+13
+160,444
+151,209
+20,909
+130,300
+515
+129,786
+9,168
+67
+
+2,220
+1,597
+562
+–
+161,053
+151,853
+21,693
+130,084
+–
+129,486
+9,061
+–
+
+2,256
+1,496
+721
+–
+160,550
+151,853
+21,325
+130,542
+–
+129,805
+8,737
+–
+
+2,288
+1,562
+678
+–
+160,256
+151,331
+21,393
+129,950
+–
+129,341
+8,904
+–
+
+2,261
+1,648
+582
+–
+160,589
+151,624
+21,270
+130,318
+–
+129,721
+8,943
+–
+
+2,291
+1,595
+638
+–
+160,100
+151,206
+21,812
+129,330
+–
+128,657
+8,792
+–
+
+2,216
+1,508
+670
+–
+160,093
+150,852
+21,881
+128,906
+–
+128,382
+9,066
+–
+
+4,838
+3,027
+1,374
+21,307
+
+4,863
+3,015
+1,427
+21,570
+
+4,954
+3,006
+1,553
+21,297
+
+4,689
+3,040
+1,289
+22,773
+
+4,497
+3,107
+1,126
+22,767
+
+4,942
+3,289
+1,267
+22,706
+
+4,805
+3,263
+1,208
+22,853
+
+4,681
+3,010
+1,409
+22,618
+
+4,804
+3,019
+1,428
+22,770
+
+4,729
+2,941
+1,363
+20,917
+
+4,807
+2,984
+1,415
+21,173
+
+4,906
+2,969
+1,548
+20,859
+
+4,566
+2,937
+1,282
+22,391
+
+4,476
+3,096
+1,124
+22,393
+
+4,873
+3,274
+1,258
+22,322
+
+4,750
+3,235
+1,205
+22,445
+
+4,615
+2,964
+1,398
+22,213
+
+4,743
+2,968
+1,426
+22,345
+
+Includes self-employed workers whose businesses are incorporated.
+Refers to those who worked 1 to 34 hours during the survey reference week and excludes employed people who were absent from their jobs for the
+entire week.
+3
+Refers to those who worked 1 to 34 hours during the reference week for an economic reason such as slack work or unfavorable business
+conditions, inability to find full-time work, or seasonal declines in demand.
+4
+Refers to people who usually work part time for noneconomic reasons such as childcare problems, family or personal obligations, school or training,
+retirement or Social Security limits on earnings, and other reasons. This excludes people who usually work full time but worked only 1 to 34 hours
+during the reference week for reasons such as vacations, holidays, illness, and bad weather.
+- Data not available.
+NOTE: Detail for the seasonally adjusted data shown in this table will not necessarily add to totals because of the independent seasonal adjustment
+of the various series. Updated population controls are introduced annually with the release of January data.
+2
+
+HOUSEHOLD DATA
+Table A-9. Selected employment indicators
+[Numbers in thousands]
+Not seasonally adjusted
+Characteristic
+
+Seasonally adjusted
+
+July
+2025
+
+June
+2026
+
+July
+2026
+
+July
+2025
+
+Mar.
+2026
+
+Apr.
+2026
+
+May
+2026
+
+June
+2026
+
+July
+2026
+
+AGE AND SEX
+Total, 16 years and over. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+16 to 19 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+16 to 17 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+18 to 19 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+20 years and over. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+20 to 24 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+25 years and over. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+25 to 54 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+25 to 34 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+35 to 44 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+45 to 54 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+55 years and over. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+163,799
+6,288
+2,425
+3,863
+157,510
+14,828
+142,683
+104,853
+36,008
+36,825
+32,021
+37,830
+
+162,722
+6,040
+2,096
+3,944
+156,682
+14,889
+141,793
+104,108
+35,840
+36,615
+31,654
+37,685
+
+162,800
+6,394
+2,154
+4,241
+156,406
+14,926
+141,480
+104,039
+36,002
+36,600
+31,437
+37,441
+
+163,140
+5,294
+1,985
+3,281
+157,846
+14,325
+143,534
+105,453
+36,172
+37,052
+32,229
+38,081
+
+162,848
+5,425
+2,000
+3,459
+157,423
+14,633
+142,806
+105,007
+36,362
+36,529
+32,116
+37,799
+
+162,622
+5,397
+1,929
+3,496
+157,225
+14,429
+142,743
+104,932
+36,427
+36,646
+31,859
+37,810
+
+162,771
+5,350
+1,850
+3,510
+157,421
+14,463
+142,936
+105,089
+36,549
+36,737
+31,802
+37,847
+
+162,264
+5,313
+1,856
+3,464
+156,951
+14,507
+142,421
+104,401
+35,906
+36,755
+31,740
+38,019
+
+162,177
+5,380
+1,771
+3,594
+156,797
+14,433
+142,405
+104,674
+36,189
+36,826
+31,659
+37,731
+
+Men, 16 years and over. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+16 to 19 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+16 to 17 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+18 to 19 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+20 years and over. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+20 to 24 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+25 years and over. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+25 to 54 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+25 to 34 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+35 to 44 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+45 to 54 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+55 years and over. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+87,317
+3,211
+1,153
+2,057
+84,106
+7,616
+76,490
+56,076
+19,323
+19,789
+16,964
+20,414
+
+85,498
+2,909
+990
+1,919
+82,589
+7,977
+74,612
+54,882
+19,162
+19,270
+16,450
+19,730
+
+85,897
+3,158
+1,013
+2,145
+82,739
+8,032
+74,707
+54,896
+19,146
+19,342
+16,408
+19,811
+
+86,375
+2,679
+931
+1,730
+83,696
+7,271
+76,412
+55,977
+19,264
+19,755
+16,958
+20,435
+
+85,111
+2,549
+860
+1,707
+82,562
+7,632
+74,970
+55,104
+19,171
+19,331
+16,603
+19,865
+
+85,007
+2,654
+842
+1,829
+82,353
+7,382
+74,972
+55,253
+19,431
+19,304
+16,517
+19,719
+
+85,172
+2,633
+875
+1,768
+82,539
+7,522
+74,984
+55,326
+19,423
+19,333
+16,569
+19,657
+
+84,854
+2,521
+841
+1,691
+82,333
+7,678
+74,606
+54,781
+19,115
+19,250
+16,416
+19,825
+
+84,978
+2,626
+821
+1,800
+82,352
+7,667
+74,662
+54,827
+19,104
+19,312
+16,411
+19,835
+
+Women, 16 years and over. . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+16 to 19 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+16 to 17 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+18 to 19 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+20 years and over. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+20 to 24 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+25 years and over. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+25 to 54 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+25 to 34 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+35 to 44 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+45 to 54 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+55 years and over. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+76,482
+3,078
+1,272
+1,806
+73,404
+7,212
+66,193
+48,777
+16,685
+17,036
+15,057
+17,416
+
+77,224
+3,131
+1,106
+2,025
+74,093
+6,912
+67,181
+49,226
+16,678
+17,344
+15,203
+17,955
+
+76,903
+3,236
+1,140
+2,096
+73,666
+6,894
+66,773
+49,142
+16,856
+17,257
+15,029
+17,630
+
+76,765
+2,615
+1,054
+1,551
+74,150
+7,053
+67,123
+49,476
+16,908
+17,297
+15,271
+17,646
+
+77,737
+2,876
+1,140
+1,751
+74,861
+7,002
+67,836
+49,903
+17,191
+17,198
+15,513
+17,934
+
+77,615
+2,743
+1,088
+1,667
+74,872
+7,047
+67,771
+49,680
+16,996
+17,342
+15,342
+18,091
+
+77,599
+2,717
+975
+1,742
+74,882
+6,941
+67,952
+49,762
+17,126
+17,404
+15,233
+18,190
+
+77,410
+2,792
+1,015
+1,774
+74,618
+6,829
+67,815
+49,621
+16,792
+17,505
+15,324
+18,194
+
+77,199
+2,754
+950
+1,794
+74,445
+6,766
+67,743
+49,847
+17,085
+17,514
+15,248
+17,896
+
+MARITAL STATUS
+Married men, spouse present1. . . . . . . . . . . . . . . . . . . . . . . . . .
+Married women, spouse present1. . . . . . . . . . . . . . . . . . . . . . .
+Women who maintain families2. . . . . . . . . . . . . . . . . . . . . . . . .
+
+46,734
+37,371
+9,287
+
+44,872
+37,533
+9,837
+
+44,616
+37,097
+9,634
+
+46,855
+37,854
+–
+
+45,327
+37,963
+–
+
+45,078
+37,901
+–
+
+45,034
+37,779
+–
+
+44,947
+37,920
+–
+
+44,764
+37,626
+–
+
+FULL- OR PART-TIME STATUS
+Full-time workers3. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Part-time workers4. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+136,148
+27,651
+
+134,774
+27,948
+
+134,828
+27,972
+
+134,839
+28,453
+
+134,676
+28,290
+
+134,252
+28,413
+
+134,173
+28,679
+
+133,659
+28,626
+
+133,553
+28,764
+
+MULTIPLE JOBHOLDERS
+Total multiple jobholders. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Percent of total employed. . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+8,243
+5.0
+
+8,406
+5.2
+
+8,585
+5.3
+
+8,358
+5.1
+
+8,357
+5.1
+
+8,434
+5.2
+
+8,428
+5.2
+
+8,554
+5.3
+
+8,693
+5.4
+
+SELF-EMPLOYMENT
+Self-employed workers, incorporated. . . . . . . . . . . . . . . . . . .
+Self-employed workers, unincorporated. . . . . . . . . . . . . . . . .
+
+6,761
+9,717
+
+6,929
+9,531
+
+6,645
+9,844
+
+–
+9,623
+
+–
+9,458
+
+–
+9,582
+
+–
+9,525
+
+–
+9,431
+
+–
+9,735
+
+1
+
+Beginning with data for January 2020, refers to people in both opposite-sex and same-sex married couples. Prior to January 2020, referred to people in opposite-sex
+married couples only.
+2
+Beginning with data for January 2020, refers to female householders residing with one or more family members, but not a spouse of either sex. Prior to January 2020,
+referred to female householders residing with one or more family members, but not an opposite-sex spouse.
+3
+Employed full-time workers are people who usually work 35 hours or more per week.
+4
+Employed part-time workers are people who usually work less than 35 hours per week.
+- Data not available.
+NOTE: Detail for the seasonally adjusted data shown in this table will not necessarily add to totals because of the independent seasonal adjustment of the various series.
+Updated population controls are introduced annually with the release of January data.
+
+HOUSEHOLD DATA
+Table A-10. Selected unemployment indicators, seasonally adjusted
+Characteristic
+
+Number of
+unemployed people
+(in thousands)
+
+Unemployment rates
+
+July
+2025
+
+June
+2026
+
+July
+2026
+
+July
+2025
+
+Mar.
+2026
+
+Apr.
+2026
+
+May
+2026
+
+June
+2026
+
+July
+2026
+
+AGE AND SEX
+Total, 16 years and over. . . . . . . . . . . . . . . . . . . . . . . . . . .
+16 to 19 years.................................... .
+16 to 17 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+18 to 19 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+20 years and over. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+20 to 24 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+25 years and over............................. .
+25 to 54 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+25 to 34 years............................ .
+35 to 44 years............................ .
+45 to 54 years............................ .
+55 years and over. . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+7,272
+950
+346
+609
+6,321
+1,230
+5,054
+3,927
+1,628
+1,320
+979
+1,129
+
+7,094
+907
+383
+518
+6,187
+1,108
+5,072
+3,991
+1,731
+1,249
+1,011
+1,076
+
+6,916
+740
+278
+456
+6,176
+1,101
+5,063
+3,875
+1,762
+1,109
+1,004
+1,196
+
+4.3
+15.2
+14.9
+15.7
+3.9
+7.9
+3.4
+3.6
+4.3
+3.4
+2.9
+2.9
+
+4.3
+13.7
+14.2
+13.4
+3.9
+6.4
+3.6
+3.7
+4.8
+3.2
+3.0
+3.3
+
+4.3
+14.4
+16.6
+13.4
+3.9
+7.6
+3.6
+3.7
+4.8
+3.1
+3.3
+3.0
+
+4.3
+14.7
+17.4
+13.3
+3.9
+7.2
+3.5
+3.8
+4.7
+3.5
+3.0
+3.0
+
+4.2
+14.6
+17.1
+13.0
+3.8
+7.1
+3.4
+3.7
+4.6
+3.3
+3.1
+2.8
+
+4.1
+12.1
+13.6
+11.3
+3.8
+7.1
+3.4
+3.6
+4.6
+2.9
+3.1
+3.1
+
+Men, 16 years and over. . . . . . . . . . . . . . . . . . . . . . . . . . . .
+16 to 19 years.................................... .
+16 to 17 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+18 to 19 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+20 years and over. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+20 to 24 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+25 years and over............................. .
+25 to 54 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+25 to 34 years............................ .
+35 to 44 years............................ .
+45 to 54 years............................ .
+55 years and over. . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+3,985
+521
+206
+313
+3,464
+665
+2,762
+2,141
+929
+696
+516
+621
+
+3,836
+480
+173
+301
+3,356
+548
+2,785
+2,212
+972
+721
+519
+574
+
+3,761
+423
+162
+248
+3,338
+545
+2,781
+2,198
+1,038
+624
+536
+584
+
+4.4
+16.3
+18.1
+15.3
+4.0
+8.4
+3.5
+3.7
+4.6
+3.4
+3.0
+2.9
+
+4.2
+16.4
+17.1
+16.0
+3.8
+6.7
+3.4
+3.5
+4.7
+3.0
+2.7
+3.2
+
+4.4
+15.6
+20.3
+13.0
+4.0
+8.2
+3.6
+3.7
+4.8
+3.4
+2.8
+3.2
+
+4.4
+16.6
+18.5
+15.3
+4.0
+8.2
+3.6
+3.7
+4.6
+3.5
+2.8
+3.3
+
+4.3
+16.0
+17.0
+15.1
+3.9
+6.7
+3.6
+3.9
+4.8
+3.6
+3.1
+2.8
+
+4.2
+13.9
+16.5
+12.1
+3.9
+6.6
+3.6
+3.9
+5.2
+3.1
+3.2
+2.9
+
+Women, 16 years and over. . . . . . . . . . . . . . . . . . . . . . . .
+16 to 19 years.................................... .
+16 to 17 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+18 to 19 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+20 years and over. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+20 to 24 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+25 years and over............................. .
+25 to 54 years. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+25 to 34 years............................ .
+35 to 44 years............................ .
+45 to 54 years............................ .
+55 years and over. . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+3,287
+429
+140
+297
+2,857
+565
+2,292
+1,786
+699
+624
+464
+501
+
+3,258
+428
+210
+217
+2,830
+560
+2,287
+1,780
+759
+529
+492
+510
+
+3,155
+317
+116
+208
+2,838
+556
+2,282
+1,678
+725
+485
+468
+607
+
+4.1
+14.1
+11.7
+16.1
+3.7
+7.4
+3.3
+3.5
+4.0
+3.5
+2.9
+2.8
+
+4.3
+11.1
+11.9
+10.8
+4.0
+6.2
+3.8
+3.9
+4.9
+3.4
+3.3
+3.4
+
+4.2
+13.2
+13.5
+13.8
+3.9
+6.9
+3.5
+3.8
+4.8
+2.8
+3.8
+2.8
+
+4.1
+12.7
+16.5
+11.2
+3.8
+6.2
+3.5
+3.9
+4.8
+3.5
+3.4
+2.5
+
+4.0
+13.3
+17.2
+10.9
+3.7
+7.6
+3.3
+3.5
+4.3
+2.9
+3.1
+2.7
+
+3.9
+10.3
+10.8
+10.4
+3.7
+7.6
+3.3
+3.3
+4.1
+2.7
+3.0
+3.3
+
+MARITAL STATUS
+Married men, spouse present1. . . . . . . . . . . . . . . . . . . .
+Married women, spouse present1. . . . . . . . . . . . . . . . .
+Women who maintain families2. . . . . . . . . . . . . . . . . . . .
+
+1,028
+995
+648
+
+1,003
+995
+477
+
+949
+906
+592
+
+2.1
+2.6
+6.5
+
+2.2
+3.0
+5.0
+
+2.0
+2.5
+4.2
+
+2.3
+2.5
+4.7
+
+2.2
+2.6
+4.6
+
+2.1
+2.4
+5.8
+
+FULL- OR PART-TIME STATUS
+Full-time workers3. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Part-time workers4. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+5,996
+1,268
+
+5,709
+1,353
+
+5,682
+1,255
+
+4.3
+4.3
+
+4.2
+4.6
+
+4.3
+4.6
+
+4.2
+4.7
+
+4.1
+4.5
+
+4.1
+4.2
+
+1
+
+Beginning with data for January 2020, refers to people in both opposite-sex and same-sex married couples. Prior to January 2020, referred to
+people in opposite-sex married couples only.
+2
+Data are not seasonally adjusted. Beginning with data for January 2020, refers to female householders residing with one or more family members,
+but not a spouse of either sex. Prior to January 2020, referred to female householders residing with one or more family members, but not an
+opposite-sex spouse.
+3
+Full-time workers are unemployed people who have expressed a desire to work full time (35 hours or more per week) or are on layoff from full-time
+jobs.
+4
+Part-time workers are unemployed people who have expressed a desire to work part time (less than 35 hours per week) or are on layoff from
+part-time jobs.
+NOTE: Detail for the seasonally adjusted data shown in this table will not necessarily add to totals because of the independent seasonal adjustment
+of the various series. Updated population controls are introduced annually with the release of January data.
+
+HOUSEHOLD DATA
+Table A-11. Unemployed people by reason for unemployment
+[Numbers in thousands]
+Not seasonally adjusted
+Reason
+
+July
+2025
+
+June
+2026
+
+Seasonally adjusted
+
+July
+2026
+
+July
+2025
+
+Mar.
+2026
+
+Apr.
+2026
+
+May
+2026
+
+June
+2026
+
+July
+2026
+
+NUMBER OF UNEMPLOYED
+Job losers and people who completed
+temporary jobs. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+On temporary layoff. . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Not on temporary layoff. . . . . . . . . . . . . . . . . . . . . . . . . .
+Permanent job losers. . . . . . . . . . . . . . . . . . . . . . . . . .
+People who completed temporary jobs. . . . .
+Job leavers. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Reentrants........................................... .
+New entrants........................................ .
+
+3,534
+1,118
+2,415
+1,871
+544
+818
+2,346
+1,149
+
+3,262
+802
+2,460
+1,755
+705
+749
+2,422
+1,043
+
+3,450
+1,123
+2,326
+1,687
+639
+825
+2,249
+911
+
+3,412
+940
+2,472
+1,894
+578
+785
+2,199
+982
+
+3,403
+877
+2,526
+1,881
+645
+898
+2,254
+714
+
+3,511
+917
+2,595
+1,909
+686
+844
+2,282
+805
+
+3,385
+778
+2,606
+1,927
+680
+916
+2,209
+818
+
+3,278
+768
+2,511
+1,769
+741
+776
+2,237
+772
+
+3,309
+921
+2,388
+1,715
+673
+793
+2,123
+761
+
+PERCENT DISTRIBUTION
+Job losers and people who completed
+temporary jobs. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+On temporary layoff. . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Not on temporary layoff. . . . . . . . . . . . . . . . . . . . . . . . . .
+Job leavers. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Reentrants........................................... .
+New entrants........................................ .
+
+45.0
+14.3
+30.8
+10.4
+29.9
+14.6
+
+43.6
+10.7
+32.9
+10.0
+32.4
+14.0
+
+46.4
+15.1
+31.3
+11.1
+30.2
+12.3
+
+46.2
+12.7
+33.5
+10.6
+29.8
+13.3
+
+46.8
+12.1
+34.7
+12.4
+31.0
+9.8
+
+47.2
+12.3
+34.9
+11.3
+30.7
+10.8
+
+46.2
+10.6
+35.6
+12.5
+30.2
+11.2
+
+46.4
+10.9
+35.5
+11.0
+31.7
+10.9
+
+47.4
+13.2
+34.2
+11.3
+30.4
+10.9
+
+UNEMPLOYED AS A PERCENT OF THE
+CIVILIAN LABOR FORCE
+Job losers and people who completed
+temporary jobs. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Job leavers. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Reentrants........................................... .
+New entrants........................................ .
+
+2.1
+0.5
+1.4
+0.7
+
+1.9
+0.4
+1.4
+0.6
+
+2.0
+0.5
+1.3
+0.5
+
+2.0
+0.5
+1.3
+0.6
+
+2.0
+0.5
+1.3
+0.4
+
+2.1
+0.5
+1.3
+0.5
+
+2.0
+0.5
+1.3
+0.5
+
+1.9
+0.5
+1.3
+0.5
+
+2.0
+0.5
+1.3
+0.4
+
+NOTE: Detail for the seasonally adjusted data shown in this table will not necessarily add to total unemployed in table A-1 because of the
+independent seasonal adjustment of the various series. Updated population controls are introduced annually with the release of January data.
+
+HOUSEHOLD DATA
+Table A-12. Unemployed people by duration of unemployment
+[Numbers in thousands]
+Not seasonally adjusted
+Duration
+
+July
+2025
+
+June
+2026
+
+July
+2026
+
+Seasonally adjusted
+July
+2025
+
+Mar.
+2026
+
+Apr.
+2026
+
+May
+2026
+
+June
+2026
+
+July
+2026
+
+NUMBER OF UNEMPLOYED
+Less than 5 weeks. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+5 to 14 weeks....................................... .
+15 weeks and over. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+15 to 26 weeks................................... .
+27 weeks and over. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+2,588
+2,377
+2,881
+1,028
+1,854
+
+2,857
+1,756
+2,863
+997
+1,866
+
+2,217
+2,397
+2,821
+1,019
+1,802
+
+2,304
+2,041
+2,989
+1,166
+1,822
+
+2,138
+1,998
+3,033
+1,212
+1,821
+
+2,496
+1,859
+2,890
+1,057
+1,833
+
+2,210
+1,946
+3,065
+1,077
+1,988
+
+2,182
+1,936
+2,989
+1,052
+1,937
+
+1,960
+2,049
+2,929
+1,157
+1,771
+
+Average (mean) duration, in weeks. . . . . . . . . . . . . . .
+Median duration, in weeks. . . . . . . . . . . . . . . . . . . . . . . . .
+
+22.9
+9.3
+
+23.7
+8.8
+
+23.7
+9.5
+
+24.0
+10.2
+
+25.3
+11.5
+
+24.4
+11.0
+
+26.0
+11.6
+
+25.5
+11.0
+
+24.9
+10.5
+
+PERCENT DISTRIBUTION
+Less than 5 weeks. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+5 to 14 weeks....................................... .
+15 weeks and over. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+15 to 26 weeks................................... .
+27 weeks and over. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+33.0
+30.3
+36.7
+13.1
+23.6
+
+38.2
+23.5
+38.3
+13.3
+25.0
+
+29.8
+32.2
+37.9
+13.7
+24.2
+
+31.4
+27.8
+40.8
+15.9
+24.9
+
+29.8
+27.9
+42.3
+16.9
+25.4
+
+34.4
+25.7
+39.9
+14.6
+25.3
+
+30.6
+27.0
+42.4
+14.9
+27.5
+
+30.7
+27.2
+42.1
+14.8
+27.3
+
+28.2
+29.5
+42.2
+16.7
+25.5
+
+NOTE: Detail for the seasonally adjusted data shown in this table will not necessarily add to total unemployed in table A-1 because of the
+independent seasonal adjustment of the various series. Updated population controls are introduced annually with the release of January data.
+
+HOUSEHOLD DATA
+Table A-13. Employed and unemployed people by occupation, not seasonally adjusted
+[Numbers in thousands]
+Employed
+Occupation
+
+Total, 16 years and over1............................................ .
+Management, professional, and related occupations. . . . . . . . . . .
+Management, business, and financial operations
+occupations.................................................... .
+Professional and related occupations......................... .
+Service occupations. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Sales and office occupations. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Sales and related occupations................................. .
+Office and administrative support occupations. . . . . . . . . . . . . . .
+Natural resources, construction, and maintenance
+occupations....................................................... .
+Farming, fishing, and forestry occupations. . . . . . . . . . . . . . . . . . . .
+Construction and extraction occupations. . . . . . . . . . . . . . . . . . . . . .
+Installation, maintenance, and repair occupations. . . . . . . . . . .
+Production, transportation, and material moving
+occupations....................................................... .
+Production occupations. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Transportation and material moving occupations. . . . . . . . . . . .
+1
+
+Unemployment
+rates
+
+Unemployed
+
+July
+2025
+
+July
+2026
+
+July
+2025
+
+July
+2026
+
+July
+2025
+
+July
+2026
+
+163,799
+69,809
+
+162,800
+69,913
+
+7,847
+2,162
+
+7,435
+2,120
+
+4.6
+3.0
+
+4.4
+2.9
+
+30,985
+38,825
+28,253
+31,067
+14,502
+16,565
+
+30,567
+39,346
+27,367
+30,863
+14,406
+16,457
+
+680
+1,482
+1,529
+1,253
+592
+661
+
+721
+1,399
+1,508
+1,282
+620
+662
+
+2.1
+3.7
+5.1
+3.9
+3.9
+3.8
+
+2.3
+3.4
+5.2
+4.0
+4.1
+3.9
+
+15,349
+1,198
+8,922
+5,229
+
+14,314
+1,105
+8,229
+4,979
+
+547
+50
+392
+105
+
+570
+44
+420
+106
+
+3.4
+4.0
+4.2
+2.0
+
+3.8
+3.9
+4.9
+2.1
+
+19,321
+7,662
+11,659
+
+20,343
+8,121
+12,223
+
+1,198
+411
+788
+
+1,013
+276
+736
+
+5.8
+5.1
+6.3
+
+4.7
+3.3
+5.7
+
+People with no previous work experience and people whose last job was in the U.S. Armed Forces are included in the unemployed total.
+NOTE: Updated population controls are introduced annually with the release of January data.
+
+HOUSEHOLD DATA
+Table A-14. Unemployed people by industry and class of worker, not seasonally adjusted
+
+Industry and class of worker
+
+Total, 16 years and over1............................................................... .
+Nonagricultural private wage and salary workers. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Mining, quarrying, and oil and gas extraction................................... .
+Construction......................................................................... .
+Manufacturing....................................................................... .
+Durable goods.................................................................... .
+Nondurable goods. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Wholesale and retail trade. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Transportation and utilities. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Information........................................................................... .
+Financial activities. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Professional and business services.............................................. .
+Education and health services.................................................... .
+Leisure and hospitality. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Other services....................................................................... .
+Agriculture and related private wage and salary workers. . . . . . . . . . . . . . . . . . . . . . . . .
+Government workers.................................................................. .
+Self-employed workers, unincorporated, and unpaid family workers. . . . . . . . . . . .
+1
+
+Number of
+unemployed
+people
+(in thousands)
+
+Unemployment
+rates
+
+July
+2025
+
+July
+2026
+
+July
+2025
+
+July
+2026
+
+7,847
+5,487
+22
+379
+641
+413
+228
+877
+329
+140
+238
+696
+1,023
+883
+259
+64
+793
+354
+
+7,435
+5,343
+22
+384
+427
+284
+143
+897
+405
+198
+261
+719
+1,081
+766
+183
+65
+831
+284
+
+4.6
+4.0
+4.2
+3.4
+4.2
+4.2
+4.4
+4.4
+3.9
+5.5
+2.2
+3.3
+3.8
+6.2
+3.9
+3.6
+3.7
+3.5
+
+4.4
+3.9
+3.8
+3.7
+2.9
+2.9
+2.8
+4.5
+4.7
+6.7
+2.5
+3.6
+4.0
+5.5
+2.8
+3.9
+3.8
+2.8
+
+People with no previous work experience and people whose last job was in the U.S. Armed Forces are included in the unemployed total.
+NOTE: Updated population controls are introduced annually with the release of January data. Effective with January 2025 data, industries reflect the
+introduction of the 2022 Census industry classification system, derived from the 2022 North American Industry Classification System (NAICS). Data for
+2025 are not strictly comparable with earlier years.
+
+HOUSEHOLD DATA
+Table A-15. Alternative measures of labor underutilization
+[Percent]
+Not seasonally adjusted
+Measure
+
+U-1 People unemployed 15 weeks or longer,
+as a percent of the civilian labor force. . . . . . . . .
+U-2 Job losers and people who completed
+temporary jobs, as a percent of the civilian
+labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+U-3 Total unemployed, as a percent of the
+civilian labor force (official unemployment
+rate). . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+U-4 Total unemployed plus discouraged
+workers, as a percent of the civilian labor
+force plus discouraged workers. . . . . . . . . . . . . . . . .
+U-5 Total unemployed, plus discouraged
+workers, plus all other people marginally
+attached to the labor force, as a percent of
+the civilian labor force plus all people
+marginally attached to the labor force. . . . . . . . .
+U-6 Total unemployed, plus all people
+marginally attached to the labor force, plus
+total employed part time for economic
+reasons, as a percent of the civilian labor
+force plus all people marginally attached to
+the labor force.................................... .
+
+Seasonally adjusted
+
+July
+2025
+
+June
+2026
+
+July
+2026
+
+July
+2025
+
+Mar.
+2026
+
+Apr.
+2026
+
+May
+2026
+
+June
+2026
+
+July
+2026
+
+1.7
+
+1.7
+
+1.7
+
+1.8
+
+1.8
+
+1.7
+
+1.8
+
+1.8
+
+1.7
+
+2.1
+
+1.9
+
+2.0
+
+2.0
+
+2.0
+
+2.1
+
+2.0
+
+1.9
+
+2.0
+
+4.6
+
+4.4
+
+4.4
+
+4.3
+
+4.3
+
+4.3
+
+4.3
+
+4.2
+
+4.1
+
+4.8
+
+4.7
+
+4.6
+
+4.5
+
+4.5
+
+4.6
+
+4.6
+
+4.5
+
+4.4
+
+5.5
+
+5.4
+
+5.4
+
+5.2
+
+5.3
+
+5.3
+
+5.3
+
+5.2
+
+5.1
+
+8.3
+
+8.2
+
+8.3
+
+7.9
+
+8.0
+
+8.2
+
+8.1
+
+7.9
+
+7.9
+
+NOTE: People marginally attached to the labor force are those who currently are neither working nor looking for work but indicate that they want and
+are available for a job and have looked for work sometime in the past 12 months. Discouraged workers, a subset of the marginally attached, have
+given a job-market related reason for not currently looking for work. People employed part time for economic reasons are those who want and are
+available for full-time work but have had to settle for a part-time schedule. Updated population controls are introduced annually with the release of
+January data.
+
+HOUSEHOLD DATA
+Table A-16. People not in the labor force and multiple jobholders by sex, not seasonally adjusted
+[Numbers in thousands]
+Total
+Category
+
+July
+2025
+
+Men
+July
+2026
+
+July
+2025
+
+Women
+July
+2026
+
+July
+2025
+
+July
+2026
+
+NOT IN THE LABOR FORCE
+Total not in the labor force. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+People who currently want a job. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Marginally attached to the labor force1. . . . . . . . . . . . . . . . . . . . . . . .
+Discouraged workers2........................................ .
+Other people marginally attached to the labor force3. . . . .
+
+102,140
+6,533
+1,751
+457
+1,294
+
+105,047
+6,258
+1,871
+503
+1,367
+
+42,212
+2,995
+891
+270
+621
+
+43,136
+2,893
+1,043
+293
+749
+
+59,928
+3,538
+860
+187
+673
+
+61,911
+3,364
+828
+210
+618
+
+MULTIPLE JOBHOLDERS
+Total multiple jobholders4............................................ .
+Percent of total employed......................................... .
+Primary job full time, secondary job part time. . . . . . . . . . . . . . . . . . .
+Primary and secondary jobs both part time. . . . . . . . . . . . . . . . . . . . .
+Primary and secondary jobs both full time...................... .
+Hours vary on primary or secondary job. . . . . . . . . . . . . . . . . . . . . . . . .
+
+8,243
+5.0
+4,757
+2,069
+391
+948
+
+8,585
+5.3
+4,772
+2,161
+473
+1,119
+
+4,086
+4.7
+2,537
+754
+240
+527
+
+4,046
+4.7
+2,443
+740
+257
+567
+
+4,157
+5.4
+2,220
+1,315
+151
+421
+
+4,539
+5.9
+2,329
+1,421
+215
+552
+
+1
+
+Data refer to people who want a job, have searched for work during the prior 12 months, and were available to take a job during the reference
+week, but had not looked for work in the past 4 weeks.
+2
+Includes those who did not actively look for work in the prior 4 weeks for reasons such as thinks no work available, could not find work, lacks
+schooling or training, employer thinks too young or old, and other types of discrimination.
+3
+Includes those who did not actively look for work in the prior 4 weeks for such reasons as school or family responsibilities, ill health, and
+transportation problems, as well as a number for whom reason for nonparticipation was not determined.
+4
+Includes a small number of people who work part time on their primary job and full time on their secondary job(s), not shown separately.
+NOTE: Updated population controls are introduced annually with the release of January data.
+
+ESTABLISHMENT DATA
+Table B-1. Employees on nonfarm payrolls by industry sector and selected industry detail
+[In thousands]
+Not seasonally adjusted
+Industry
+
+Total nonfarm. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Total private. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Goods-producing. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+Seasonally adjusted
+
+July
+2025
+
+May
+2026
+
+June
+2026p
+
+July
+2026p
+
+July
+2025
+
+May
+2026
+
+June
+2026p
+
+July
+2026p
+
+158,267
+135,901
+21,786
+
+159,386
+135,754
+21,555
+
+159,748
+136,557
+21,787
+
+158,649
+136,536
+21,845
+
+158,542
+134,957
+21,496
+
+158,861
+135,528
+21,522
+
+158,881
+135,558
+21,536
+
+158,858
+135,588
+21,561
+
+Change
+from:
+June2026
+July2026p
+-23
+30
+25
+
+Mining and logging. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Logging. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Mining, quarrying, and oil and gas extraction.. .
+Oil and gas extraction. . . . . . . . . . . . . . . . . . . . . . .
+Mining (except oil and gas). . . . . . . . . . . . . . . . . .
+Coal mining. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Metal ore mining. . . . . . . . . . . . . . . . . . . . . . . . . .
+Nonmetallic mineral mining and
+quarrying. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Support activities for mining. . . . . . . . . . . . . . . . .
+
+617
+40.8
+575.9
+118.2
+192.3
+39.8
+44.9
+
+611
+37.4
+573.7
+115.0
+191.8
+38.2
+46.1
+
+615
+38.5
+576.7
+115.9
+194.1
+39.2
+46.5
+
+615
+40.0
+575.0
+115.8
+193.7
+38.8
+46.4
+
+610
+39.9
+570.2
+117.2
+188.5
+39.6
+44.5
+
+611
+38.8
+572.6
+115.4
+189.7
+38.3
+46.2
+
+609
+38.4
+570.4
+115.1
+190.4
+38.9
+46.2
+
+607
+38.8
+568.5
+114.6
+189.3
+38.3
+46.2
+
+-2
+0.4
+-1.9
+-0.5
+-1.1
+-0.6
+0.0
+
+107.6
+265.4
+
+107.5
+266.9
+
+108.4
+266.7
+
+108.5
+265.5
+
+104.4
+264.5
+
+105.2
+267.5
+
+105.3
+264.9
+
+104.8
+264.6
+
+-0.5
+-0.3
+
+Construction. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Construction of buildings. . . . . . . . . . . . . . . . . . . . . . .
+Residential building construction. . . . . . . . . . . .
+Nonresidential building construction. . . . . . . . .
+Heavy and civil engineering construction. . . . . .
+Specialty trade contractors. . . . . . . . . . . . . . . . . . . .
+Residential specialty trade contractors. . . . . .
+Nonresidential specialty trade contractors. . .
+
+8,476
+1,894.6
+945.2
+949.4
+1,230.8
+5,350.4
+2,443.3
+2,907.1
+
+8,363
+1,865.1
+921.8
+943.3
+1,229.2
+5,268.9
+2,364.4
+2,904.5
+
+8,494
+1,895.1
+927.3
+967.8
+1,245.9
+5,352.6
+2,397.4
+2,955.2
+
+8,536
+1,904.4
+931.5
+972.9
+1,245.9
+5,386.1
+2,402.0
+2,984.1
+
+8,261
+1,853.6
+928.1
+925.5
+1,182.6
+5,224.4
+2,379.7
+2,844.7
+
+8,316
+1,864.0
+918.9
+945.1
+1,201.9
+5,249.9
+2,353.0
+2,896.9
+
+8,321
+1,864.2
+915.1
+949.1
+1,203.3
+5,253.2
+2,346.4
+2,906.8
+
+8,343
+1,867.9
+914.6
+953.3
+1,203.7
+5,271.2
+2,349.0
+2,922.2
+
+22
+3.7
+-0.5
+4.2
+0.4
+18.0
+2.6
+15.4
+
+Manufacturing. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Durable goods. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Wood product manufacturing. . . . . . . . . . . . . . . .
+Nonmetallic mineral product
+manufacturing. . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Primary metal manufacturing. . . . . . . . . . . . . . . .
+Fabricated metal product manufacturing. . . .
+Machinery manufacturing. . . . . . . . . . . . . . . . . . . .
+Computer and electronic product
+manufacturing. . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Computer and peripheral equipment
+manufacturing. . . . . . . . . . . . . . . . . . . . . . . . . . .
+Communications equipment
+manufacturing. . . . . . . . . . . . . . . . . . . . . . . . . . .
+Semiconductor and other electronic
+component manufacturing. . . . . . . . . . . . . .
+Navigational, measuring, electromedical,
+and control instruments
+manufacturing. . . . . . . . . . . . . . . . . . . . . . . . . . .
+Manufacturing and reproducing magnetic
+and optical media and audio and video
+equipment manufacturing. . . . . . . . . . . . . . .
+Electrical equipment, appliance, and
+component manufacturing. . . . . . . . . . . . . . . . .
+Transportation equipment manufacturing1. . .
+Motor vehicles and parts2. . . . . . . . . . . . . . . . .
+Furniture and related product
+manufacturing. . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Miscellaneous manufacturing. . . . . . . . . . . . . . . .
+Nondurable goods. . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Food manufacturing. . . . . . . . . . . . . . . . . . . . . . . . .
+Textile mills. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Textile product mills. . . . . . . . . . . . . . . . . . . . . . . . .
+Apparel manufacturing. . . . . . . . . . . . . . . . . . . . . .
+Paper manufacturing. . . . . . . . . . . . . . . . . . . . . . . .
+Printing and related support activities. . . . . . .
+Petroleum and coal products
+manufacturing. . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Chemical manufacturing. . . . . . . . . . . . . . . . . . . . .
+Plastics and rubber products
+manufacturing. . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+See footnotes at end of table.
+
+12,693
+
+12,581
+
+12,678
+
+12,694
+
+12,625
+
+12,595
+
+12,606
+
+12,611
+
+5
+
+7,867
+407.6
+
+7,834
+392.9
+
+7,899
+395.9
+
+7,913
+395.8
+
+7,834
+403.9
+
+7,839
+391.9
+
+7,851
+392.9
+
+7,869
+393.0
+
+18
+0.1
+
+421.9
+366.4
+1,440.4
+1,090.4
+
+422.5
+366.7
+1,447.2
+1,085.2
+
+427.7
+368.5
+1,457.7
+1,094.4
+
+427.5
+370.5
+1,460.4
+1,101.1
+
+417.2
+364.6
+1,434.7
+1,085.0
+
+420.9
+366.5
+1,448.4
+1,085.8
+
+422.2
+366.4
+1,450.2
+1,088.6
+
+423.0
+367.0
+1,452.7
+1,091.2
+
+0.8
+0.6
+2.5
+2.6
+
+1,005.6
+
+991.7
+
+1,001.7
+
+1,005.1
+
+995.8
+
+993.9
+
+995.1
+
+998.0
+
+2.9
+
+100.4
+
+99.6
+
+100.3
+
+100.4
+
+99.6
+
+100.2
+
+100.0
+
+100.0
+
+0.0
+
+79.8
+
+82.4
+
+83.5
+
+83.7
+
+79.2
+
+82.4
+
+82.7
+
+83.3
+
+0.6
+
+383.4
+
+369.2
+
+372.2
+
+374.3
+
+378.3
+
+369.2
+
+368.5
+
+370.2
+
+1.7
+
+412.9
+
+414.1
+
+418.6
+
+419.9
+
+410.0
+
+415.3
+
+417.1
+
+418.1
+
+1.0
+
+29.1
+
+26.4
+
+27.1
+
+26.8
+
+28.7
+
+26.7
+
+26.7
+
+26.3
+
+-0.4
+
+430.5
+1,746.1
+963.6
+
+437.8
+1,746.1
+956.9
+
+440.0
+1,760.7
+961.4
+
+441.9
+1,765.2
+958.8
+
+428.7
+1,751.4
+975.4
+
+438.5
+1,749.9
+957.0
+
+438.8
+1,752.5
+956.6
+
+439.4
+1,764.4
+964.5
+
+0.6
+11.9
+7.9
+
+342.6
+615.7
+
+331.8
+611.6
+
+334.0
+618.3
+
+331.8
+614.1
+
+340.2
+612.5
+
+330.7
+612.4
+
+330.1
+614.5
+
+327.8
+612.8
+
+-2.3
+-1.7
+
+4,826
+1,797.0
+81.2
+90.7
+78.9
+355.7
+343.1
+
+4,747
+1,760.8
+78.2
+93.2
+72.6
+355.3
+341.7
+
+4,779
+1,773.4
+78.4
+93.6
+73.1
+357.4
+340.6
+
+4,781
+1,779.9
+77.3
+92.6
+72.0
+358.4
+338.2
+
+4,791
+1,784.8
+80.8
+90.6
+79.0
+355.4
+342.8
+
+4,756
+1,771.9
+78.3
+93.1
+72.8
+356.4
+340.3
+
+4,755
+1,770.5
+78.1
+93.5
+72.4
+357.6
+339.5
+
+4,742
+1,764.3
+77.1
+92.8
+71.8
+357.5
+339.0
+
+-13
+-6.2
+-1.0
+-0.7
+-0.6
+-0.1
+-0.5
+
+111.5
+906.3
+
+110.7
+897.8
+
+111.3
+904.8
+
+111.9
+904.6
+
+109.4
+900.1
+
+109.3
+898.7
+
+109.3
+900.8
+
+109.5
+898.8
+
+0.2
+-2.0
+
+704.4
+
+692.1
+
+691.5
+
+691.3
+
+702.3
+
+690.5
+
+687.9
+
+686.9
+
+-1.0
+
+ESTABLISHMENT DATA
+Table B-1. Employees on nonfarm payrolls by industry sector and selected industry detail
+— Continued
+[In thousands]
+Not seasonally adjusted
+Industry
+
+July
+2025
+
+May
+2026
+
+June
+2026p
+
+Seasonally adjusted
+July
+2026p
+
+July
+2025
+
+May
+2026
+
+June
+2026p
+
+July
+2026p
+
+Change
+from:
+June2026
+July2026p
+
+Nondurable goods - Continued
+Beverage, tobacco, and leather and allied
+product manufacturing. . . . . . . . . . . . . . . . . . . .
+
+357.6
+
+344.9
+
+355.1
+
+354.5
+
+346.0
+
+344.4
+
+345.0
+
+344.6
+
+-0.4
+
+Private service-providing. . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+114,115
+
+114,199
+
+114,770
+
+114,691
+
+113,461
+
+114,006
+
+114,022
+
+114,027
+
+5
+
+Trade, transportation, and utilities. . . . . . . . . . . . . . . .
+
+28,666
+
+28,610
+
+28,711
+
+28,652
+
+28,744
+
+28,724
+
+28,712
+
+28,708
+
+-4
+
+Wholesale trade. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Merchant wholesalers, durable goods. . . . . . .
+Merchant wholesalers, nondurable goods. . .
+Wholesale trade agents and brokers. . . . . . . .
+
+6,081.2
+3,413.1
+2,223.9
+444.2
+
+6,057.5
+3,398.6
+2,216.4
+442.5
+
+6,082.6
+3,416.5
+2,220.5
+445.6
+
+6,093.8
+3,432.2
+2,214.5
+447.1
+
+6,051.6
+3,399.2
+2,209.2
+443.2
+
+6,054.4
+3,400.8
+2,209.7
+443.9
+
+6,057.7
+3,406.6
+2,204.8
+446.3
+
+6,062.4
+3,414.4
+2,201.8
+446.2
+
+4.7
+7.8
+-3.0
+-0.1
+
+Retail trade. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Motor vehicle and parts dealers. . . . . . . . . . . . .
+Automobile dealers. . . . . . . . . . . . . . . . . . . . . . . .
+Other motor vehicle dealers. . . . . . . . . . . . . . .
+Automotive parts, accessories, and tire
+retailers. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Building material and garden equipment
+and supplies dealers. . . . . . . . . . . . . . . . . . . . . .
+Food and beverage retailers. . . . . . . . . . . . . . . .
+Furniture, home furnishings, electronics,
+and appliance retailers. . . . . . . . . . . . . . . . . . . .
+Furniture and home furnishings retailers.. .
+Electronics and appliance retailers. . . . . . . .
+General merchandise retailers. . . . . . . . . . . . . . .
+Department stores. . . . . . . . . . . . . . . . . . . . . . . .
+Warehouse clubs, supercenters, and
+other general merchandise retailers. . . .
+Health and personal care retailers. . . . . . . . . . .
+Gasoline stations and fuel dealers. . . . . . . . . .
+Clothing, clothing accessories, shoe, and
+jewelry retailers. . . . . . . . . . . . . . . . . . . . . . . . . . .
+Sporting goods, hobby, musical instrument,
+book, and miscellaneous retailers. . . . . . . . .
+
+15,440.7
+2,054.2
+1,293.3
+164.9
+
+15,413.9
+2,051.7
+1,285.6
+163.7
+
+15,491.2
+2,058.0
+1,285.9
+165.8
+
+15,450.5
+2,061.4
+1,287.9
+165.8
+
+15,430.2
+2,044.7
+1,292.2
+156.6
+
+15,464.0
+2,047.2
+1,285.3
+159.3
+
+15,460.3
+2,047.5
+1,283.5
+158.9
+
+15,440.9
+2,050.1
+1,286.5
+158.9
+
+-19.4
+2.6
+3.0
+0.0
+
+596.0
+
+602.4
+
+606.3
+
+607.7
+
+595.9
+
+602.6
+
+605.1
+
+604.6
+
+-0.5
+
+1,407.1
+3,267.6
+
+1,424.2
+3,243.1
+
+1,417.7
+3,265.5
+
+1,390.0
+3,258.8
+
+1,375.9
+3,254.1
+
+1,365.7
+3,254.8
+
+1,356.5
+3,258.2
+
+1,356.2
+3,255.5
+
+-0.3
+-2.7
+
+758.9
+389.1
+369.8
+3,209.8
+903.5
+
+743.2
+382.1
+361.1
+3,199.2
+910.7
+
+740.9
+381.3
+359.6
+3,209.1
+917.9
+
+744.2
+381.7
+362.5
+3,173.2
+916.9
+
+772.6
+395.8
+376.8
+3,235.5
+924.6
+
+756.8
+387.9
+369.0
+3,241.8
+937.9
+
+756.4
+387.3
+369.2
+3,233.5
+940.2
+
+755.3
+386.5
+368.8
+3,212.2
+939.4
+
+-1.1
+-0.8
+-0.4
+-21.3
+-0.8
+
+2,306.3
+1,048.9
+1,063.6
+
+2,288.5
+1,045.0
+1,060.5
+
+2,291.2
+1,046.3
+1,074.3
+
+2,256.3
+1,044.0
+1,071.8
+
+2,311.0
+1,062.6
+1,051.3
+
+2,303.9
+1,050.7
+1,061.3
+
+2,293.4
+1,052.1
+1,065.0
+
+2,272.8
+1,050.5
+1,060.4
+
+-20.6
+-1.6
+-4.6
+
+1,130.5
+
+1,118.2
+
+1,142.5
+
+1,157.8
+
+1,139.9
+
+1,149.2
+
+1,154.0
+
+1,154.1
+
+0.1
+
+1,500.1
+
+1,528.8
+
+1,536.9
+
+1,549.3
+
+1,493.6
+
+1,536.5
+
+1,537.1
+
+1,546.6
+
+9.5
+
+Transportation and warehousing. . . . . . . . . . . . . . .
+Air transportation. . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Rail transportation. . . . . . . . . . . . . . . . . . . . . . . . . . .
+Water transportation. . . . . . . . . . . . . . . . . . . . . . . . .
+Truck transportation. . . . . . . . . . . . . . . . . . . . . . . . .
+Transit and ground passenger
+transportation. . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Pipeline transportation. . . . . . . . . . . . . . . . . . . . . . .
+Scenic and sightseeing transportation. . . . . . .
+Support activities for transportation. . . . . . . . . .
+Couriers and messengers. . . . . . . . . . . . . . . . . . .
+Warehousing and storage. . . . . . . . . . . . . . . . . . .
+
+6,536.7
+577.6
+154.6
+74.4
+1,499.3
+
+6,531.8
+570.8
+150.0
+70.7
+1,467.6
+
+6,526.4
+571.8
+150.0
+73.4
+1,476.5
+
+6,494.9
+571.0
+150.0
+74.6
+1,481.3
+
+6,659.4
+572.3
+154.8
+70.7
+1,482.5
+
+6,597.8
+568.1
+149.6
+69.8
+1,467.7
+
+6,586.4
+568.4
+149.7
+70.1
+1,465.0
+
+6,596.1
+568.4
+149.3
+70.5
+1,465.1
+
+9.7
+0.0
+-0.4
+0.4
+0.1
+
+426.5
+56.7
+47.1
+834.3
+1,015.5
+1,850.7
+
+508.5
+55.9
+36.1
+822.5
+1,027.1
+1,822.6
+
+480.9
+56.5
+41.2
+824.1
+1,025.4
+1,826.6
+
+430.1
+57.4
+43.8
+826.6
+1,037.7
+1,822.4
+
+490.3
+56.4
+36.6
+834.2
+1,092.3
+1,869.3
+
+492.8
+56.1
+32.7
+825.1
+1,094.2
+1,841.7
+
+491.0
+56.3
+33.0
+825.7
+1,083.1
+1,844.1
+
+494.4
+57.3
+33.3
+825.2
+1,098.0
+1,834.6
+
+3.4
+1.0
+0.3
+-0.5
+14.9
+-9.5
+
+Utilities. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+606.9
+
+606.5
+
+610.4
+
+612.9
+
+602.6
+
+607.6
+
+607.4
+
+608.1
+
+0.7
+
+Information. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Motion picture and sound recording
+industries. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Publishing industries. . . . . . . . . . . . . . . . . . . . . . . . . . .
+Broadcasting and content providers. . . . . . . . . . .
+Telecommunications. . . . . . . . . . . . . . . . . . . . . . . . . . .
+Computing infrastructure providers, data
+processing, web hosting, and related
+services. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Web search portals, libraries, archives, and
+other information services. . . . . . . . . . . . . . . . . . .
+
+2,882
+
+181.9
+
+178.5
+
+179.9
+
+185.3
+
+181.2
+
+180.9
+
+180.5
+
+183.2
+
+2.7
+
+Financial activities. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Finance and insurance. . . . . . . . . . . . . . . . . . . . . . . . .
+Monetary authorities-central bank. . . . . . . . . . .
+
+9,278
+6,781.6
+19.8
+
+9,081
+6,644.5
+18.4
+
+9,136
+6,676.1
+18.5
+
+9,149
+6,673.4
+18.5
+
+9,204
+6,747.3
+19.6
+
+9,106
+6,666.6
+18.4
+
+9,104
+6,666.8
+18.3
+
+9,090
+6,652.2
+18.2
+
+-14
+-14.6
+-0.1
+
+See footnotes at end of table.
+
+2,777
+
+2,784
+
+2,788
+
+2,861
+
+2,782
+
+2,769
+
+2,780
+
+11
+
+369.0
+913.0
+342.2
+593.4
+
+330.0
+894.1
+334.9
+573.9
+
+333.7
+901.1
+337.9
+570.5
+
+338.8
+895.8
+334.9
+573.2
+
+355.0
+909.4
+342.4
+593.2
+
+325.6
+898.1
+335.7
+575.6
+
+322.8
+895.4
+337.3
+571.7
+
+332.7
+893.3
+335.8
+571.8
+
+9.9
+-2.1
+-1.5
+0.1
+
+482.6
+
+465.4
+
+460.4
+
+460.1
+
+480.0
+
+465.7
+
+461.1
+
+463.5
+
+2.4
+
+ESTABLISHMENT DATA
+Table B-1. Employees on nonfarm payrolls by industry sector and selected industry detail
+— Continued
+[In thousands]
+Not seasonally adjusted
+Industry
+
+Seasonally adjusted
+
+July
+2025
+
+May
+2026
+
+June
+2026p
+
+July
+2026p
+
+July
+2025
+
+May
+2026
+
+June
+2026p
+
+July
+2026p
+
+Change
+from:
+June2026
+July2026p
+
+2,576.8
+1,791.6
+1,378.6
+504.5
+280.7
+
+2,532.5
+1,767.8
+1,350.6
+490.3
+274.4
+
+2,544.7
+1,776.1
+1,355.9
+494.5
+274.1
+
+2,536.7
+1,773.9
+1,353.5
+490.8
+272.0
+
+2,567.2
+1,784.3
+1,372.2
+502.0
+280.8
+
+2,536.5
+1,771.9
+1,354.7
+490.9
+273.7
+
+2,538.4
+1,771.2
+1,352.6
+492.9
+274.4
+
+2,529.6
+1,768.7
+1,350.1
+490.3
+270.6
+
+-8.8
+-2.5
+-2.5
+-2.6
+-3.8
+
+1,159.8
+3,025.2
+2,496.6
+1,876.3
+598.3
+
+1,157.3
+2,936.3
+2,436.0
+1,842.1
+572.7
+
+1,172.2
+2,940.7
+2,459.8
+1,852.2
+586.2
+
+1,180.1
+2,938.1
+2,475.7
+1,865.2
+589.3
+
+1,143.9
+3,016.6
+2,456.4
+1,855.7
+578.9
+
+1,165.3
+2,946.4
+2,439.1
+1,847.9
+570.0
+
+1,167.8
+2,942.3
+2,437.1
+1,846.2
+569.7
+
+1,168.8
+2,935.6
+2,437.3
+1,847.6
+568.7
+
+1.0
+-6.7
+0.2
+1.4
+-1.0
+
+Finance and insurance - Continued
+Credit intermediation and related
+activities. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Depository credit intermediation1. . . . . . . . . .
+Commercial banking. . . . . . . . . . . . . . . . . . . .
+Nondepository credit intermediation. . . . . . .
+Activities related to credit intermediation.. .
+Securities, commodity contracts, funds,
+trusts, and other financial vehicles,
+investments, and related activities. . . . . . . .
+Insurance carriers and related activities. . . . .
+Real estate and rental and leasing. . . . . . . . . . . .
+Real estate. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Rental and leasing services. . . . . . . . . . . . . . . . .
+Lessors of nonfinancial intangible assets
+(except copyrighted works). . . . . . . . . . . . . . . .
+Professional and business services. . . . . . . . . . . . . .
+Professional, scientific, and technical
+services. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Legal services. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Accounting, tax preparation, bookkeeping,
+and payroll services. . . . . . . . . . . . . . . . . . . . . . .
+Architectural, engineering, and related
+services. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Specialized design services. . . . . . . . . . . . . . . . .
+Computer systems design and related
+services. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Management, scientific, and technical
+consulting services. . . . . . . . . . . . . . . . . . . . . . . .
+Scientific research and development
+services. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Advertising, public relations, and related
+services. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Other professional, scientific, and technical
+services. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Management of companies and enterprises. . .
+Administrative and support and waste
+management and remediation services. . . . .
+Administrative and support services. . . . . . . . .
+Office administrative services. . . . . . . . . . . . .
+Facilities support services. . . . . . . . . . . . . . . . .
+Employment services1. . . . . . . . . . . . . . . . . . . .
+Temporary help services. . . . . . . . . . . . . . . .
+Business support services. . . . . . . . . . . . . . . .
+Travel arrangement and reservation
+services. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Investigation and security services. . . . . . . .
+Services to buildings and dwellings. . . . . . .
+Other support services. . . . . . . . . . . . . . . . . . . .
+Waste management and remediation
+services. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Private education and health services. . . . . . . . . . .
+Private educational services. . . . . . . . . . . . . . . . . . .
+Health care and social assistance. . . . . . . . . . . . .
+Health care3. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Ambulatory health care services. . . . . . . . . .
+Offices of physicians. . . . . . . . . . . . . . . . . . . .
+Offices of dentists. . . . . . . . . . . . . . . . . . . . . . .
+Offices of other health practitioners. . . . .
+Outpatient care centers. . . . . . . . . . . . . . . . .
+Medical and diagnostic laboratories. . . .
+Home health care services. . . . . . . . . . . . .
+
+See footnotes at end of table.
+
+22.0
+
+21.2
+
+21.4
+
+21.2
+
+21.8
+
+21.2
+
+21.2
+
+21.0
+
+-0.2
+
+22,511
+
+22,503
+
+22,631
+
+22,647
+
+22,403
+
+22,466
+
+22,500
+
+22,518
+
+18
+
+10,826.6
+1,235.2
+
+10,762.9
+1,229.6
+
+10,840.8
+1,256.1
+
+10,878.7
+1,255.0
+
+10,772.5
+1,223.5
+
+10,815.8
+1,238.3
+
+10,832.2
+1,244.2
+
+10,837.3
+1,245.2
+
+5.1
+1.0
+
+1,097.7
+
+1,097.3
+
+1,098.5
+
+1,095.9
+
+1,126.7
+
+1,124.0
+
+1,126.6
+
+1,129.1
+
+2.5
+
+1,765.1
+148.8
+
+1,760.4
+148.5
+
+1,788.3
+150.3
+
+1,797.4
+150.4
+
+1,733.1
+148.5
+
+1,764.1
+149.4
+
+1,765.1
+150.7
+
+1,769.7
+150.2
+
+4.6
+-0.5
+
+2,408.5
+
+2,368.8
+
+2,361.1
+
+2,382.7
+
+2,395.7
+
+2,370.0
+
+2,369.2
+
+2,366.4
+
+-2.8
+
+1,864.2
+
+1,872.3
+
+1,888.8
+
+1,887.9
+
+1,859.0
+
+1,878.0
+
+1,888.1
+
+1,886.6
+
+-1.5
+
+933.0
+
+910.3
+
+922.0
+
+933.1
+
+920.1
+
+912.8
+
+915.0
+
+920.3
+
+5.3
+
+486.2
+
+478.9
+
+478.7
+
+477.9
+
+483.5
+
+480.3
+
+476.7
+
+475.9
+
+-0.8
+
+887.9
+2,648.9
+
+896.8
+2,606.9
+
+897.0
+2,628.7
+
+898.4
+2,644.3
+
+882.6
+2,625.1
+
+899.0
+2,617.5
+
+896.6
+2,616.7
+
+894.0
+2,624.5
+
+-2.6
+7.8
+
+9,035.2
+8,507.3
+623.3
+179.6
+3,086.9
+2,403.7
+641.6
+
+9,132.8
+8,606.8
+632.7
+179.1
+3,217.9
+2,515.6
+621.6
+
+9,161.1
+8,630.0
+639.0
+177.6
+3,185.0
+2,485.5
+623.4
+
+9,124.4
+8,592.5
+642.0
+178.7
+3,144.9
+2,448.2
+622.0
+
+9,004.9
+8,483.2
+619.4
+179.2
+3,183.7
+2,494.2
+649.9
+
+9,033.0
+8,507.1
+632.5
+180.5
+3,190.0
+2,490.6
+627.7
+
+9,050.9
+8,524.6
+637.0
+177.7
+3,202.7
+2,501.6
+628.8
+
+9,056.0
+8,529.3
+635.0
+177.8
+3,206.8
+2,505.0
+629.4
+
+5.1
+4.7
+-2.0
+0.1
+4.1
+3.4
+0.6
+
+189.1
+1,045.8
+2,406.9
+334.1
+
+184.8
+1,049.5
+2,381.8
+339.4
+
+188.7
+1,049.7
+2,427.5
+339.1
+
+189.3
+1,044.1
+2,436.6
+334.9
+
+187.9
+1,046.4
+2,285.6
+331.2
+
+184.6
+1,049.6
+2,306.7
+335.6
+
+186.6
+1,049.4
+2,307.9
+334.5
+
+186.5
+1,048.6
+2,309.8
+335.5
+
+-0.1
+-0.8
+1.9
+1.0
+
+527.9
+
+526.0
+
+531.1
+
+531.9
+
+521.7
+
+525.9
+
+526.3
+
+526.7
+
+0.4
+
+27,112
+3,762.0
+23,349.8
+18,137.4
+9,020.4
+3,007.5
+1,056.8
+1,305.3
+1,179.0
+309.0
+1,796.9
+
+27,896
+4,061.7
+23,834.4
+18,439.3
+9,213.3
+3,048.4
+1,062.4
+1,344.4
+1,191.1
+310.7
+1,876.8
+
+27,740
+3,860.8
+23,878.7
+18,466.7
+9,198.3
+3,045.0
+1,062.2
+1,337.0
+1,188.2
+310.3
+1,874.3
+
+27,666
+3,769.3
+23,896.8
+18,521.2
+9,229.4
+3,051.7
+1,060.9
+1,348.1
+1,191.2
+311.7
+1,881.9
+
+27,412
+4,052.0
+23,360.1
+18,126.6
+9,029.9
+3,010.5
+1,052.4
+1,312.1
+1,179.6
+310.1
+1,799.2
+
+27,883
+4,034.0
+23,848.6
+18,476.2
+9,224.8
+3,054.8
+1,063.0
+1,344.7
+1,193.9
+311.3
+1,878.0
+
+27,937
+4,046.9
+23,889.6
+18,496.5
+9,229.3
+3,054.8
+1,062.8
+1,346.6
+1,191.5
+311.7
+1,881.5
+
+27,962
+4,049.7
+23,912.2
+18,518.5
+9,247.4
+3,059.0
+1,061.9
+1,352.4
+1,193.5
+312.1
+1,886.1
+
+25
+2.8
+22.6
+22.0
+18.1
+4.2
+-0.9
+5.8
+2.0
+0.4
+4.6
+
+ESTABLISHMENT DATA
+Table B-1. Employees on nonfarm payrolls by industry sector and selected industry detail
+— Continued
+[In thousands]
+Not seasonally adjusted
+Industry
+
+Seasonally adjusted
+
+July
+2025
+
+May
+2026
+
+June
+2026p
+
+July
+2026p
+
+July
+2025
+
+May
+2026
+
+June
+2026p
+
+July
+2026p
+
+Change
+from:
+June2026
+July2026p
+
+365.9
+5,675.7
+3,441.3
+1,559.8
+
+379.5
+5,742.3
+3,483.7
+1,578.5
+
+381.3
+5,766.9
+3,501.5
+1,591.3
+
+383.9
+5,780.4
+3,511.4
+1,598.6
+
+366.1
+5,668.4
+3,428.3
+1,552.5
+
+379.1
+5,761.3
+3,490.1
+1,584.7
+
+380.4
+5,770.8
+3,496.4
+1,589.7
+
+382.4
+5,770.4
+3,500.7
+1,592.9
+
+2.0
+-0.4
+4.3
+3.2
+
+694.3
+
+707.4
+
+710.0
+
+709.4
+
+691.6
+
+707.0
+
+708.1
+
+707.9
+
+-0.2
+
+1,014.6
+172.6
+5,212.4
+3,627.7
+
+1,023.9
+173.9
+5,395.1
+3,767.5
+
+1,027.4
+172.8
+5,412.0
+3,787.6
+
+1,031.8
+171.6
+5,375.6
+3,795.3
+
+1,012.6
+171.5
+5,233.5
+3,619.2
+
+1,024.8
+173.6
+5,372.4
+3,764.8
+
+1,026.4
+172.2
+5,393.1
+3,779.0
+
+1,028.2
+171.6
+5,393.7
+3,786.8
+
+1.8
+-0.6
+0.6
+7.8
+
+234.6
+288.3
+1,061.8
+
+236.7
+278.1
+1,112.8
+
+236.6
+286.2
+1,101.6
+
+238.3
+282.3
+1,059.7
+
+234.2
+283.5
+1,096.6
+
+236.3
+279.1
+1,092.2
+
+235.7
+281.0
+1,097.4
+
+236.6
+278.6
+1,091.7
+
+0.9
+-2.4
+-5.7
+
+17,599
+3,035.6
+
+17,279
+2,770.9
+
+17,667
+2,984.4
+
+17,676
+2,989.3
+
+16,848
+2,695.7
+
+17,014
+2,690.3
+
+16,971
+2,681.3
+
+16,931
+2,665.2
+
+-40
+-16.1
+
+634.7
+
+624.4
+
+621.6
+
+600.1
+
+607.5
+
+603.9
+
+589.7
+
+583.4
+
+-6.3
+
+193.6
+
+185.5
+
+195.7
+
+198.7
+
+178.8
+
+183.1
+
+183.9
+
+184.2
+
+0.3
+
+2,207.3
+14,563.7
+2,082.1
+12,481.6
+
+1,961.0
+14,508.5
+1,941.4
+12,567.1
+
+2,167.1
+14,682.4
+2,026.7
+12,655.7
+
+2,190.5
+14,686.6
+2,065.8
+12,620.8
+
+1,909.4
+14,151.9
+1,927.9
+12,224.0
+
+1,903.3
+14,323.2
+1,938.2
+12,385.0
+
+1,907.7
+14,289.7
+1,916.8
+12,372.9
+
+1,897.6
+14,266.2
+1,919.4
+12,346.8
+
+-10.1
+-23.5
+2.6
+-26.1
+
+6,067
+1,476.6
+1,608.5
+
+6,053
+1,480.7
+1,620.7
+
+6,101
+1,483.5
+1,630.7
+
+6,113
+1,488.8
+1,632.2
+
+5,989
+1,466.4
+1,596.1
+
+6,031
+1,474.1
+1,611.2
+
+6,029
+1,470.8
+1,618.2
+
+6,038
+1,486.2
+1,612.3
+
+9
+15.4
+-5.9
+
+Ambulatory health care services Continued
+Other ambulatory health care
+services. . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Hospitals. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Nursing and residential care facilities. . . . .
+Skilled nursing care facilities. . . . . . . . . . . .
+Residential intellectual and
+developmental disability, mental
+health, and substance abuse
+facilities. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Continuing care retirement
+communities and assisted living
+facilities for the elderly. . . . . . . . . . . . . . . .
+Other residential care facilities. . . . . . . . . .
+Social assistance. . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Individual and family services. . . . . . . . . . . . .
+Community food and housing, and
+emergency and other relief services. . . .
+Vocational rehabilitation services. . . . . . . . .
+Child care services. . . . . . . . . . . . . . . . . . . . . . . .
+Leisure and hospitality. . . . . . . . . . . . . . . . . . . . . . . . . . .
+Arts, entertainment, and recreation. . . . . . . . . . . .
+Performing arts, spectator sports, and
+related industries. . . . . . . . . . . . . . . . . . . . . . . . . .
+Museums, historical sites, and similar
+institutions. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Amusement, gambling, and recreation
+industries. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Accommodation and food services. . . . . . . . . . . .
+Accommodation. . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Food services and drinking places. . . . . . . . . .
+
+1
+
+Other services. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Repair and maintenance. . . . . . . . . . . . . . . . . . . . . . .
+Personal and laundry services. . . . . . . . . . . . . . . . .
+Religious, grantmaking, civic, professional,
+and similar organizations. . . . . . . . . . . . . . . . . . . .
+
+2,981.9
+
+2,951.9
+
+2,987.0
+
+2,992.1
+
+2,926.4
+
+2,945.9
+
+2,940.1
+
+2,939.0
+
+-1.1
+
+Government. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Federal. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Federal, except U.S. Postal Service. . . . . . . . . . . . .
+U.S. Postal Service. . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+State government. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+State government education. . . . . . . . . . . . . . . . . . . . .
+State government, excluding education. . . . . . . . . .
+Local government. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Local government education. . . . . . . . . . . . . . . . . . . . .
+Local government, excluding education. . . . . . . . . .
+
+22,366
+2,940
+2,340.8
+598.9
+5,161
+2,265.4
+2,895.6
+14,265
+7,116.3
+7,148.5
+
+23,632
+2,680
+2,079.6
+600.6
+5,465
+2,596.2
+2,868.9
+15,487
+8,504.5
+6,982.3
+
+23,191
+2,684
+2,084.5
+599.9
+5,208
+2,329.3
+2,878.3
+15,299
+8,125.5
+7,173.9
+
+22,113
+2,687
+2,086.0
+601.4
+5,121
+2,240.8
+2,880.0
+14,305
+7,087.8
+7,216.8
+
+23,585
+2,935
+2,339.2
+595.5
+5,504
+2,626.7
+2,877.3
+15,146
+8,224.4
+6,921.6
+
+23,333
+2,685
+2,082.6
+601.9
+5,467
+2,596.7
+2,870.6
+15,181
+8,203.4
+6,977.8
+
+23,323
+2,686
+2,082.9
+603.0
+5,464
+2,601.1
+2,862.4
+15,173
+8,191.8
+6,981.1
+
+23,270
+2,683
+2,079.7
+603.1
+5,471
+2,609.8
+2,861.2
+15,116
+8,142.2
+6,973.3
+
+-53
+-3
+-3.2
+0.1
+7
+8.7
+-1.2
+-57
+-49.6
+-7.8
+
+Includes other industries, not shown separately.
+Includes motor vehicle manufacturing, motor vehicle body and trailer manufacturing, and motor vehicle parts manufacturing.
+3
+Includes ambulatory health care services, hospitals, and nursing and residential care facilities.
+p Preliminary
+NOTE: Data have been revised to reflect March 2025 benchmark levels and updated seasonal adjustment factors.
+2
+
+ESTABLISHMENT DATA
+Table B-2. Average weekly hours and overtime of all employees on private nonfarm payrolls by industry
+sector, seasonally adjusted
+July
+2025
+
+May
+2026
+
+June
+2026p
+
+July
+2026p
+
+AVERAGE WEEKLY HOURS
+Total private............................................................................ .
+Goods-producing. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Mining and logging............................................................... .
+Construction. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Manufacturing. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Durable goods. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Nondurable goods............................................................. .
+Private service-providing........................................................... .
+Trade, transportation, and utilities. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Wholesale trade. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Retail trade..................................................................... .
+Transportation and warehousing. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Utilities.......................................................................... .
+Information........................................................................ .
+Financial activities. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Professional and business services. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Private education and health services. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Leisure and hospitality. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Other services.................................................................... .
+
+34.2
+39.9
+45.1
+39.0
+40.2
+40.6
+39.5
+33.2
+34.1
+39.1
+29.9
+38.4
+41.9
+37.1
+37.6
+36.4
+32.7
+25.5
+32.0
+
+34.3
+40.1
+45.6
+39.3
+40.4
+40.8
+39.6
+33.2
+34.2
+39.1
+30.1
+38.4
+42.3
+37.4
+37.4
+36.7
+32.6
+25.6
+32.1
+
+34.3
+40.1
+45.7
+39.3
+40.4
+40.9
+39.6
+33.2
+34.1
+39.4
+30.0
+38.0
+42.6
+37.3
+37.4
+36.7
+32.7
+25.5
+32.1
+
+34.3
+40.2
+46.1
+39.5
+40.4
+40.8
+39.6
+33.2
+34.1
+39.4
+30.0
+38.1
+42.6
+37.1
+37.4
+36.7
+32.8
+25.4
+32.2
+
+AVERAGE OVERTIME HOURS
+Manufacturing.......................................................................... .
+Durable goods. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Nondurable goods.................................................................. .
+
+2.9
+2.9
+3.0
+
+3.1
+3.1
+3.1
+
+3.2
+3.2
+3.2
+
+3.1
+3.1
+3.1
+
+Industry
+
+p Preliminary
+NOTE: Data have been revised to reflect March 2025 benchmark levels and updated seasonal adjustment factors.
+
+ESTABLISHMENT DATA
+Table B-3. Average hourly and weekly earnings of all employees on private nonfarm payrolls by industry
+sector, seasonally adjusted
+Average hourly earnings
+
+Average weekly earnings
+
+Industry
+
+July
+2025
+
+May
+2026
+
+June
+2026p
+
+July
+2026p
+
+July
+2025
+
+May
+2026
+
+June
+2026p
+
+July
+2026p
+
+Total private. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Goods-producing...................................... .
+Mining and logging. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Construction......................................... .
+Manufacturing....................................... .
+Durable goods. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Nondurable goods. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Private service-providing. . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Trade, transportation, and utilities................ .
+Wholesale trade. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Retail trade. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Transportation and warehousing. . . . . . . . . . . . . . .
+Utilities. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Information. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Financial activities.................................. .
+Professional and business services. . . . . . . . . . . . . .
+Private education and health services. . . . . . . . . . . .
+Leisure and hospitality............................. .
+Other services. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+$36.47
+37.25
+40.33
+39.73
+35.51
+37.73
+31.77
+36.30
+31.00
+38.85
+25.52
+31.52
+52.11
+52.63
+47.57
+44.40
+35.58
+22.81
+33.08
+
+$37.49
+38.58
+41.70
+41.21
+36.71
+38.93
+32.95
+37.24
+31.86
+39.79
+26.20
+32.44
+55.51
+55.10
+49.23
+45.56
+36.23
+23.59
+33.92
+
+$37.60
+38.66
+42.01
+41.36
+36.74
+38.94
+32.99
+37.35
+31.97
+39.79
+26.29
+32.55
+55.91
+55.44
+49.52
+45.67
+36.23
+23.64
+34.03
+
+$37.62
+38.79
+42.11
+41.46
+36.87
+39.12
+33.03
+37.36
+32.00
+39.88
+26.23
+32.63
+56.34
+55.70
+49.44
+45.68
+36.18
+23.63
+34.05
+
+$1,247.27
+1,486.28
+1,818.88
+1,549.47
+1,427.50
+1,531.84
+1,254.92
+1,205.16
+1,057.10
+1,519.04
+763.05
+1,210.37
+2,183.41
+1,952.57
+1,788.63
+1,616.16
+1,163.47
+581.66
+1,058.56
+
+$1,285.91
+1,547.06
+1,901.52
+1,619.55
+1,483.08
+1,588.34
+1,304.82
+1,236.37
+1,089.61
+1,555.79
+788.62
+1,245.70
+2,348.07
+2,060.74
+1,841.20
+1,672.05
+1,181.10
+603.90
+1,088.83
+
+$1,289.68
+1,550.27
+1,919.86
+1,625.45
+1,484.30
+1,592.65
+1,306.40
+1,240.02
+1,090.18
+1,567.73
+788.70
+1,236.90
+2,381.77
+2,067.91
+1,852.05
+1,676.09
+1,184.72
+602.82
+1,092.36
+
+$1,290.37
+1,559.36
+1,941.27
+1,637.67
+1,489.55
+1,596.10
+1,307.99
+1,240.35
+1,091.20
+1,571.27
+786.90
+1,243.20
+2,400.08
+2,066.47
+1,849.06
+1,676.46
+1,186.70
+600.20
+1,096.41
+
+p Preliminary
+NOTE: Data have been revised to reflect March 2025 benchmark levels and updated seasonal adjustment factors.
+
+ESTABLISHMENT DATA
+Table B-4. Indexes of aggregate weekly hours and payrolls for all employees on private nonfarm payrolls by
+industry sector, seasonally adjusted
+[2007=100]
+Index of aggregate weekly hours1
+
+Index of aggregate weekly payrolls2
+
+Industry
+
+July
+2025
+
+May
+2026
+
+June
+2026p
+
+July
+2026p
+
+Percent
+change
+from:
+June
+2026 July
+2026p
+
+Total private. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Goods-producing. . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Mining and logging. . . . . . . . . . . . . . . . . . . . . . . .
+Construction. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Manufacturing. . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Durable goods.......................... .
+Nondurable goods. . . . . . . . . . . . . . . . . . . . . .
+Private service-providing. . . . . . . . . . . . . . . . . . . .
+Trade, transportation, and utilities. . . . . . .
+Wholesale trade. . . . . . . . . . . . . . . . . . . . . . . . .
+Retail trade. . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Transportation and warehousing. . . . . .
+Utilities................................... .
+Information. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Financial activities. . . . . . . . . . . . . . . . . . . . . . . . .
+Professional and business services. . . . .
+Private education and health services.. .
+Leisure and hospitality. . . . . . . . . . . . . . . . . . . .
+Other services. . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+115.9
+97.7
+86.4
+111.1
+91.3
+89.6
+94.5
+121.3
+107.1
+104.4
+93.9
+146.9
+109.3
+97.0
+113.4
+127.5
+146.4
+122.6
+110.5
+
+116.7
+98.4
+87.6
+112.7
+91.6
+90.1
+94.0
+121.8
+107.3
+104.4
+94.7
+145.6
+111.2
+95.0
+111.6
+128.9
+148.5
+124.3
+111.6
+
+116.7
+98.4
+87.5
+112.7
+91.7
+90.4
+94.0
+121.9
+107.0
+105.3
+94.4
+143.8
+112.0
+94.3
+111.5
+129.1
+149.2
+123.5
+111.6
+
+116.7
+98.8
+87.9
+113.6
+91.7
+90.4
+93.7
+121.9
+107.0
+105.4
+94.3
+144.4
+112.1
+94.2
+111.4
+129.2
+149.8
+122.7
+112.1
+
+0.0
+0.4
+0.5
+0.8
+0.0
+0.0
+-0.3
+0.0
+0.0
+0.1
+-0.1
+0.4
+0.1
+-0.1
+-0.1
+0.1
+0.4
+-0.6
+0.4
+
+1
+
+July
+2025
+
+May
+2026
+
+June
+2026p
+
+July
+2026p
+
+Percent
+change
+from:
+June
+2026 July
+2026p
+
+202.0
+164.6
+140.0
+191.7
+150.9
+150.1
+152.3
+213.9
+179.0
+169.6
+158.5
+235.6
+188.1
+181.7
+210.4
+229.3
+250.6
+225.6
+200.3
+
+209.2
+171.5
+146.6
+201.7
+156.4
+155.8
+157.2
+220.5
+184.4
+173.8
+164.1
+240.2
+204.0
+186.5
+214.2
+237.9
+258.8
+236.5
+207.5
+
+209.8
+172.0
+147.5
+202.6
+156.6
+156.4
+157.3
+221.2
+184.4
+175.2
+164.1
+238.1
+206.9
+186.2
+215.4
+238.9
+260.1
+235.5
+208.1
+
+210.0
+173.2
+148.7
+204.6
+157.3
+157.1
+157.1
+221.3
+184.6
+175.8
+163.5
+239.7
+208.7
+186.8
+214.8
+239.1
+260.7
+233.9
+209.2
+
+0.1
+0.7
+0.8
+1.0
+0.4
+0.4
+-0.1
+0.0
+0.1
+0.3
+-0.4
+0.7
+0.9
+0.3
+-0.3
+0.1
+0.2
+-0.7
+0.5
+
+The indexes of aggregate weekly hours are calculated by dividing the current month’s estimates of aggregate hours by the corresponding 2007
+annual average aggregate hours. Aggregate hours estimates are the product of estimates of average weekly hours and employment.
+2
+The indexes of aggregate weekly payrolls are calculated by dividing the current month’s estimates of aggregate weekly payrolls by the
+corresponding 2007 annual average aggregate weekly payrolls. Aggregate payrolls estimates are the product of estimates of average hourly
+earnings, average weekly hours, and employment.
+p Preliminary
+NOTE: Data have been revised to reflect March 2025 benchmark levels and updated seasonal adjustment factors.
+
+ESTABLISHMENT DATA
+Table B-5. Employment of women on nonfarm payrolls by industry sector, seasonally adjusted
+Women employees (in thousands)
+
+Percent of all employees
+
+Industry
+
+July
+2025
+
+May
+2026
+
+June
+2026p
+
+July
+2026p
+
+July
+2025
+
+May
+2026
+
+June
+2026p
+
+July
+2026p
+
+Total nonfarm. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Total private. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Goods-producing. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Mining and logging. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Construction. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Manufacturing. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Durable goods................................. .
+Nondurable goods. . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Private service-providing. . . . . . . . . . . . . . . . . . . . . . . . . . .
+Trade, transportation, and utilities. . . . . . . . . . . . . .
+Wholesale trade. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Retail trade. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Transportation and warehousing. . . . . . . . . . . . .
+Utilities.......................................... .
+Information........................................ .
+Financial activities. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Professional and business services. . . . . . . . . . . .
+Private education and health services. . . . . . . . .
+Leisure and hospitality. . . . . . . . . . . . . . . . . . . . . . . . . . .
+Other services.................................... .
+Government............................................ .
+
+79,196
+65,412
+4,897
+84
+1,189
+3,624
+1,911
+1,713
+60,515
+11,145
+1,843.1
+7,393.8
+1,751.7
+155.9
+1,146
+5,050
+10,156
+20,986
+8,799
+3,233
+13,784
+
+79,497
+65,847
+4,885
+82
+1,193
+3,610
+1,895
+1,715
+60,962
+11,150
+1,836.9
+7,440.2
+1,717.3
+155.3
+1,128
+4,952
+10,197
+21,346
+8,934
+3,255
+13,650
+
+79,549
+65,907
+4,893
+84
+1,195
+3,614
+1,900
+1,714
+61,014
+11,160
+1,837.8
+7,446.6
+1,720.1
+155.2
+1,133
+4,948
+10,231
+21,375
+8,916
+3,251
+13,642
+
+79,517
+65,918
+4,894
+85
+1,197
+3,612
+1,902
+1,710
+61,024
+11,188
+1,845.5
+7,462.4
+1,725.0
+155.1
+1,136
+4,942
+10,265
+21,390
+8,853
+3,250
+13,599
+
+50.0
+48.5
+22.8
+13.8
+14.4
+28.7
+24.4
+35.8
+53.3
+38.8
+30.5
+47.9
+26.3
+25.9
+40.1
+54.9
+45.3
+76.6
+52.2
+54.0
+58.4
+
+50.0
+48.6
+22.7
+13.4
+14.3
+28.7
+24.2
+36.1
+53.5
+38.8
+30.3
+48.1
+26.0
+25.6
+40.5
+54.4
+45.4
+76.6
+52.5
+54.0
+58.5
+
+50.1
+48.6
+22.7
+13.8
+14.4
+28.7
+24.2
+36.0
+53.5
+38.9
+30.3
+48.2
+26.1
+25.6
+40.9
+54.3
+45.5
+76.5
+52.5
+53.9
+58.5
+
+50.1
+48.6
+22.7
+14.0
+14.3
+28.6
+24.2
+36.1
+53.5
+39.0
+30.4
+48.3
+26.2
+25.5
+40.9
+54.4
+45.6
+76.5
+52.3
+53.8
+58.4
+
+p Preliminary
+NOTE: Data have been revised to reflect March 2025 benchmark levels and updated seasonal adjustment factors.
+
+ESTABLISHMENT DATA
+Table B-6. Employment of production and nonsupervisory employees on private nonfarm payrolls by industry
+sector, seasonally adjusted1
+[In thousands]
+Industry
+
+July
+2025
+
+May
+2026
+
+June
+2026p
+
+July
+2026p
+
+Total private. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Goods-producing. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Mining and logging. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Construction......................................................................... .
+Manufacturing....................................................................... .
+Durable goods.................................................................... .
+Nondurable goods. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Private service-providing. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Trade, transportation, and utilities. . . . . . . . . . . . . . . . . . . . . . .......................... .
+Wholesale trade.................................................................. .
+Retail trade. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Transportation and warehousing............................................... .
+Utilities............................................................................. .
+Information........................................................................... .
+Financial activities. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Professional and business services.............................................. .
+Private education and health services. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Leisure and hospitality. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Other services....................................................................... .
+
+109,965
+15,251
+453
+6,004
+8,794
+5,307
+3,487
+94,714
+24,379
+4,794.8
+13,272.9
+5,835.2
+475.9
+2,279
+6,975
+17,565
+24,002
+14,650
+4,864
+
+110,760
+15,263
+459
+6,042
+8,762
+5,312
+3,450
+95,497
+24,409
+4,787.8
+13,360.7
+5,778.0
+482.4
+2,218
+6,903
+17,687
+24,445
+14,942
+4,893
+
+110,637
+15,257
+457
+6,048
+8,752
+5,310
+3,442
+95,380
+24,412
+4,793.3
+13,359.8
+5,776.9
+482.2
+2,209
+6,899
+17,719
+24,496
+14,748
+4,897
+
+110,576
+15,251
+457
+6,045
+8,749
+5,317
+3,432
+95,325
+24,430
+4,794.5
+13,371.8
+5,780.4
+483.0
+2,209
+6,894
+17,729
+24,537
+14,637
+4,889
+
+1
+
+Data relate to production employees in mining and logging and manufacturing, construction employees in construction, and nonsupervisory
+employees in the service-providing industries. These groups account for approximately four-fifths of the total employment on private nonfarm
+payrolls.
+p Preliminary
+NOTE: Data have been revised to reflect March 2025 benchmark levels and updated seasonal adjustment factors.
+
+ESTABLISHMENT DATA
+Table B-7. Average weekly hours and overtime of production and nonsupervisory employees on private
+nonfarm payrolls by industry sector, seasonally adjusted1
+July
+2025
+
+May
+2026
+
+June
+2026p
+
+July
+2026p
+
+AVERAGE WEEKLY HOURS
+Total private............................................................................ .
+Goods-producing. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Mining and logging............................................................... .
+Construction. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Manufacturing. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Durable goods. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Nondurable goods............................................................. .
+Private service-providing........................................................... .
+Trade, transportation, and utilities. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Wholesale trade. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Retail trade..................................................................... .
+Transportation and warehousing. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Utilities.......................................................................... .
+Information........................................................................ .
+Financial activities. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Professional and business services. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Private education and health services. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Leisure and hospitality. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Other services.................................................................... .
+
+33.7
+40.8
+44.9
+39.9
+41.1
+41.3
+40.8
+32.5
+34.2
+39.2
+30.4
+38.2
+42.6
+35.8
+37.4
+36.3
+31.7
+24.1
+31.1
+
+33.8
+41.1
+46.9
+40.0
+41.6
+42.1
+40.9
+32.6
+34.4
+39.4
+30.7
+38.1
+42.7
+35.8
+37.3
+36.8
+31.8
+24.1
+31.2
+
+33.8
+41.2
+46.8
+40.0
+41.7
+42.2
+41.0
+32.6
+34.3
+39.5
+30.6
+37.7
+42.9
+35.7
+37.4
+36.5
+31.8
+24.2
+31.1
+
+33.8
+41.2
+48.5
+40.0
+41.7
+42.3
+40.9
+32.6
+34.2
+39.5
+30.6
+37.5
+42.9
+35.8
+37.4
+36.6
+31.9
+24.2
+31.2
+
+AVERAGE OVERTIME HOURS
+Manufacturing.......................................................................... .
+Durable goods. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Nondurable goods.................................................................. .
+
+3.7
+3.7
+3.8
+
+4.0
+4.0
+3.9
+
+4.1
+4.1
+4.0
+
+4.1
+4.1
+4.0
+
+Industry
+
+1
+
+Data relate to production employees in mining and logging and manufacturing, construction employees in construction, and nonsupervisory
+employees in the service-providing industries. These groups account for approximately four-fifths of the total employment on private nonfarm
+payrolls.
+p Preliminary
+NOTE: Data have been revised to reflect March 2025 benchmark levels and updated seasonal adjustment factors.
+
+ESTABLISHMENT DATA
+Table B-8. Average hourly and weekly earnings of production and nonsupervisory employees on private
+nonfarm payrolls by industry sector, seasonally adjusted1
+Average hourly earnings
+
+Average weekly earnings
+
+Industry
+
+July
+2025
+
+May
+2026
+
+June
+2026p
+
+July
+2026p
+
+July
+2025
+
+May
+2026
+
+June
+2026p
+
+July
+2026p
+
+Total private. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Goods-producing...................................... .
+Mining and logging. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Construction......................................... .
+Manufacturing....................................... .
+Durable goods. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Nondurable goods. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Private service-providing. . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Trade, transportation, and utilities................ .
+Wholesale trade. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Retail trade. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Transportation and warehousing. . . . . . . . . . . . . . .
+Utilities. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Information. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Financial activities.................................. .
+Professional and business services. . . . . . . . . . . . . .
+Private education and health services. . . . . . . . . . . .
+Leisure and hospitality............................. .
+Other services. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+$31.39
+32.56
+37.35
+37.31
+29.14
+30.86
+26.49
+31.15
+26.91
+32.40
+21.64
+30.10
+45.92
+43.27
+37.48
+37.15
+32.86
+20.19
+28.85
+
+$32.31
+33.86
+38.71
+38.95
+30.20
+32.13
+27.15
+31.99
+27.65
+33.21
+22.23
+31.04
+48.30
+45.56
+38.83
+38.41
+33.23
+21.04
+29.51
+
+$32.36
+33.99
+38.82
+39.11
+30.32
+32.27
+27.21
+32.04
+27.69
+33.21
+22.25
+31.11
+48.82
+45.77
+38.91
+38.51
+33.16
+21.05
+29.63
+
+$32.40
+34.07
+38.91
+39.24
+30.35
+32.31
+27.21
+32.06
+27.78
+33.25
+22.31
+31.29
+48.98
+45.60
+38.97
+38.52
+33.11
+21.06
+29.56
+
+$1,057.84
+1,328.45
+1,677.02
+1,488.67
+1,197.65
+1,274.52
+1,080.79
+1,012.38
+920.32
+1,270.08
+657.86
+1,149.82
+1,956.19
+1,549.07
+1,401.75
+1,348.55
+1,041.66
+486.58
+897.24
+
+$1,092.08
+1,391.65
+1,815.50
+1,558.00
+1,256.32
+1,352.67
+1,110.44
+1,042.87
+951.16
+1,308.47
+682.46
+1,182.62
+2,062.41
+1,631.05
+1,448.36
+1,413.49
+1,056.71
+507.06
+920.71
+
+$1,093.77
+1,400.39
+1,816.78
+1,564.40
+1,264.34
+1,361.79
+1,115.61
+1,044.50
+949.77
+1,311.80
+680.85
+1,172.85
+2,094.38
+1,633.99
+1,455.23
+1,405.62
+1,054.49
+509.41
+921.49
+
+$1,095.12
+1,403.68
+1,887.14
+1,569.60
+1,265.60
+1,366.71
+1,112.89
+1,045.16
+950.08
+1,313.38
+682.69
+1,173.38
+2,101.24
+1,632.48
+1,457.48
+1,409.83
+1,056.21
+509.65
+922.27
+
+1
+
+Data relate to production employees in mining and logging and manufacturing, construction employees in construction, and nonsupervisory
+employees in the service-providing industries. These groups account for approximately four-fifths of the total employment on private nonfarm
+payrolls.
+p Preliminary
+NOTE: Data have been revised to reflect March 2025 benchmark levels and updated seasonal adjustment factors.
+
+ESTABLISHMENT DATA
+Table B-9. Indexes of aggregate weekly hours and payrolls for production and nonsupervisory employees on
+private nonfarm payrolls by industry sector, seasonally adjusted1
+[2002=100]
+Index of aggregate weekly hours2
+
+Index of aggregate weekly payrolls3
+
+Industry
+
+July
+2025
+
+May
+2026
+
+June
+2026p
+
+July
+2026p
+
+Percent
+change
+from:
+June
+2026 July
+2026p
+
+Total private. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Goods-producing. . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Mining and logging. . . . . . . . . . . . . . . . . . . . . . . .
+Construction. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Manufacturing. . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Durable goods.......................... .
+Nondurable goods. . . . . . . . . . . . . . . . . . . . . .
+Private service-providing. . . . . . . . . . . . . . . . . . . .
+Trade, transportation, and utilities. . . . . . .
+Wholesale trade. . . . . . . . . . . . . . . . . . . . . . . . .
+Retail trade. . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Transportation and warehousing. . . . . .
+Utilities................................... .
+Information. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+Financial activities. . . . . . . . . . . . . . . . . . . . . . . . .
+Professional and business services. . . . .
+Private education and health services.. .
+Leisure and hospitality. . . . . . . . . . . . . . . . . . . .
+Other services. . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+
+123.5
+95.1
+108.1
+119.9
+83.0
+82.3
+83.8
+131.2
+116.7
+111.5
+102.3
+168.7
+103.7
+93.1
+122.8
+142.3
+162.2
+129.3
+106.1
+
+124.8
+95.9
+114.4
+121.0
+83.7
+84.0
+83.1
+132.6
+117.5
+112.0
+104.0
+166.6
+105.3
+90.6
+121.2
+145.3
+165.7
+131.9
+107.1
+
+124.6
+96.1
+113.7
+121.1
+83.8
+84.2
+83.1
+132.5
+117.2
+112.4
+103.7
+164.8
+105.8
+90.0
+121.4
+144.4
+166.1
+130.7
+106.8
+
+124.5
+96.0
+117.8
+121.1
+83.8
+84.5
+82.7
+132.4
+117.0
+112.4
+103.7
+164.1
+105.9
+90.3
+121.4
+144.9
+166.9
+129.7
+107.0
+
+-0.1
+-0.1
+3.6
+0.0
+0.0
+0.4
+-0.5
+-0.1
+-0.2
+0.0
+0.0
+-0.4
+0.1
+0.3
+0.0
+0.3
+0.5
+-0.8
+0.2
+
+1
+
+July
+2025
+
+May
+2026
+
+June
+2026p
+
+July
+2026p
+
+Percent
+change
+from:
+June
+2026 July
+2026p
+
+259.1
+189.6
+234.8
+241.7
+158.1
+158.6
+156.9
+280.2
+224.5
+213.3
+189.8
+323.2
+198.7
+199.5
+283.1
+314.5
+351.8
+296.5
+223.0
+
+269.4
+198.8
+257.5
+254.5
+165.3
+168.5
+159.5
+291.0
+232.3
+219.4
+198.2
+329.2
+212.3
+204.4
+289.5
+331.9
+363.5
+315.2
+230.2
+
+269.5
+199.9
+256.6
+255.8
+166.1
+169.6
+159.9
+291.1
+232.0
+220.2
+197.8
+326.4
+215.5
+204.0
+290.7
+330.7
+363.5
+312.5
+230.6
+
+269.7
+200.3
+266.5
+256.5
+166.2
+170.4
+159.0
+291.2
+232.2
+220.6
+198.5
+326.7
+216.6
+203.8
+290.9
+331.9
+364.7
+310.3
+230.4
+
+0.1
+0.2
+3.9
+0.3
+0.1
+0.5
+-0.6
+0.0
+0.1
+0.2
+0.4
+0.1
+0.5
+-0.1
+0.1
+0.4
+0.3
+-0.7
+-0.1
+
+Data relate to production employees in mining and logging and manufacturing, construction employees in construction, and nonsupervisory
+employees in the service-providing industries. These groups account for approximately four-fifths of the total employment on private nonfarm
+payrolls.
+2
+The indexes of aggregate weekly hours are calculated by dividing the current month’s estimates of aggregate hours by the corresponding 2002
+annual average aggregate hours. Aggregate hours estimates are the product of estimates of average weekly hours and employment.
+3
+The indexes of aggregate weekly payrolls are calculated by dividing the current month’s estimates of aggregate weekly payrolls by the
+corresponding 2002 annual average aggregate weekly payrolls. Aggregate payrolls estimates are the product of estimates of average hourly
+earnings, average weekly hours, and employment.
+p Preliminary
+NOTE: Data have been revised to reflect March 2025 benchmark levels and updated seasonal adjustment factors.
+
+

@@ -41,7 +41,7 @@ from dataclasses import dataclass, replace
 from queue import Empty, Queue
 from types import SimpleNamespace
 from urllib.error import HTTPError
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urlencode, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
 from frontier._files import canonical_json, strict_json
@@ -67,7 +67,27 @@ from frontier.safety.guardrails import (
     is_invisible_char,
 )
 from frontier.safety.killswitch import KillSwitch
-from frontier.search import SearchBackend, SearchHit, SearchQuery, _NoRedirects, _sanitize_remote_url
+from frontier.search import (
+    SearchBackend,
+    SearchHit,
+    SearchQuery,
+    _KEENABLE_API_BASE,
+    _KEENABLE_ESTIMATED_CALL_COST_USD,
+    _KEENABLE_KEY_RE,
+    _KEENABLE_MONITOR_ID_RE,
+    _KEENABLE_PUBLIC_TITLE,
+    _KEENABLE_UNBILLED_STATUSES,
+    _MONITOR_STATUSES,
+    _NoRedirects,
+    _aggregate_keenable_usage,
+    _effective_before_cutoff,
+    _hit_passes_cutoff,
+    _normalize_keenable_mode,
+    _safe_fetch_error_code,
+    _sanitize_date_field,
+    _sanitize_remote_url,
+    _validate_keenable_max_age_hours,
+)
 
 MAX_AIRLOCK_QUERY_CHARS = 240
 TAINT_EXTERNAL_WEB = "external_web_untrusted"
@@ -118,8 +138,8 @@ _EMAIL_OR_DEFANGED_RE = re.compile(
     r")",
     re.IGNORECASE,
 )
-_DEFANG_DOT_RE = re.compile(r"\s*(?:\[\.\]|\(\.\)|\{\.\}|\[\s*dot\s*\]|\(\s*dot\s*\)|\{\s*dot\s*\})\s*", re.IGNORECASE)
-_DEFANG_AT_RE = re.compile(r"\s*(?:\[@\]|\(@\)|\{@\}|\[\s*at\s*\]|\(\s*at\s*\)|\{\s*at\s*\})\s*", re.IGNORECASE)
+_DEFANG_DOT_RE = re.compile(r"\s{0,8}(?:\[\.\]|\(\.\)|\{\.\}|\[\s*dot\s*\]|\(\s*dot\s*\)|\{\s*dot\s*\})\s{0,8}", re.IGNORECASE)
+_DEFANG_AT_RE = re.compile(r"\s{0,8}(?:\[@\]|\(@\)|\{@\}|\[\s*at\s*\]|\(\s*at\s*\)|\{\s*at\s*\})\s{0,8}", re.IGNORECASE)
 _DEFANG_SCHEME_RE = re.compile(r"\bh(?:xx|XX)p(s?)\b|\bhttp\[s\]", re.IGNORECASE)
 _HTML_TAG_RE = re.compile(r"<(?:/?[A-Za-z]|!)[^<>]{0,1024}>", re.DOTALL)
 _RAW_ANGLE_TAG_RE = re.compile(r"<(?:!|/?[A-Za-z][A-Za-z0-9_-]*)\b")
@@ -128,8 +148,22 @@ _HEX_RE = re.compile(r"^[0-9a-fA-F]{24,}$")
 _LABEL_HEX_RE = re.compile(r"^[0-9a-f]{12,}$")
 _HYPHEN_PROSE_SEG_RE = re.compile(r"^(?:[A-Za-z]{2,16}|(?:19|20)\d{2}|[Qq][1-4])$")
 _WHITESPACE_RUN_RE = re.compile(r"\s+")
+_HSPACE_RUN_RE = re.compile(r"[^\S\n]+")
+_NEWLINE_RUN_RE = re.compile(r" ?\n[ \n]*")
 _MODEL_NAME_RE = re.compile(r"^(?:models/)?[A-Za-z0-9][A-Za-z0-9._:/-]*$")
 _THINKING_LEVELS = frozenset({"minimal", "low", "medium", "high"})
+_PUBLIC_SITE_TLDS = frozenset({"gov", "edu", "mil"})
+_FEDERAL_REGISTER_API_BASE = "https://www.federalregister.gov"
+_FEDERAL_REGISTER_FIELDS = (
+    "title",
+    "abstract",
+    "excerpts",
+    "html_url",
+    "publication_date",
+    "document_number",
+    "type",
+    "correction_of",
+)
 
 
 class AirlockViolation(RuntimeError):
@@ -180,7 +214,11 @@ def _sha256_text(text: str) -> str:
 
 
 def _has_surrogate(text: str) -> bool:
-    return any(0xD800 <= ord(ch) <= 0xDFFF for ch in text)
+    try:
+        text.encode("utf-8", errors="strict")
+    except UnicodeEncodeError:
+        return True
+    return False
 
 
 def _shannon_entropy(value: str) -> float:
@@ -273,6 +311,10 @@ def _is_any_ip_literal(host: str) -> bool:
 
 def _validate_hostname(value: str, label: str) -> str:
     cleaned = unicodedata.normalize("NFKC", value or "").strip().rstrip(".").lower()
+    if label == "site":
+        tld_candidate = cleaned.lstrip(".")
+        if tld_candidate in _PUBLIC_SITE_TLDS:
+            return tld_candidate
     if (
         not cleaned
         or len(cleaned) > _MAX_FILTER_HOSTNAME_CHARS
@@ -531,6 +573,203 @@ def _strip_to_plain_text(value: str) -> str:
     no_unescaped_comments = _strip_html_comments(unescaped)
     no_tags = _HTML_TAG_RE.sub(" ", no_unescaped_comments)
     return _WHITESPACE_RUN_RE.sub(" ", no_tags).strip()
+
+
+def _strip_to_plain_lines(value: str) -> str:
+    """Line-preserving HTML comment/tag strip for fetched document bodies."""
+    raw = (value or "").replace("\r\n", "\n").replace("\r", "\n")
+    no_comments = _strip_html_comments(raw)
+    first_pass = _HTML_TAG_RE.sub(" ", no_comments)
+    unescaped = html.unescape(first_pass)
+    no_unescaped_comments = _strip_html_comments(unescaped)
+    no_tags = _HTML_TAG_RE.sub(" ", no_unescaped_comments)
+    collapsed_lines = re.sub(r"\n{3,}", "\n\n", _HSPACE_RUN_RE.sub(" ", no_tags))
+    lines = [ln.strip() for ln in collapsed_lines.split("\n")]
+    out: list[str] = []
+    blank = False
+    for ln in lines:
+        if not ln:
+            if out and not blank:
+                out.append("")
+            blank = True
+        else:
+            out.append(ln)
+            blank = False
+    return "\n".join(out).strip()
+
+
+def _without_format_chars(value: str) -> str:
+    """Remove Unicode Cf/format and invisible characters (e.g. U+200B, U+00AD) in linear time."""
+    return "".join(
+        ch for ch in value
+        if not is_invisible_char(ch)
+        and unicodedata.category(ch) != "Cf"
+        and ord(ch) not in _INVISIBLE_FILLERS
+    )
+
+
+def _contains_leaked_secret_or_canary(value: str, extra_secrets: tuple[str, ...] = ()) -> bool:
+    """Check raw, HTML-unescaped, Cf-stripped, stripped, and percent-decoded variants for secrets/canaries/extra_secrets."""
+    if not value:
+        return False
+    # P1-B: Collapse whitespace runs upfront so inbound regexes remain strictly O(N) on large pages,
+    # while keeping a newline-preserving variant (`lined`) so line-wrapped base64 detection still fires.
+    collapsed = _WHITESPACE_RUN_RE.sub(" ", value)
+    lined = _NEWLINE_RUN_RE.sub("\n", _HSPACE_RUN_RE.sub(" ", value))
+    candidates: list[str] = []
+
+    def _add(item: str) -> None:
+        if item and item not in candidates:
+            candidates.append(item)
+
+    unescaped = html.unescape(collapsed)
+    lined_unescaped = html.unescape(lined)
+    stripped = _strip_to_plain_text(collapsed)
+    for base in (collapsed, lined, unescaped, lined_unescaped, stripped):
+        _add(base)
+        _add(_without_format_chars(base))
+        for variant in _outbound_scan_variants(base):
+            _add(variant)
+            v_unesc = html.unescape(variant)
+            _add(v_unesc)
+            _add(_without_format_chars(v_unesc))
+    for cand in candidates:
+        lowered = cand.casefold()
+        if any(sec and (sec in cand or sec.casefold() in lowered) for sec in extra_secrets):
+            return True
+        if contains_sensitive_or_canary_tokens(cand) or has_secret_text(cand) or has_canary_text(cand):
+            return True
+    return False
+
+
+_MONITOR_SCHEDULE_TYPES = frozenset({"interval", "cron", "once", "manual"})
+_MONITOR_SCHEDULE_VAL_RE = re.compile(r"^[A-Za-z0-9_/*,:+\- ]{1,64}\Z")
+_FEDREG_DOC_NUM_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}\Z")
+_FEDREG_DOC_TYPES = frozenset({"Rule", "Proposed Rule", "Notice", "Presidential Document", "Correction", ""})
+
+
+def _sanitize_monitor_diff_runs(
+    monitor_id: str,
+    runs: list[dict],
+    *,
+    extra_secrets: tuple[str, ...] = (),
+    audit: AuditTrail | None = None,
+    cost_usd: float = 0.0,
+) -> dict:
+    """Strict shared Castle Gate sanitizer for Keenable monitor diff payloads."""
+    if not runs or not isinstance(runs[0], dict):
+        base_doc = {
+            "monitor_id": monitor_id,
+            "run_id": "",
+            "status": "",
+            "changed": False,
+            "version": None,
+            "summary": "",
+            "added": [],
+            "removed": [],
+            "quarantined_count": 0,
+        }
+        return {
+            **base_doc,
+            "quarantined": 0,
+            "content_sha256": _sha256_text(canonical_json(base_doc).decode("utf-8")),
+            "cost_usd": cost_usd,
+            "taint": TAINT_EXTERNAL_WEB,
+        }
+
+    latest = runs[0]
+    quarantined_count = 0
+    raw_run_id = latest.get("id")
+    run_id = ""
+    if isinstance(raw_run_id, str) and raw_run_id:
+        if _contains_leaked_secret_or_canary(raw_run_id, extra_secrets):
+            quarantined_count += 1
+            _record_inbound_quarantine(audit, "research_monitors", quarantined_count, "Secret/canary in monitor run_id", raw_run_id[:256])
+        elif _KEENABLE_MONITOR_ID_RE.fullmatch(raw_run_id):
+            run_id = raw_run_id
+    raw_status = str(latest.get("status") or "").strip().lower()
+    status = raw_status if raw_status in _MONITOR_STATUSES else ""
+
+    changes = latest.get("changes") if isinstance(latest.get("changes"), dict) else {}
+    diff = changes.get("diff") if isinstance(changes.get("diff"), dict) else {}
+    changed = changes.get("changed") is True
+    raw_ver = changes.get("version")
+    version = raw_ver if (type(raw_ver) is int and raw_ver >= 0) else None
+
+    def _clean_text(raw: object, label: str) -> str:
+        nonlocal quarantined_count
+        if not isinstance(raw, str):
+            return ""
+        txt = raw.strip()
+        if not txt:
+            return ""
+        if len(txt) > 2000 or _has_surrogate(txt):
+            quarantined_count += 1
+            _record_inbound_quarantine(audit, "research_monitors", quarantined_count, f"Oversized/invalid {label}", txt[:512])
+            return ""
+        if _contains_leaked_secret_or_canary(txt, extra_secrets):
+            quarantined_count += 1
+            _record_inbound_quarantine(audit, "research_monitors", quarantined_count, f"Secret/canary in {label}", txt[:512])
+            return ""
+        raw_chk = inspect_untrusted_text(f"{label}_raw", txt)
+        if raw_chk.status == "QUARANTINED":
+            quarantined_count += 1
+            _record_inbound_quarantine(
+                audit, "research_monitors", quarantined_count,
+                f"Quarantined {label}: {'; '.join(raw_chk.findings)}", txt[:512],
+            )
+            return ""
+        stripped = _strip_to_plain_text(raw_chk.sanitized_text)
+        if not stripped:
+            return ""
+        if _contains_leaked_secret_or_canary(stripped, extra_secrets):
+            quarantined_count += 1
+            _record_inbound_quarantine(audit, "research_monitors", quarantined_count, f"Secret/canary in stripped {label}", stripped[:512])
+            return ""
+        plain_chk = inspect_untrusted_text(f"{label}_plain", stripped)
+        if plain_chk.status == "QUARANTINED":
+            quarantined_count += 1
+            _record_inbound_quarantine(
+                audit, "research_monitors", quarantined_count,
+                f"Quarantined stripped {label}: {'; '.join(plain_chk.findings)}", stripped[:512],
+            )
+            return ""
+        integrity = inspect_data_integrity(label, plain_chk.sanitized_text.encode("utf-8"), f"{label}.txt")
+        if not integrity.ok:
+            quarantined_count += 1
+            _record_inbound_quarantine(audit, "research_monitors", quarantined_count, f"Data integrity quarantine in {label}", stripped[:512])
+            return ""
+        final_val = plain_chk.sanitized_text.strip()
+        if _contains_leaked_secret_or_canary(final_val, extra_secrets):
+            quarantined_count += 1
+            _record_inbound_quarantine(audit, "research_monitors", quarantined_count, f"Secret/canary in final {label}", final_val[:512])
+            return ""
+        return final_val
+
+    summary = _clean_text(changes.get("summary"), "monitor_summary")
+    raw_added = diff.get("added")
+    raw_removed = diff.get("removed")
+    added = [s for s in (_clean_text(x, "monitor_added") for x in raw_added[:50]) if s] if isinstance(raw_added, list) else []
+    removed = [s for s in (_clean_text(x, "monitor_removed") for x in raw_removed[:50]) if s] if isinstance(raw_removed, list) else []
+
+    sealed_doc = {
+        "monitor_id": monitor_id,
+        "run_id": run_id,
+        "status": status,
+        "changed": changed,
+        "version": version,
+        "summary": summary,
+        "added": added,
+        "removed": removed,
+        "quarantined_count": quarantined_count,
+    }
+    return {
+        **sealed_doc,
+        "quarantined": quarantined_count,
+        "content_sha256": _sha256_text(canonical_json(sealed_doc).decode("utf-8")),
+        "cost_usd": cost_usd,
+        "taint": TAINT_EXTERNAL_WEB,
+    }
 
 
 def _is_grounding_redirect_url(url: str) -> bool:
@@ -1323,4 +1562,1558 @@ class GoogleGroundingAirlockBackend(SearchBackend):
 
     def search(self, query: SearchQuery) -> list[SearchHit]:
         """Execute an airlocked Google Search grounding query and return clean hits."""
+        return list(self.search_with_report(query).hits)
+
+
+@dataclass(frozen=True)
+class AirlockFetchedDocument:
+    """De-contaminated page fetched through Castle Gate KeenableAirlockBackend with SHA-256 receipt."""
+
+    url: str
+    requested_url: str
+    title: str
+    text: str
+    source_backend: str
+    tier: str
+    max_age_hours: int | float
+    index_only: bool
+    content_sha256: str
+    stale: bool | None = None
+    published_at: str = ""
+    cost_usd: float = 0.0
+    credits_remaining: float | None = None
+    taint: str = TAINT_EXTERNAL_WEB
+
+
+def _airlock_http_transport(
+    url: str,
+    body: bytes | None,
+    headers: dict,
+    timeout: float,
+    cancellation: _Cancellation,
+    method: str = "POST",
+) -> bytes:
+    handler = (
+        _HttpsTransport(cancellation) if url.startswith("https://")
+        else _HttpTransport(cancellation)
+    )
+    opener = build_opener(ProxyHandler({}), _NoRedirects(), handler)
+    request = Request(url, data=body, headers=headers, method=method)
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            raw = response.read(_MAX_GROUNDING_RESPONSE_BYTES + 1)
+    except HTTPError as error:
+        with error:
+            code = error.code
+            retry_after = error.headers.get("Retry-After") if error.headers else None
+        err = _AirlockHTTPError(code)
+        err.retry_after = retry_after  # type: ignore[attr-defined]
+        raise err from None
+    if len(raw) > _MAX_GROUNDING_RESPONSE_BYTES:
+        raise RuntimeError("Keenable airlock response exceeded 4 MiB safety cap")
+    return raw
+
+
+def admit_keenable_search_response(
+    reply: dict,
+    *,
+    max_results: int = 8,
+    snippet_max_length: int = 600,
+    site: str | None = None,
+    exclude_domains: tuple[str, ...] = (),
+    published_before: str | None = None,
+    require_dated_for_cutoff: bool = False,
+    clean_query: str = "",
+    cost_usd: float = 0.0,
+    credits_remaining: float | None = None,
+    tier: str = "public",
+    mode: str = "pro",
+    time_machine_fallback: bool = False,
+    extra_secrets: tuple[str, ...] = (),
+    audit: AuditTrail | None = None,
+    stage: str = "research_airlock",
+) -> AirlockAdmissionReport:
+    """De-contaminate a raw Keenable `/v1/search`, `/v1/search/public`, or Time Machine response."""
+    if not isinstance(reply, dict):
+        return AirlockAdmissionReport((), 0, 0, 0, (), ())
+    raw_results = reply.get("results")
+    if not isinstance(raw_results, list) or not raw_results:
+        return AirlockAdmissionReport((), 0, 0, 0, (), ())
+
+    admitted: list[SearchHit] = []
+    quarantined_reasons: list[dict] = []
+    seen_origins: set[str] = set()
+    deduplicated_count = 0
+    default_acquired = utc_now()
+    backend_label = "keenable" if tier == "keyed" else "keenable-public"
+
+    for idx, item in enumerate(raw_results[:50]):
+        raw_material = ""
+        try:
+            if not isinstance(item, dict):
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(audit, stage, idx, "Malformed Keenable result", repr(item)[:512]),
+                )
+                continue
+            raw_uri = item.get("url")
+            raw_title = item.get("title")
+            raw_snippet = item.get("snippet") or item.get("text") or item.get("description") or ""
+            if not isinstance(raw_uri, str) or not raw_uri.strip():
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(audit, stage, idx, "Missing Keenable result URL", repr(raw_uri)[:256]),
+                )
+                continue
+            raw_title_str = raw_title if isinstance(raw_title, str) else ""
+            raw_snippet_str = raw_snippet if isinstance(raw_snippet, str) else ""
+            raw_material = (
+                f"{raw_uri[:_MAX_INBOUND_URI_CHARS]}\n"
+                f"{raw_title_str[:_MAX_INBOUND_TITLE_CHARS]}\n"
+                f"{raw_snippet_str[:_MAX_INBOUND_SUPPORT_CHARS]}"
+            )
+            if (
+                len(raw_uri) > _MAX_INBOUND_URI_CHARS
+                or len(raw_title_str) > _MAX_INBOUND_TITLE_CHARS
+                or len(raw_snippet_str) > _MAX_INBOUND_SUPPORT_CHARS
+            ):
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(audit, stage, idx, "Oversized Keenable result field", raw_material),
+                )
+                continue
+            if _has_surrogate(raw_uri) or _has_surrogate(raw_title_str) or _has_surrogate(raw_snippet_str):
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(audit, stage, idx, "Invalid Unicode surrogate in Keenable result", raw_material),
+                )
+                continue
+
+            clean_url = _sanitize_remote_url(raw_uri)
+            url_host = (urlsplit(clean_url).hostname or "").rstrip(".").lower() if clean_url else ""
+            if (
+                clean_url is None
+                or not url_host
+                or OutboundFirewall._private_host(url_host)
+                or inspect_source_url(clean_url) is not None
+            ):
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(audit, stage, idx, "Unsafe or private Keenable result URL", raw_material),
+                )
+                continue
+
+            if not _host_matches_site(clean_url, False, site):
+                continue
+            if _host_excluded(clean_url, False, exclude_domains):
+                continue
+
+            if _contains_leaked_secret_or_canary(raw_material, extra_secrets):
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(audit, stage, idx, "Secret or canary token in Keenable result", raw_material),
+                )
+                continue
+
+            raw_title_check = inspect_untrusted_text(f"keenable_title_raw_{idx}", raw_title_str)
+            raw_snip_check = inspect_untrusted_text(f"keenable_snippet_raw_{idx}", raw_snippet_str)
+            if raw_title_check.status == "QUARANTINED" or raw_snip_check.status == "QUARANTINED":
+                reasons = raw_title_check.findings + raw_snip_check.findings
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(
+                        audit, stage, idx, f"Quarantined Keenable raw text: {'; '.join(reasons)}", raw_material,
+                    ),
+                )
+                continue
+
+            plain_title = _strip_to_plain_text(raw_title_check.sanitized_text)
+            plain_snippet = _strip_to_plain_text(raw_snip_check.sanitized_text)
+            snippet_source = plain_snippet or plain_title
+            if not snippet_source:
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(audit, stage, idx, "Empty Keenable title and snippet", raw_material),
+                )
+                continue
+
+            if _contains_leaked_secret_or_canary(f"{plain_title}\n{snippet_source}", extra_secrets):
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(audit, stage, idx, "Secret or canary in stripped Keenable result", raw_material),
+                )
+                continue
+
+            title_plain_check = inspect_untrusted_text(f"keenable_title_{idx}", plain_title)
+            snip_plain_check = inspect_untrusted_text(f"keenable_snippet_{idx}", snippet_source)
+            if title_plain_check.status == "QUARANTINED" or snip_plain_check.status == "QUARANTINED":
+                reasons = title_plain_check.findings + snip_plain_check.findings
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(
+                        audit, stage, idx, f"Quarantined Keenable plain text: {'; '.join(reasons)}", raw_material,
+                    ),
+                )
+                continue
+
+            raw_integrity = inspect_data_integrity(
+                f"keenable_raw_{idx}",
+                f"{raw_title_str}\n{raw_snippet_str}".encode("utf-8"),
+                f"keenable_raw_{idx}.txt",
+            )
+            if not raw_integrity.ok:
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(
+                        audit, stage, idx, f"Data integrity quarantine: {'; '.join(raw_integrity.anomalies)}", raw_material,
+                    ),
+                )
+                continue
+
+            combined_plain = f"{title_plain_check.sanitized_text}\n{snip_plain_check.sanitized_text}".strip()
+            integrity = inspect_data_integrity(
+                f"keenable_hit_{idx}",
+                combined_plain.encode("utf-8"),
+                f"keenable_hit_{idx}.txt",
+            )
+            if not integrity.ok:
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(
+                        audit, stage, idx, f"Data integrity quarantine: {'; '.join(integrity.anomalies)}", raw_material,
+                    ),
+                )
+                continue
+
+            raw_pub = item.get("published_at")
+            raw_acq = item.get("acquired_at")
+            clean_pub = _sanitize_date_field("" if raw_pub is None else (raw_pub if isinstance(raw_pub, str) else "\x00"))
+            clean_acq = _sanitize_date_field("" if raw_acq is None else (raw_acq if isinstance(raw_acq, str) else "\x00"))
+            if clean_pub is None or clean_acq is None:
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(audit, stage, idx, "Quarantined non-ISO Keenable date metadata", raw_material),
+                )
+                continue
+
+            if not _hit_passes_cutoff(clean_pub, published_before, require_dated=require_dated_for_cutoff):
+                continue
+
+            origin_id = canonical_origin_id(SimpleNamespace(url=clean_url))
+            if origin_id in seen_origins:
+                deduplicated_count += 1
+                continue
+            seen_origins.add(origin_id)
+
+            clean_title = (
+                title_plain_check.sanitized_text.strip() or url_host or "Web Source"
+            )[:_MAX_ADMITTED_TITLE_CHARS]
+            clean_snippet = snip_plain_check.sanitized_text.strip()[:snippet_max_length]
+            if _contains_leaked_secret_or_canary(f"{clean_title}\n{clean_snippet}", extra_secrets):
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(audit, stage, idx, "Secret or canary in final admitted Keenable result", raw_material),
+                )
+                continue
+            content_sha256 = _sha256_text(f"{clean_url}\n{clean_title}\n{clean_snippet}")
+            metadata: dict = {
+                "taint": TAINT_EXTERNAL_WEB,
+                "origin_id": origin_id,
+                "content_sha256": content_sha256,
+                "keenable_tier": tier,
+                "keenable_mode": mode,
+                "time_machine_fallback": bool(time_machine_fallback),
+            }
+            if credits_remaining is not None:
+                metadata["credits_remaining"] = credits_remaining
+
+            admitted.append(
+                SearchHit(
+                    title=clean_title,
+                    url=clean_url,
+                    snippet=clean_snippet,
+                    published_at=clean_pub,
+                    acquired_at=clean_acq or default_acquired,
+                    source_backend=backend_label,
+                    cost_usd=cost_usd,
+                    metadata=metadata,
+                )
+            )
+            if len(admitted) >= max_results:
+                break
+        except (ValueError, TypeError, UnicodeError, RecursionError):
+            quarantined_reasons.append(
+                _record_inbound_quarantine(
+                    audit, stage, idx, "Malformed or unparseable Keenable result", raw_material or repr(item)[:256],
+                ),
+            )
+            continue
+
+    # P2-9: Never echo untrusted remote reply["query"]; record only locally validated clean_query.
+    web_queries = (clean_query,) if clean_query else ()
+    return AirlockAdmissionReport(
+        hits=tuple(admitted),
+        admitted_count=len(admitted),
+        quarantined_count=len(quarantined_reasons),
+        deduplicated_count=deduplicated_count,
+        web_search_queries=web_queries,
+        quarantined_reasons=tuple(quarantined_reasons),
+    )
+
+
+class KeenableAirlockBackend(SearchBackend):
+    """Castle Gate airlocked Keenable backend with auto-keyed -> $0.00 public fallback & Index-Only fetch."""
+
+    name = "keenable-airlock"
+
+    def __init__(
+        self,
+        *,
+        api_key: str | None = None,
+        key_file: str | None = None,
+        env_file=None,
+        workspace_root=None,
+        env: dict[str, str] | None = None,
+        allow_public_fallback: bool = True,
+        base_url: str = _KEENABLE_API_BASE,
+        budget: BudgetController | None = None,
+        killswitch: KillSwitch | None = None,
+        audit: AuditTrail | None = None,
+        timeout_sec: float = 25.0,
+        allowed_domains: frozenset[str] | None = None,
+        transport=None,
+    ):
+        if not math.isfinite(timeout_sec) or timeout_sec <= 0:
+            raise ValueError("timeout_sec must be finite and positive")
+
+        if api_key is not None:
+            resolved_key = api_key.strip()
+        else:
+            from frontier.research.keenable import load_keenable_api_key
+
+            # P2-3: Never swallow misconfigured key-file/permission/char errors; fall back ONLY when no key is configured.
+            resolved_key = load_keenable_api_key(
+                key_file=key_file,
+                env_file=env_file,
+                workspace_root=workspace_root,
+                env=env,
+            )
+
+        if resolved_key:
+            if not _KEENABLE_KEY_RE.fullmatch(resolved_key):
+                raise ValueError("KEENABLE_API_KEY contains invalid header characters")
+            self.tier = "keyed"
+        elif allow_public_fallback:
+            self.tier = "public"
+        else:
+            raise ValueError("KEENABLE_API_KEY is required when allow_public_fallback=False")
+
+        self._api_key = resolved_key
+        cleaned_base = (base_url or _KEENABLE_API_BASE).strip().rstrip("/")
+        parsed = urlsplit(cleaned_base)
+        host = (parsed.hostname or "").rstrip(".").lower()
+        if parsed.scheme == "http" and host not in {"127.0.0.1", "localhost"}:
+            raise ValueError("Plain HTTP Keenable origin is permitted only on loopback")
+        if parsed.scheme not in {"http", "https"} or not host:
+            raise ValueError("Invalid Keenable base_url")
+
+        self.base_url = cleaned_base
+        self.budget = budget
+        self.killswitch = killswitch
+        self.audit = audit
+        self.timeout_sec = float(timeout_sec)
+        self._transport = transport or _airlock_http_transport
+        domains = set(allowed_domains or frozenset({"api.keenable.ai"}))
+        if host in {"127.0.0.1", "localhost"}:
+            domains.add(host)
+        self.firewall = OutboundFirewall(frozenset(domains))
+        self.last_report: AirlockAdmissionReport | None = None
+        self.last_usage: dict = {"cost_usd": 0.0, "credits_remaining": None, "credits_used": None, "sku": "", "paid": None}
+
+    @property
+    def _extra_secrets(self) -> tuple[str, ...]:
+        return (self._api_key,) if self._api_key else ()
+
+    def _headers(self, *, has_body: bool) -> dict[str, str]:
+        headers = {"Accept": "application/json"}
+        if has_body:
+            headers["Content-Type"] = "application/json"
+        if self.tier == "keyed":
+            headers["X-API-Key"] = self._api_key
+        else:
+            headers["X-Keenable-Title"] = _KEENABLE_PUBLIC_TITLE
+        return headers
+
+    def _execute_cancellable(
+        self,
+        url: str,
+        encoded: bytes | None,
+        headers: dict,
+        checkpoint,
+        cancellation: _Cancellation,
+        *,
+        method: str = "POST",
+    ) -> bytes:
+        started = time.monotonic()
+        result: Queue = Queue(maxsize=1)
+
+        def worker():
+            try:
+                if self.killswitch is not None:
+                    self.killswitch.assert_alive("research_airlock", "Keenable airlock request", since=checkpoint)
+                # P2-5: Require strict 6-arg transport signature; never catch TypeError & resend.
+                raw = self._transport(url, encoded, headers, self.timeout_sec, cancellation, method)
+                result.put((True, raw))
+            except Exception as error:
+                result.put((False, error))
+
+        thread = threading.Thread(target=worker, name="frontier-keenable-airlock", daemon=True)
+        thread.start()
+        try:
+            while True:
+                if self.killswitch is not None:
+                    self.killswitch.assert_alive("research_airlock", "Keenable airlock request", since=checkpoint)
+                remaining = started + self.timeout_sec - time.monotonic()
+                if remaining <= 0:
+                    raise RuntimeError("Keenable airlock request exceeded timeout")
+                try:
+                    ok, value = result.get(timeout=min(_AIRLOCK_POLL_SECONDS, remaining))
+                except Empty:
+                    continue
+                if self.killswitch is not None:
+                    self.killswitch.assert_alive("research_airlock", "Keenable airlock request", since=checkpoint)
+                if ok:
+                    return value
+                if isinstance(value, _AirlockHTTPError):
+                    raise value
+                if isinstance(value, RuntimeError):
+                    raise RuntimeError(redact_secrets(str(value), extra_secrets=self._extra_secrets)) from None
+                raise RuntimeError("Keenable airlock transport failed") from None
+        finally:
+            cancellation.cancel()
+
+    def _sleep_cancellable(self, seconds: float, stage: str, checkpoint) -> None:
+        """P2-6: Slice retry sleeps to <= 50ms chunks checking KillSwitch on every slice."""
+        deadline = time.monotonic() + max(0.0, seconds)
+        while True:
+            if self.killswitch is not None:
+                self.killswitch.assert_alive(stage, "Keenable retry wait", since=checkpoint)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            time.sleep(min(_AIRLOCK_POLL_SECONDS, remaining))
+
+    def _request_json(
+        self,
+        method: str,
+        path: str,
+        body: dict | None = None,
+        *,
+        stage: str = "research_airlock",
+        query_sha256: str = "",
+        estimated_cost_usd: float = _KEENABLE_ESTIMATED_CALL_COST_USD,
+    ) -> tuple[dict, float]:
+        url = f"{self.base_url}{path}"
+        encoded = canonical_json(body) if body is not None else None
+        headers = self._headers(has_body=encoded is not None)
+        decision = self.firewall.check_outbound(
+            url,
+            payload=encoded.decode("utf-8") if encoded is not None else "",
+            headers=headers,
+        )
+        if not decision.allowed:
+            raise FirewallBlocked(decision.reason)
+
+        checkpoint = None
+        if self.killswitch is not None:
+            checkpoint = self.killswitch.checkpoint(stage, f"Keenable {method} {path}")
+            self.killswitch.assert_alive(stage, f"Keenable {method} {path}", since=checkpoint)
+
+        def _run_paid_or_public() -> tuple[dict, float]:
+            if self.tier == "keyed" and self.budget is not None and estimated_cost_usd > 0:
+                self.budget.preflight_external_cost(stage, estimated_cost_usd, audit=self.audit)
+
+            for attempt in range(2):
+                cancellation = _Cancellation()
+                dispatched = False
+                try:
+                    if self.audit is not None:
+                        self.audit.append(
+                            stage,
+                            "outbound_allowed",
+                            "airlock",
+                            {
+                                "host": urlsplit(url).hostname or "api.keenable.ai",
+                                "path": path,
+                                "tier": self.tier,
+                                "query_sha256": query_sha256,
+                            },
+                        )
+                    dispatched = True
+                    raw = self._execute_cancellable(url, encoded, headers, checkpoint, cancellation, method=method)
+                except _AirlockHTTPError as error:
+                    if error.status == 402:
+                        raise RuntimeError("Keenable API returned HTTP 402 Payment Required (fail-closed, 0 retries)") from None
+                    if error.status == 429 and attempt == 0:
+                        retry_hdr = getattr(error, "retry_after", None) or "1"
+                        try:
+                            delay = min(5.0, max(0.0, float(retry_hdr)))
+                        except ValueError:
+                            delay = 1.0
+                        if delay > 0:
+                            self._sleep_cancellable(delay, stage, checkpoint)
+                        continue
+                    if error.status not in _KEENABLE_UNBILLED_STATUSES and self.tier == "keyed" and self.budget is not None and estimated_cost_usd > 0:
+                        self.budget.record_external_cost(stage, "keenable", estimated_cost_usd, self.audit, detail=f"{path}:http_{error.status}")
+                    raise RuntimeError(f"Keenable API returned HTTP {error.status}") from None
+                except Exception:
+                    if self.tier == "keyed" and self.budget is not None and estimated_cost_usd > 0 and (dispatched or cancellation.dispatched):
+                        self.budget.record_external_cost(stage, "keenable", estimated_cost_usd, self.audit, detail=f"{path}:unsettled")
+                    raise
+                finally:
+                    cancellation.cancel()
+
+                try:
+                    parsed = strict_json(raw)
+                except ValueError:
+                    if self.tier == "keyed" and self.budget is not None and estimated_cost_usd > 0:
+                        self.budget.record_external_cost(stage, "keenable", estimated_cost_usd, self.audit, detail=f"{path}:malformed_json")
+                    raise
+                if not isinstance(parsed, dict):
+                    if self.tier == "keyed" and self.budget is not None and estimated_cost_usd > 0:
+                        self.budget.record_external_cost(stage, "keenable", estimated_cost_usd, self.audit, detail=f"{path}:non_dict")
+                    raise ValueError("Invalid Keenable JSON response")
+
+                usage = _aggregate_keenable_usage(parsed)
+                if self.tier == "keyed" and (usage["invalid_cost"] or usage["cost_usd"] is None):
+                    if self.budget is not None and estimated_cost_usd > 0:
+                        self.budget.record_external_cost(stage, "keenable", estimated_cost_usd, self.audit, detail=f"{path}:invalid_usage")
+                    raise ValueError("Invalid Keenable usage cost metadata")
+                self.last_usage = usage
+                cost = float(usage["cost_usd"] or 0.0) if self.tier == "keyed" else 0.0
+                if self.tier == "keyed" and self.budget is not None and cost > 0:
+                    self.budget.record_external_cost(stage, "keenable", cost, self.audit, detail=path)
+                return parsed, cost
+            raise RuntimeError("Keenable API retries exhausted")
+
+        if self.tier == "keyed" and self.budget is not None:
+            with self.budget.paid_request_lock():
+                return _run_paid_or_public()
+        return _run_paid_or_public()
+
+    def search_with_report(
+        self,
+        query: SearchQuery | UserQuery,
+        *,
+        as_of_date: str | None = None,
+        mode: str | None = None,
+        untrusted_context: object = None,
+        private_context: object = None,
+        subscription_context: object = None,
+    ) -> AirlockAdmissionReport:
+        """Execute one airlocked Keenable search (keyed or $0.00 public) and return the admission report."""
+        if isinstance(query, UserQuery):
+            user_q: object = query
+            max_results = 8
+            snippet_max_length = 600
+            site = query.site
+            exclude_domains = query.exclude_domains
+            published_after = query.published_after
+            published_before = query.published_before
+            effective_as_of = as_of_date
+            effective_mode = _normalize_keenable_mode(mode or "pro")
+        elif isinstance(query, SearchQuery):
+            user_q = query.query
+            max_results = query.max_results
+            snippet_max_length = query.snippet_max_length
+            site = query.site
+            exclude_domains = query.exclude_domains
+            published_after = query.published_after
+            published_before = query.published_before
+            effective_as_of = as_of_date or query.as_of_date
+            effective_mode = _normalize_keenable_mode(mode or query.mode)
+        else:
+            user_q = query
+            max_results = 8
+            snippet_max_length = 600
+            site = None
+            exclude_domains = ()
+            published_after = None
+            published_before = None
+            effective_as_of = as_of_date
+            effective_mode = _normalize_keenable_mode(mode or "pro")
+
+        cutoff: str | None = None
+        if effective_as_of:
+            try:
+                cutoff = validate_iso_date(effective_as_of, "as_of_date")
+            except ValueError as exc:
+                raise AirlockViolation(f"Airlock rejected as_of_date: {exc}") from None
+
+        airlock_query = validate_outbound_query(
+            user_q,  # type: ignore[arg-type]
+            max_results=max_results,
+            snippet_max_length=snippet_max_length,
+            site=site,
+            exclude_domains=exclude_domains,
+            published_after=published_after,
+            published_before=published_before,
+            untrusted_context=untrusted_context,
+            private_context=private_context,
+            subscription_context=subscription_context,
+            extra_secrets=self._extra_secrets,
+            audit=self.audit,
+        )
+
+        # P1-7: Enforce min(published_before, cutoff) and reject published_after > cutoff!
+        effective_before = _effective_before_cutoff(airlock_query.published_before, cutoff)
+        if airlock_query.published_after and effective_before and airlock_query.published_after > effective_before:
+            raise AirlockViolation("Airlock rejected inverted date range (published_after > as_of_date/published_before)")
+
+        payload: dict = {
+            "query": airlock_query.clean_query,
+            "mode": effective_mode,
+            "max_results": airlock_query.max_results,
+            "snippet_max_length": airlock_query.snippet_max_length,
+        }
+        if airlock_query.site:
+            payload["site"] = airlock_query.site
+        if airlock_query.exclude_domains:
+            payload["exclude_domains"] = list(airlock_query.exclude_domains)
+        if airlock_query.published_after:
+            payload["published_after"] = airlock_query.published_after
+        if effective_before:
+            payload["published_before"] = effective_before
+
+        tm_fallback = False
+        if self.tier == "keyed":
+            if cutoff:
+                tm_payload = dict(payload, as_of=cutoff)
+                try:
+                    reply, cost = self._request_json(
+                        "POST", "/v1/time-machine/search", tm_payload, query_sha256=airlock_query.query_sha256,
+                    )
+                except RuntimeError as error:
+                    if "HTTP 403" in str(error) or "HTTP 404" in str(error) or "HTTP 501" in str(error):
+                        tm_fallback = True
+                        fb_payload = dict(payload, published_before=effective_before)
+                        reply, cost = self._request_json(
+                            "POST", "/v1/search", fb_payload, query_sha256=airlock_query.query_sha256,
+                        )
+                    else:
+                        raise
+            else:
+                reply, cost = self._request_json(
+                    "POST", "/v1/search", payload, query_sha256=airlock_query.query_sha256,
+                )
+        else:
+            if cutoff:
+                payload["published_before"] = effective_before
+                tm_fallback = True
+            reply, cost = self._request_json(
+                "POST", "/v1/search/public", payload, query_sha256=airlock_query.query_sha256,
+            )
+
+        report = admit_keenable_search_response(
+            reply,
+            max_results=airlock_query.max_results,
+            snippet_max_length=airlock_query.snippet_max_length,
+            site=airlock_query.site,
+            exclude_domains=airlock_query.exclude_domains,
+            published_before=effective_before,
+            require_dated_for_cutoff=bool(cutoff and tm_fallback),
+            clean_query=airlock_query.clean_query,
+            cost_usd=cost,
+            credits_remaining=self.last_usage.get("credits_remaining"),
+            tier=self.tier,
+            mode=effective_mode,
+            time_machine_fallback=tm_fallback,
+            extra_secrets=self._extra_secrets,
+            audit=self.audit,
+        )
+        self.last_report = report
+        return report
+
+    def search(self, query: SearchQuery) -> list[SearchHit]:
+        """Execute an airlocked Keenable search and return de-contaminated hits."""
+        return list(self.search_with_report(query).hits)
+
+    def fetch_with_receipt(
+        self,
+        url: str,
+        *,
+        max_age_hours: int | float = -1,
+        allow_live_fetch: bool = False,
+        max_chars: int = 50000,
+        untrusted_context: object = None,
+        private_context: object = None,
+        subscription_context: object = None,
+    ) -> AirlockFetchedDocument:
+        """Fetch a page via Keenable using Index-Only mode (`max_age_hours=-1`) by default to eliminate SSRF."""
+        if untrusted_context or private_context or subscription_context:
+            raise AirlockViolation("Airlock blocked fetch carrying untrusted, private, or subscription taint context")
+        if not isinstance(url, str) or not url.strip() or len(url) > _MAX_INBOUND_URI_CHARS or _has_surrogate(url):
+            raise AirlockViolation("Airlock rejected malformed target URL for fetch")
+        if _contains_leaked_secret_or_canary(url, self._extra_secrets):
+            raise AirlockViolation("Airlock blocked secret or canary token in fetch target URL")
+        clean_url = _sanitize_remote_url(url)
+        host = (urlsplit(clean_url).hostname or "").rstrip(".").lower() if clean_url else ""
+        if (
+            clean_url is None
+            or not host
+            or OutboundFirewall._private_host(host)
+            or inspect_source_url(clean_url) is not None
+        ):
+            raise AirlockViolation("Airlock blocked unsafe or private target URL for fetch")
+
+        try:
+            validated_age = _validate_keenable_max_age_hours(max_age_hours)
+        except ValueError as exc:
+            raise AirlockViolation(str(exc)) from None
+        # P2-7: Require explicit allow_live_fetch=True opt-in to leave Index-Only mode!
+        if validated_age != -1 and not allow_live_fetch:
+            raise AirlockViolation(
+                "Airlock enforces Index-Only fetch (max_age_hours=-1) by default; pass allow_live_fetch=True to permit live origin fetch"
+            )
+        if type(max_chars) is not int or not (1 <= max_chars <= 200_000):
+            raise AirlockViolation("Airlock max_chars must be an integer between 1 and 200000")
+
+        body = {
+            "urls": [clean_url],
+            "retrieval": {"max_age_hours": validated_age},
+            "content": {"max_chars": max_chars},
+        }
+        path = "/v1/fetch" if self.tier == "keyed" else "/v1/fetch/public"
+        url_sha = _sha256_text(clean_url)
+        data, cost = self._request_json("POST", path, body, query_sha256=url_sha)
+
+        results = data.get("results")
+        if isinstance(results, list):
+            if not results or not isinstance(results[0], dict):
+                raise RuntimeError("Keenable fetch failed: empty_results")
+            item = results[0]
+        elif isinstance(data, dict) and any(k in data for k in ("content", "markdown", "text", "error")):
+            item = data
+        else:
+            raise RuntimeError("Keenable fetch failed: malformed_response")
+
+        # P1-4: Never echo raw untrusted item["error"] text in exceptions or audit reason!
+        if item.get("error"):
+            safe_code = _safe_fetch_error_code(item["error"])
+            _record_inbound_quarantine(
+                self.audit, "research_airlock", 0, f"Keenable fetch error: {safe_code}", f"{clean_url}\n{str(item['error'])[:512]}",
+            )
+            raise RuntimeError(f"Keenable fetch failed: {safe_code}")
+
+        returned_raw = str(item.get("url") or clean_url)
+        returned_url = _sanitize_remote_url(returned_raw)
+        ret_host = (urlsplit(returned_url).hostname or "").rstrip(".").lower() if returned_url else ""
+        if (
+            returned_url is None
+            or not ret_host
+            or OutboundFirewall._private_host(ret_host)
+            or inspect_source_url(returned_url) is not None
+            or _contains_leaked_secret_or_canary(returned_raw, self._extra_secrets)
+        ):
+            _record_inbound_quarantine(self.audit, "research_airlock", 0, "Unsafe returned fetch URL", returned_raw[:512])
+            raise AirlockViolation("Returned fetch URL failed Castle Gate URL validation")
+
+        raw_title = item.get("title") if isinstance(item.get("title"), str) else ""
+        raw_content = item.get("content") if isinstance(item.get("content"), str) else (
+            item.get("markdown") if isinstance(item.get("markdown"), str) else (
+                item.get("text") if isinstance(item.get("text"), str) else ""
+            )
+        )
+        if not raw_content.strip():
+            _record_inbound_quarantine(self.audit, "research_airlock", 0, "Empty fetched page content", clean_url)
+            raise ValueError("Fetched page content was empty")
+        if len(raw_title) > _MAX_INBOUND_TITLE_CHARS or len(raw_content) > 500_000:
+            _record_inbound_quarantine(self.audit, "research_airlock", 0, "Oversized fetched page", clean_url)
+            raise ValueError("Fetched page exceeded Castle Gate size limit")
+        if _has_surrogate(raw_title) or _has_surrogate(raw_content):
+            _record_inbound_quarantine(self.audit, "research_airlock", 0, "Invalid Unicode surrogate in fetched page", clean_url)
+            raise ValueError("Fetched page contained invalid Unicode surrogate")
+
+        combined_raw = f"{raw_title}\n{raw_content}"
+        if _contains_leaked_secret_or_canary(combined_raw, self._extra_secrets):
+            _record_inbound_quarantine(self.audit, "research_airlock", 0, "Secret or canary in fetched page", combined_raw[:1024])
+            raise ValueError("Fetched page quarantined: secret or canary token detected")
+
+        title_raw_chk = inspect_untrusted_text("keenable_airlock_fetch_title_raw", raw_title)
+        body_raw_chk = inspect_untrusted_text("keenable_airlock_fetch_raw", raw_content)
+        if title_raw_chk.status == "QUARANTINED" or body_raw_chk.status == "QUARANTINED":
+            reasons = title_raw_chk.findings + body_raw_chk.findings
+            _record_inbound_quarantine(self.audit, "research_airlock", 0, f"Quarantined fetch: {'; '.join(reasons)}", combined_raw[:1024])
+            raise ValueError(f"Fetched page quarantined by untrusted text guardrail: {'; '.join(reasons)}")
+
+        # P1-1 & P2-8: Strip HTML/comments preserving lines, cap to max_chars locally, and re-inspect FINAL text!
+        stripped_title = _strip_to_plain_text(title_raw_chk.sanitized_text)[:_MAX_ADMITTED_TITLE_CHARS]
+        stripped_body = _strip_to_plain_lines(body_raw_chk.sanitized_text)[:max_chars].strip()
+        if not stripped_body:
+            _record_inbound_quarantine(self.audit, "research_airlock", 0, "Empty fetched page after HTML strip", clean_url)
+            raise ValueError("Fetched page was empty after HTML de-contamination")
+
+        combined_stripped = f"{stripped_title}\n{stripped_body}"
+        if _contains_leaked_secret_or_canary(combined_stripped, self._extra_secrets):
+            _record_inbound_quarantine(self.audit, "research_airlock", 0, "Secret or canary after HTML strip", combined_stripped[:1024])
+            raise ValueError("Fetched page quarantined: secret or canary token detected after HTML de-contamination")
+
+        title_plain_chk = inspect_untrusted_text("keenable_airlock_fetch_title_plain", stripped_title)
+        body_plain_chk = inspect_untrusted_text("keenable_airlock_fetch_plain", stripped_body)
+        if title_plain_chk.status == "QUARANTINED" or body_plain_chk.status == "QUARANTINED":
+            reasons = title_plain_chk.findings + body_plain_chk.findings
+            _record_inbound_quarantine(
+                self.audit, "research_airlock", 0,
+                f"Quarantined stripped fetch: {'; '.join(reasons)}",
+                combined_stripped[:1024],
+            )
+            raise ValueError("Fetched page quarantined after HTML de-contamination")
+
+        raw_integrity = inspect_data_integrity("keenable_airlock_fetch_raw", combined_raw.encode("utf-8"), "fetched_raw.txt")
+        final_integrity = inspect_data_integrity(
+            "keenable_airlock_fetch_plain",
+            f"{title_plain_chk.sanitized_text}\n{body_plain_chk.sanitized_text}".encode("utf-8"),
+            "fetched_page.txt",
+        )
+        if not raw_integrity.ok or not final_integrity.ok:
+            anomalies = raw_integrity.anomalies + final_integrity.anomalies
+            _record_inbound_quarantine(
+                self.audit, "research_airlock", 0,
+                f"Data integrity quarantine: {'; '.join(anomalies)}",
+                combined_raw[:1024],
+            )
+            raise ValueError("Fetched page failed data integrity inspection")
+
+        raw_pub = item.get("published_at")
+        clean_pub = _sanitize_date_field("" if raw_pub is None else (raw_pub if isinstance(raw_pub, str) else "\x00"))
+        if clean_pub is None:
+            _record_inbound_quarantine(self.audit, "research_airlock", 0, "Quarantined non-ISO fetched published_at", str(raw_pub)[:256])
+            raise ValueError("Fetched page contained invalid published_at metadata")
+
+        admitted_title = (title_plain_chk.sanitized_text.strip() or ret_host)[:_MAX_ADMITTED_TITLE_CHARS]
+        admitted_text = body_plain_chk.sanitized_text.strip()[:max_chars]
+        if _contains_leaked_secret_or_canary(f"{admitted_title}\n{admitted_text}", self._extra_secrets):
+            _record_inbound_quarantine(self.audit, "research_airlock", 0, "Secret or canary in final admitted fetch", combined_stripped[:1024])
+            raise ValueError("Fetched page quarantined: secret or canary token detected in final output")
+        content_sha256 = _sha256_text(admitted_text)
+        index_only = validated_age == -1
+        stale = item.get("stale") if isinstance(item.get("stale"), bool) else None
+
+        if self.audit is not None:
+            self.audit.append(
+                "research_airlock",
+                "airlock_fetch_admitted",
+                "airlock",
+                {
+                    "url": returned_url,
+                    "tier": self.tier,
+                    "index_only": index_only,
+                    "allow_live_fetch": bool(allow_live_fetch),
+                    "max_age_hours": validated_age,
+                    "content_sha256": content_sha256,
+                    "chars": len(admitted_text),
+                },
+            )
+
+        return AirlockFetchedDocument(
+            url=returned_url,
+            requested_url=clean_url,
+            title=admitted_title,
+            text=admitted_text,
+            source_backend="keenable" if self.tier == "keyed" else "keenable-public",
+            tier=self.tier,
+            max_age_hours=validated_age,
+            index_only=index_only,
+            content_sha256=content_sha256,
+            stale=stale,
+            published_at=clean_pub,
+            cost_usd=cost,
+            credits_remaining=self.last_usage.get("credits_remaining"),
+            taint=TAINT_EXTERNAL_WEB,
+        )
+
+    def _sanitize_monitor_summary(self, item: dict) -> dict | None:
+        if not isinstance(item, dict):
+            return None
+        raw_id = item.get("id")
+        if (
+            not isinstance(raw_id, str)
+            or not _KEENABLE_MONITOR_ID_RE.fullmatch(raw_id)
+            or _contains_leaked_secret_or_canary(raw_id, self._extra_secrets)
+        ):
+            return None
+        m_type = str(item.get("type") or "").strip().lower()
+        if m_type not in {"search", "page"}:
+            return None
+        status = str(item.get("status") or "").strip().lower()
+        if status not in _MONITOR_STATUSES:
+            status = ""
+        raw_name = item.get("name") if isinstance(item.get("name"), str) else ""
+        clean_name = ""
+        if raw_name.strip():
+            if not _contains_leaked_secret_or_canary(raw_name, self._extra_secrets):
+                chk = inspect_untrusted_text("monitor_meta_name", _strip_to_plain_text(raw_name)[:200])
+                if chk.status != "QUARANTINED" and not _contains_leaked_secret_or_canary(chk.sanitized_text, self._extra_secrets):
+                    clean_name = chk.sanitized_text.strip()
+        return {
+            "id": raw_id,
+            "type": m_type,
+            "status": status,
+            "name": clean_name,
+            "taint": TAINT_EXTERNAL_WEB,
+        }
+
+    def create_monitor(
+        self,
+        *,
+        monitor_type: str = "search",
+        name: str | None = None,
+        query: UserQuery | None = None,
+        url: str | None = None,
+        watch_for: str | None = None,
+        sensitivity: str = "meaningful",
+        max_results: int = 10,
+        schedule: dict | None = None,
+        untrusted_context: object = None,
+        private_context: object = None,
+        subscription_context: object = None,
+    ) -> dict:
+        """Create a keyed Keenable search or page monitor through the Castle Gate outbound airlock."""
+        if self.tier != "keyed":
+            raise AirlockViolation("Keenable Monitors require a keyed API session")
+        if untrusted_context or private_context or subscription_context:
+            raise AirlockViolation("Airlock blocked monitor creation carrying untrusted, private, or subscription taint")
+        if monitor_type not in {"search", "page"}:
+            raise AirlockViolation("monitor_type must be 'search' or 'page'")
+
+        body: dict = {"type": monitor_type}
+        if name is not None:
+            if not isinstance(name, str) or not name.strip() or len(name) > 200:
+                raise AirlockViolation("Airlock rejected invalid monitor name")
+            aq_name = validate_outbound_query(
+                UserQuery(name),
+                extra_secrets=self._extra_secrets,
+                audit=self.audit,
+                stage="research_monitors",
+            )
+            body["name"] = aq_name.clean_query[:200]
+
+        if monitor_type == "search":
+            if not isinstance(query, UserQuery):
+                raise AirlockViolation("Search monitor query must be a UserQuery")
+            if query.published_after or query.published_before:
+                raise AirlockViolation("Keenable search monitors do not support published_after/published_before filters")
+            aq = validate_outbound_query(
+                query,
+                max_results=max(1, min(50, int(max_results))),
+                extra_secrets=self._extra_secrets,
+                audit=self.audit,
+                stage="research_monitors",
+            )
+            search_obj: dict = {"query": aq.clean_query, "max_results": aq.max_results}
+            if aq.site:
+                search_obj["include_domains"] = [aq.site]
+            if aq.exclude_domains:
+                search_obj["exclude_domains"] = list(aq.exclude_domains)
+            body["search"] = search_obj
+            q_sha = aq.query_sha256
+        else:
+            if not isinstance(url, str) or not url.strip() or len(url) > _MAX_INBOUND_URI_CHARS or _has_surrogate(url):
+                raise AirlockViolation("Page monitor requires a valid target URL")
+            if _contains_leaked_secret_or_canary(url, self._extra_secrets):
+                raise AirlockViolation("Airlock blocked secret or canary token in page monitor URL")
+            clean_url = _sanitize_remote_url(url)
+            host = (urlsplit(clean_url).hostname or "").rstrip(".").lower() if clean_url else ""
+            if (
+                clean_url is None
+                or not host
+                or OutboundFirewall._private_host(host)
+                or inspect_source_url(clean_url) is not None
+            ):
+                raise AirlockViolation("Airlock blocked unsafe or private page monitor URL")
+            if sensitivity not in {"meaningful", "any"}:
+                raise AirlockViolation("sensitivity must be 'meaningful' or 'any'")
+            page_obj: dict = {"url": clean_url, "sensitivity": sensitivity}
+            if watch_for is not None:
+                if not isinstance(watch_for, str) or not watch_for.strip():
+                    raise AirlockViolation("Airlock rejected invalid monitor watch_for directive")
+                aq_wf = validate_outbound_query(
+                    UserQuery(watch_for),
+                    extra_secrets=self._extra_secrets,
+                    audit=self.audit,
+                    stage="research_monitors",
+                )
+                page_obj["watch_for"] = aq_wf.clean_query
+            body["page"] = page_obj
+            q_sha = _sha256_text(clean_url)
+
+        if schedule is not None:
+            if not isinstance(schedule, dict) or not set(schedule.keys()).issubset({"type", "value", "timezone"}):
+                raise AirlockViolation("Airlock rejected unsupported monitor schedule keys")
+            s_type = schedule.get("type")
+            if not isinstance(s_type, str) or s_type not in _MONITOR_SCHEDULE_TYPES:
+                raise AirlockViolation("Airlock rejected invalid monitor schedule type")
+            clean_sched: dict = {"type": s_type}
+            for s_key in ("value", "timezone"):
+                if s_key in schedule and schedule[s_key] is not None:
+                    s_val = schedule[s_key]
+                    if not isinstance(s_val, str) or not _MONITOR_SCHEDULE_VAL_RE.fullmatch(s_val):
+                        raise AirlockViolation(f"Airlock rejected invalid monitor schedule {s_key}")
+                    clean_sched[s_key] = s_val
+            body["schedule"] = clean_sched
+
+        data, _ = self._request_json("POST", "/v1/monitors", body, stage="research_monitors", query_sha256=q_sha)
+        sanitized = self._sanitize_monitor_summary(data)
+        if sanitized is None:
+            raise ValueError("Invalid Keenable monitor creation response")
+        return sanitized
+
+    def list_monitors(self) -> list[dict]:
+        """List keyed Keenable monitors (read-only, allowlisted & sanitized)."""
+        if self.tier != "keyed":
+            raise AirlockViolation("Keenable Monitors require a keyed API session")
+        data, _ = self._request_json("GET", "/v1/monitors", stage="research_monitors", estimated_cost_usd=0.0)
+        items = data.get("data", [])
+        if not isinstance(items, list):
+            return []
+        out: list[dict] = []
+        for entry in items[:100]:
+            cleaned = self._sanitize_monitor_summary(entry)
+            if cleaned is not None:
+                out.append(cleaned)
+        return out
+
+    def monitor_stats(self) -> dict:
+        """Fetch keyed Keenable monitor aggregate counts (read-only, integer-only allowlisted fields)."""
+        if self.tier != "keyed":
+            raise AirlockViolation("Keenable Monitors require a keyed API session")
+        data, _ = self._request_json("GET", "/v1/monitors/stats", stage="research_monitors", estimated_cost_usd=0.0)
+
+        def _int_map(raw: object, allowed_keys: frozenset[str]) -> dict[str, int]:
+            if not isinstance(raw, dict):
+                return {}
+            return {
+                k: v for k, v in raw.items()
+                if isinstance(k, str) and k in allowed_keys and type(v) is int and v >= 0
+            }
+
+        raw_total = data.get("total")
+        total = raw_total if (type(raw_total) is int and raw_total >= 0) else 0
+        return {
+            "total": total,
+            "by_status": _int_map(data.get("by_status"), _MONITOR_STATUSES),
+            "by_schedule": _int_map(data.get("by_schedule"), _MONITOR_SCHEDULE_TYPES),
+            "taint": TAINT_EXTERNAL_WEB,
+        }
+
+    def get_monitor_diff(self, monitor_id: str) -> dict:
+        """Fetch latest keyed Keenable monitor run diff with Castle Gate inbound sanitization & SHA-256 receipt."""
+        if self.tier != "keyed":
+            raise AirlockViolation("Keenable Monitors require a keyed API session")
+        if not isinstance(monitor_id, str) or not _KEENABLE_MONITOR_ID_RE.fullmatch(monitor_id):
+            raise AirlockViolation("Invalid Keenable monitor_id")
+
+        data, cost = self._request_json(
+            "GET", f"/v1/monitors/{monitor_id}/runs", stage="research_monitors",
+            query_sha256=_sha256_text(monitor_id), estimated_cost_usd=0.0,
+        )
+        runs = data.get("data", []) if isinstance(data.get("data"), list) else []
+        return _sanitize_monitor_diff_runs(
+            monitor_id, runs, extra_secrets=self._extra_secrets, audit=self.audit, cost_usd=cost,
+        )
+
+
+def _is_valid_federal_register_url(url: str, *, allow_api_documents: bool = False) -> bool:
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    if parsed.scheme.lower() != "https":
+        return False
+    if (parsed.hostname or "").rstrip(".").lower() != "www.federalregister.gov":
+        return False
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    if port not in (None, 443):
+        return False
+    if parsed.path.startswith("/documents/"):
+        return True
+    if allow_api_documents and parsed.path.startswith("/api/v1/documents/"):
+        return True
+    return False
+
+
+def admit_federal_register_response(
+    reply: dict,
+    *,
+    max_results: int = 8,
+    snippet_max_length: int = 600,
+    site: str | None = None,
+    exclude_domains: tuple[str, ...] = (),
+    published_after: str | None = None,
+    published_before: str | None = None,
+    audit: AuditTrail | None = None,
+    stage: str = "research_airlock",
+) -> AirlockAdmissionReport:
+    """De-contaminate a raw Federal Register `/api/v1/documents.json` response at the Castle Gate inbound gate."""
+    if not isinstance(reply, dict):
+        return AirlockAdmissionReport((), 0, 0, 0, (), ())
+    raw_results = reply.get("results")
+    if not isinstance(raw_results, list) or not raw_results:
+        return AirlockAdmissionReport((), 0, 0, 0, (), ())
+
+    admitted: list[SearchHit] = []
+    quarantined_reasons: list[dict] = []
+    seen_origins: set[str] = set()
+    deduplicated_count = 0
+    acquired_at = utc_now()
+
+    for idx, doc in enumerate(raw_results[:50]):
+        raw_material = ""
+        try:
+            if not isinstance(doc, dict):
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(audit, stage, idx, "Malformed Federal Register result", repr(doc)[:512]),
+                )
+                continue
+            raw_uri = doc.get("html_url")
+            raw_title = doc.get("title")
+            raw_body = doc.get("abstract") or doc.get("excerpts") or ""
+            if not isinstance(raw_uri, str) or not raw_uri.strip():
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(audit, stage, idx, "Missing Federal Register html_url", repr(raw_uri)[:256]),
+                )
+                continue
+            raw_title_str = raw_title if isinstance(raw_title, str) else ""
+            raw_body_str = raw_body if isinstance(raw_body, str) else ""
+            raw_material = (
+                f"{raw_uri[:_MAX_INBOUND_URI_CHARS]}\n"
+                f"{raw_title_str[:_MAX_INBOUND_TITLE_CHARS]}\n"
+                f"{raw_body_str[:_MAX_INBOUND_SUPPORT_CHARS]}"
+            )
+            if (
+                len(raw_uri) > _MAX_INBOUND_URI_CHARS
+                or len(raw_title_str) > _MAX_INBOUND_TITLE_CHARS
+                or len(raw_body_str) > _MAX_INBOUND_SUPPORT_CHARS
+            ):
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(audit, stage, idx, "Oversized Federal Register field", raw_material),
+                )
+                continue
+            if _has_surrogate(raw_uri) or _has_surrogate(raw_title_str) or _has_surrogate(raw_body_str):
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(audit, stage, idx, "Invalid Unicode surrogate in Federal Register result", raw_material),
+                )
+                continue
+
+            clean_url = _sanitize_remote_url(raw_uri)
+            url_host = (urlsplit(clean_url).hostname or "").rstrip(".").lower() if clean_url else ""
+            if (
+                clean_url is None
+                or not url_host
+                or OutboundFirewall._private_host(url_host)
+                or inspect_source_url(clean_url) is not None
+                or not _is_valid_federal_register_url(clean_url)
+            ):
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(audit, stage, idx, "Off-domain or unsafe Federal Register html_url", raw_material),
+                )
+                continue
+
+            if not _host_matches_site(clean_url, False, site):
+                continue
+            if _host_excluded(clean_url, False, exclude_domains):
+                continue
+
+            # R1B P1-1: Strict type + secret/canary + format validation on all 4 metadata fields; quarantine on failure!
+            meta_raw_vals: dict[str, str] = {}
+            meta_failed_reason = ""
+            for mkey in ("publication_date", "document_number", "type", "correction_of"):
+                mval = doc.get(mkey)
+                if mval is None:
+                    meta_raw_vals[mkey] = ""
+                    continue
+                if not isinstance(mval, str):
+                    meta_failed_reason = f"Non-string Federal Register {mkey}"
+                    break
+                if len(mval) > _MAX_INBOUND_URI_CHARS or _has_surrogate(mval):
+                    meta_failed_reason = f"Oversized or invalid Federal Register {mkey}"
+                    break
+                if _contains_leaked_secret_or_canary(mval):
+                    meta_failed_reason = f"Secret or canary in Federal Register {mkey}"
+                    break
+                meta_raw_vals[mkey] = mval.strip()
+            if meta_failed_reason:
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(audit, stage, idx, meta_failed_reason, raw_material),
+                )
+                continue
+
+            clean_pub = ""
+            if meta_raw_vals["publication_date"]:
+                try:
+                    clean_pub = validate_iso_date(meta_raw_vals["publication_date"], "publication_date") or ""
+                except ValueError:
+                    quarantined_reasons.append(
+                        _record_inbound_quarantine(audit, stage, idx, "Invalid Federal Register publication_date", raw_material),
+                    )
+                    continue
+
+            # R1B P1-2: Enforce published_after / published_before bounds and quarantine missing or out-of-range dates!
+            if published_after or published_before:
+                if not clean_pub:
+                    quarantined_reasons.append(
+                        _record_inbound_quarantine(audit, stage, idx, "Missing Federal Register publication_date under date filter", raw_material),
+                    )
+                    continue
+                if published_after and clean_pub < published_after:
+                    quarantined_reasons.append(
+                        _record_inbound_quarantine(audit, stage, idx, "Federal Register publication_date before published_after", raw_material),
+                    )
+                    continue
+                if published_before and clean_pub > published_before:
+                    quarantined_reasons.append(
+                        _record_inbound_quarantine(audit, stage, idx, "Federal Register publication_date after cutoff", raw_material),
+                    )
+                    continue
+
+            doc_num = meta_raw_vals["document_number"]
+            if doc_num and not _FEDREG_DOC_NUM_RE.fullmatch(doc_num):
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(audit, stage, idx, "Invalid Federal Register document_number", raw_material),
+                )
+                continue
+
+            doc_type = meta_raw_vals["type"]
+            if doc_type and doc_type not in _FEDREG_DOC_TYPES:
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(audit, stage, idx, "Unknown Federal Register document type", raw_material),
+                )
+                continue
+
+            correction_of: str | None = None
+            raw_co = meta_raw_vals["correction_of"]
+            if raw_co:
+                if _FEDREG_DOC_NUM_RE.fullmatch(raw_co):
+                    correction_of = raw_co
+                else:
+                    co_url = _sanitize_remote_url(raw_co)
+                    if co_url and _is_valid_federal_register_url(co_url, allow_api_documents=True):
+                        correction_of = co_url
+                    else:
+                        quarantined_reasons.append(
+                            _record_inbound_quarantine(audit, stage, idx, "Invalid Federal Register correction_of", raw_material),
+                        )
+                        continue
+
+            if _contains_leaked_secret_or_canary(raw_material):
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(audit, stage, idx, "Secret or canary in Federal Register result", raw_material),
+                )
+                continue
+
+            raw_title_chk = inspect_untrusted_text(f"fedreg_title_raw_{idx}", raw_title_str)
+            raw_body_chk = inspect_untrusted_text(f"fedreg_body_raw_{idx}", raw_body_str)
+            if raw_title_chk.status == "QUARANTINED" or raw_body_chk.status == "QUARANTINED":
+                reasons = raw_title_chk.findings + raw_body_chk.findings
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(
+                        audit, stage, idx, f"Quarantined Federal Register text: {'; '.join(reasons)}", raw_material,
+                    ),
+                )
+                continue
+
+            plain_title = _strip_to_plain_text(raw_title_chk.sanitized_text)
+            plain_body = _strip_to_plain_text(raw_body_chk.sanitized_text)
+            snippet_source = plain_body or plain_title
+            if not snippet_source:
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(audit, stage, idx, "Empty Federal Register title and abstract", raw_material),
+                )
+                continue
+            if _contains_leaked_secret_or_canary(f"{plain_title}\n{snippet_source}"):
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(audit, stage, idx, "Secret or canary in stripped Federal Register result", raw_material),
+                )
+                continue
+
+            title_chk = inspect_untrusted_text(f"fedreg_title_{idx}", plain_title)
+            body_chk = inspect_untrusted_text(f"fedreg_body_{idx}", snippet_source)
+            if title_chk.status == "QUARANTINED" or body_chk.status == "QUARANTINED":
+                reasons = title_chk.findings + body_chk.findings
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(
+                        audit, stage, idx, f"Quarantined Federal Register plain text: {'; '.join(reasons)}", raw_material,
+                    ),
+                )
+                continue
+
+            combined_plain = f"{title_chk.sanitized_text}\n{body_chk.sanitized_text}".strip()
+            integrity = inspect_data_integrity(f"fedreg_{idx}", combined_plain.encode("utf-8"), f"fedreg_{idx}.txt")
+            if not integrity.ok:
+                quarantined_reasons.append(
+                    _record_inbound_quarantine(
+                        audit, stage, idx, f"Data integrity quarantine: {'; '.join(integrity.anomalies)}", raw_material,
+                    ),
+                )
+                continue
+
+            origin_id = canonical_origin_id(SimpleNamespace(url=clean_url))
+            if origin_id in seen_origins:
+                deduplicated_count += 1
+                continue
+            seen_origins.add(origin_id)
+
+            clean_title = (title_chk.sanitized_text.strip() or url_host)[:_MAX_ADMITTED_TITLE_CHARS]
+            clean_snippet = body_chk.sanitized_text.strip()[:snippet_max_length]
+            sealed_record = {
+                "url": clean_url,
+                "title": clean_title,
+                "snippet": clean_snippet,
+                "publication_date": clean_pub,
+                "document_number": doc_num,
+                "doc_type": doc_type,
+                "correction_of": correction_of,
+            }
+            content_sha256 = _sha256_text(canonical_json(sealed_record).decode("utf-8"))
+            metadata: dict = {
+                "taint": TAINT_EXTERNAL_WEB,
+                "origin_id": origin_id,
+                "content_sha256": content_sha256,
+                "document_number": doc_num,
+                "doc_type": doc_type,
+                "correction_of": correction_of,
+                "public_domain_17usc105": True,
+            }
+
+            admitted.append(
+                SearchHit(
+                    title=clean_title,
+                    url=clean_url,
+                    snippet=clean_snippet,
+                    published_at=clean_pub,
+                    acquired_at=acquired_at,
+                    source_backend="federal-register",
+                    cost_usd=0.0,
+                    metadata=metadata,
+                )
+            )
+            if len(admitted) >= max_results:
+                break
+        except (ValueError, TypeError, UnicodeError, RecursionError):
+            quarantined_reasons.append(
+                _record_inbound_quarantine(
+                    audit, stage, idx, "Malformed Federal Register item", raw_material or repr(doc)[:256],
+                ),
+            )
+            continue
+
+    return AirlockAdmissionReport(
+        hits=tuple(admitted),
+        admitted_count=len(admitted),
+        quarantined_count=len(quarantined_reasons),
+        deduplicated_count=deduplicated_count,
+        web_search_queries=(),
+        quarantined_reasons=tuple(quarantined_reasons),
+    )
+
+
+class FederalRegisterSearchBackend(SearchBackend):
+    """Keyless $0.00 Castle Gate backend for US Federal Register primary rules, notices, and errata."""
+
+    name = "federal-register"
+
+    def __init__(
+        self,
+        *,
+        base_url: str = _FEDERAL_REGISTER_API_BASE,
+        killswitch: KillSwitch | None = None,
+        audit: AuditTrail | None = None,
+        timeout_sec: float = 20.0,
+        allowed_domains: frozenset[str] | None = None,
+        transport=None,
+    ):
+        if not math.isfinite(timeout_sec) or timeout_sec <= 0:
+            raise ValueError("timeout_sec must be finite and positive")
+        cleaned_base = (base_url or _FEDERAL_REGISTER_API_BASE).strip().rstrip("/")
+        parsed = urlsplit(cleaned_base)
+        host = (parsed.hostname or "").rstrip(".").lower()
+        if parsed.scheme == "http" and host not in {"127.0.0.1", "localhost"}:
+            raise ValueError("Plain HTTP Federal Register origin is permitted only on loopback")
+        if parsed.scheme not in {"http", "https"} or not host:
+            raise ValueError("Invalid Federal Register base_url")
+
+        self.base_url = cleaned_base
+        self.killswitch = killswitch
+        self.audit = audit
+        self.timeout_sec = float(timeout_sec)
+        self._transport = transport or _airlock_http_transport
+        domains = set(allowed_domains or frozenset({"www.federalregister.gov"}))
+        if host in {"127.0.0.1", "localhost"}:
+            domains.add(host)
+        self.firewall = OutboundFirewall(frozenset(domains))
+        self.last_report: AirlockAdmissionReport | None = None
+
+    def _execute_cancellable(
+        self,
+        url: str,
+        headers: dict,
+        checkpoint,
+        cancellation: _Cancellation,
+    ) -> bytes:
+        started = time.monotonic()
+        result: Queue = Queue(maxsize=1)
+
+        def worker():
+            try:
+                if self.killswitch is not None:
+                    self.killswitch.assert_alive("research_airlock", "Federal Register request", since=checkpoint)
+                raw = self._transport(url, None, headers, self.timeout_sec, cancellation, "GET")
+                result.put((True, raw))
+            except Exception as error:
+                result.put((False, error))
+
+        thread = threading.Thread(target=worker, name="frontier-fedreg-airlock", daemon=True)
+        thread.start()
+        try:
+            while True:
+                if self.killswitch is not None:
+                    self.killswitch.assert_alive("research_airlock", "Federal Register request", since=checkpoint)
+                remaining = started + self.timeout_sec - time.monotonic()
+                if remaining <= 0:
+                    raise RuntimeError("Federal Register request exceeded timeout")
+                try:
+                    ok, value = result.get(timeout=min(_AIRLOCK_POLL_SECONDS, remaining))
+                except Empty:
+                    continue
+                if self.killswitch is not None:
+                    self.killswitch.assert_alive("research_airlock", "Federal Register request", since=checkpoint)
+                if ok:
+                    return value
+                if isinstance(value, _AirlockHTTPError):
+                    raise RuntimeError(f"Federal Register API returned HTTP {value.status}") from None
+                if isinstance(value, RuntimeError):
+                    raise value
+                raise RuntimeError("Federal Register transport failed") from None
+        finally:
+            cancellation.cancel()
+
+    def search_with_report(
+        self,
+        query: SearchQuery | UserQuery,
+        *,
+        corrections_only: bool = False,
+        as_of_date: str | None = None,
+        untrusted_context: object = None,
+        private_context: object = None,
+        subscription_context: object = None,
+    ) -> AirlockAdmissionReport:
+        """Execute one airlocked keyless Federal Register document/erratum query ($0.00)."""
+        if isinstance(query, UserQuery):
+            user_q: object = query
+            max_results = 8
+            snippet_max_length = 600
+            site = query.site
+            exclude_domains = query.exclude_domains
+            explicit_after = None
+            explicit_before = None
+            effective_as_of = as_of_date
+        elif isinstance(query, SearchQuery):
+            user_q = query.query
+            max_results = query.max_results
+            snippet_max_length = query.snippet_max_length
+            site = query.site
+            exclude_domains = query.exclude_domains
+            explicit_after = query.published_after
+            explicit_before = query.published_before
+            effective_as_of = as_of_date or query.as_of_date
+        else:
+            user_q = query
+            max_results = 8
+            snippet_max_length = 600
+            site = None
+            exclude_domains = ()
+            explicit_after = None
+            explicit_before = None
+            effective_as_of = as_of_date
+
+        # R1B P1-2: Strictest date bounds across SearchQuery, UserQuery, and as_of_date!
+        user_after = user_q.published_after if isinstance(user_q, UserQuery) else None
+        user_before = user_q.published_before if isinstance(user_q, UserQuery) else None
+        try:
+            c_explicit_after = validate_iso_date(explicit_after, "published_after")
+            c_user_after = validate_iso_date(user_after, "published_after")
+            c_explicit_before = validate_iso_date(explicit_before, "published_before")
+            c_user_before = validate_iso_date(user_before, "published_before")
+            cutoff = validate_iso_date(effective_as_of, "as_of_date")
+        except ValueError as exc:
+            raise AirlockViolation(f"Airlock rejected date filter: {exc}") from None
+
+        after_candidates = [d for d in (c_explicit_after, c_user_after) if d]
+        before_candidates = [d for d in (c_explicit_before, c_user_before, cutoff) if d]
+        strict_after = max(after_candidates) if after_candidates else None
+        strict_before = min(before_candidates) if before_candidates else None
+
+        airlock_query = validate_outbound_query(
+            user_q,  # type: ignore[arg-type]
+            max_results=max_results,
+            snippet_max_length=snippet_max_length,
+            site=site,
+            exclude_domains=exclude_domains,
+            published_after=strict_after,
+            published_before=strict_before,
+            untrusted_context=untrusted_context,
+            private_context=private_context,
+            subscription_context=subscription_context,
+            audit=self.audit,
+        )
+
+        params: list[tuple[str, str]] = [
+            ("conditions[term]", airlock_query.clean_query),
+            ("per_page", str(airlock_query.max_results)),
+        ]
+        if airlock_query.published_after:
+            params.append(("conditions[publication_date][gte]", airlock_query.published_after))
+        if airlock_query.published_before:
+            params.append(("conditions[publication_date][lte]", airlock_query.published_before))
+        if corrections_only:
+            params.append(("conditions[correction]", "1"))
+        for fld in _FEDERAL_REGISTER_FIELDS:
+            params.append(("fields[]", fld))
+
+        url = f"{self.base_url}/api/v1/documents.json?{urlencode(params)}"
+        headers = {"Accept": "application/json", "User-Agent": "Editorial-Beast/1.0"}
+        decision = self.firewall.check_outbound(url, headers=headers)
+        if not decision.allowed:
+            raise FirewallBlocked(decision.reason)
+
+        checkpoint = None
+        if self.killswitch is not None:
+            checkpoint = self.killswitch.checkpoint("research_airlock", "Federal Register search")
+            self.killswitch.assert_alive("research_airlock", "Federal Register search", since=checkpoint)
+
+        cancellation = _Cancellation()
+        try:
+            if self.audit is not None:
+                self.audit.append(
+                    "research_airlock",
+                    "outbound_allowed",
+                    "airlock",
+                    {
+                        "host": urlsplit(url).hostname or "www.federalregister.gov",
+                        "path": "/api/v1/documents.json",
+                        "tier": "public",
+                        "query_sha256": airlock_query.query_sha256,
+                    },
+                )
+            raw = self._execute_cancellable(url, headers, checkpoint, cancellation)
+        finally:
+            cancellation.cancel()
+
+        parsed = strict_json(raw)
+        if not isinstance(parsed, dict):
+            raise ValueError("Invalid Federal Register JSON response")
+        report = admit_federal_register_response(
+            parsed,
+            max_results=airlock_query.max_results,
+            snippet_max_length=airlock_query.snippet_max_length,
+            site=airlock_query.site,
+            exclude_domains=airlock_query.exclude_domains,
+            published_after=airlock_query.published_after,
+            published_before=airlock_query.published_before,
+            audit=self.audit,
+        )
+        self.last_report = report
+        return report
+
+    def search(self, query: SearchQuery) -> list[SearchHit]:
+        """Execute an airlocked Federal Register search and return de-contaminated hits."""
         return list(self.search_with_report(query).hits)

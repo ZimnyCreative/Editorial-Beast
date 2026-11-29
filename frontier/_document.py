@@ -774,5 +774,6 @@ def document_view(extension: str, raw: bytes, text: str) -> DocumentView:
         view.channels.extend(Channel("Markdown link", match[1], True)
                              for match in _MARKDOWN_URL.finditer(text))
         return view
-    channels = _html_view(text).channels if _markdown_has_real_html(text) else []
-    return DocumentView(text, channels, lines=_visible_lines([(text, 1)]))
+    normalized = text.replace("\x0c", " ") if extension == ".txt" else text
+    channels = _html_view(normalized).channels if _markdown_has_real_html(normalized) else []
+    return DocumentView(normalized, channels, lines=_visible_lines([(normalized, 1)]))

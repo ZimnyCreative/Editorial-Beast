@@ -124,10 +124,13 @@ class SearchBackendTests(unittest.TestCase):
                         }]
                     }
                 else:
+                    req_url = body["urls"][0] if isinstance(body.get("urls"), list) and body["urls"] else body["url"]
                     reply = {
-                        "url": body["url"],
-                        "title": "Public Archive",
-                        "markdown": "Full public filing confirmed 42 permits in Q1.",
+                        "results": [{
+                            "url": req_url,
+                            "title": "Public Archive",
+                            "content": "Full public filing confirmed 42 permits in Q1.",
+                        }]
                     }
                 raw = json.dumps(reply).encode("utf-8")
                 self.send_response(200)

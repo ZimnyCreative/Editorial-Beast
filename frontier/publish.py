@@ -202,14 +202,39 @@ _SPECIFIC_DATE_RE = re.compile(
     r")\b",
     re.I,
 )
-_INLINE_CITE_RE = re.compile(r"\[(S\d{3,}(?::L\d+)?)\]")
+_INLINE_CITE_RE = re.compile(r"\[(S\d{3,})(?::L\d+)?\]")
+_INLINE_MULTI_CITE_TAIL_RE = re.compile(r"(?:\s*\[S\d{3,}(?::L\d+)?(?:\s*,\s*S\d{3,}(?::L\d+)?)*\])+")
 _ALLOWED_DIFF_CATEGORIES = frozenset(
     {"DISCLOSED_CORRECTION", "SILENT_WALKBACK", "MAGNITUDE_SHIFT", "DROPPED_COMMITMENT"}
 )
+_MAX_SIDECAR_BYTES = 4 * 1024 * 1024
+_CLOCK_TIME_RE = re.compile(r"\b\d{1,2}:\d{2}(?:\s*(?:a\.m\.|p\.m\.|am|pm))?\b", re.I)
+_ALNUM_CODE_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9]*-\d+[A-Za-z0-9-]*\b")
+_NEGATED_SENTENCE_START_RE = re.compile(
+    r"^\s*(?:it\s+is\s+(?:false|untrue|wrong|incorrect)\s+that|contrary\s+to\s+claims?\s+that|"
+    r"critics\s+(?:falsely|wrongly|mistakenly)\s+(?:claimed|argued|stated)\s+that|"
+    r"not\s+true\s+that|never\s+happened\s+that)\b",
+    re.I,
+)
+
+
+def _normalize_evidence_text(text: str) -> str:
+    """Sign- and unit-preserving normalization for strict evidence matching (never drops +/-/%/$/.)."""
+    import unicodedata
+
+    t = unicodedata.normalize("NFKC", str(text or ""))
+    t = t.replace("\u2018", "'").replace("\u2019", "'").replace("\u201c", '"').replace("\u201d", '"')
+    t = t.replace("\u2212", "-").replace("\u2013", "-").replace("\u2014", " - ")
+    # Remove decorative punctuation while preserving signs (+,-), currency ($), percent (%), decimals (.), and digits/letters.
+    t = re.sub(r"[,;:!?\"()\[\]{}]", " ", t)
+    # Strip trailing period only at word end when not between digits (preserves 0.2, 4.2, etc.).
+    t = re.sub(r"(?<!\d)\.(?!\d)", " ", t)
+    t = re.sub(r"(?<=\d)\.(?!\d)", " ", t)
+    return " ".join(t.casefold().split())
 
 
 def _split_xray_sentences(paragraph: str) -> list[str]:
-    """Split a galley paragraph into readable sentences while keeping citations attached."""
+    """Split a galley paragraph into readable sentences while keeping trailing citations attached."""
     text = paragraph.strip()
     if not text:
         return []
@@ -221,6 +246,10 @@ def _split_xray_sentences(paragraph: str) -> list[str]:
     while i < n:
         ch = text[i]
         if ch in {'"', "\u201c", "\u201d"}:
+            # P1-2: Do not treat inch marks like 12" as an opening quotation mark.
+            if ch == '"' and not in_quotes and i > 0 and text[i - 1].isdigit():
+                i += 1
+                continue
             if ch == "\u201c":
                 in_quotes = True
             elif ch == "\u201d":
@@ -238,8 +267,8 @@ def _split_xray_sentences(paragraph: str) -> list[str]:
                     if text[j] in {'"', "\u201d"}:
                         in_quotes = False
                     j += 1
-                # Keep trailing inline citation brackets like [S003] attached to the sentence.
-                cite_m = re.match(r"\s*\[S\d{3,}(?::L\d+)?\]", text[j:])
+                # P2-6: Keep ALL trailing inline citation brackets like [S001] [S002] or [S001, S002] attached.
+                cite_m = _INLINE_MULTI_CITE_TAIL_RE.match(text[j:])
                 if cite_m:
                     j += cite_m.end()
                 if j < n and text[j].isspace():
@@ -251,7 +280,12 @@ def _split_xray_sentences(paragraph: str) -> list[str]:
                     if (
                         not _SENT_ABBREV_RE.search(prefix)
                         and not (ch == "." and i > 0 and text[i - 1].isdigit() and i + 1 < n and text[i + 1].isdigit())
-                        and (not next_ch or next_ch.isupper() or next_ch in {'"', "\u201c", "(", "["})
+                        and (
+                            not next_ch
+                            or next_ch.isupper()
+                            or next_ch.isdigit()
+                            or next_ch in {'$', '"', "\u201c", "(", "["}
+                        )
                     ):
                         seg = text[start:j].strip()
                         if seg:
@@ -260,7 +294,6 @@ def _split_xray_sentences(paragraph: str) -> list[str]:
                         i = k
                         continue
                 if closing_quote_follows:
-                    # Restore quote state if we didn't split here (i += 1 will process closing quote normally).
                     in_quotes = True
         i += 1
     tail = text[start:].strip()
@@ -272,20 +305,63 @@ def _split_xray_sentences(paragraph: str) -> list[str]:
 def _extract_non_year_numbers(text: str) -> list[str]:
     from frontier.redline import extract_numbers
 
+    # P2-7: Exclude clock times (8:30 a.m.), calendar dates (October 2, 2026), and alphanumeric codes (GPT-4, U-6).
+    scrubbed = _CLOCK_TIME_RE.sub(" ", text)
+    scrubbed = _SPECIFIC_DATE_RE.sub(" ", scrubbed)
+    scrubbed = _ALNUM_CODE_RE.sub(" ", scrubbed)
+    scrubbed = _INLINE_MULTI_CITE_TAIL_RE.sub(" ", scrubbed)
     found: list[str] = []
-    for num in extract_numbers(text):
-        # Skip standalone 4-digit calendar years (dates are handled separately).
+    for num in extract_numbers(scrubbed):
         if num.unit == "count" and re.fullmatch(r"(?:19|20)\d{2}", num.raw.strip()):
             continue
         found.append(num.raw)
     return found
 
 
+def _verify_and_bind_claims_lock(
+    claims_lock: dict | None,
+    packet: dict,
+) -> list[dict]:
+    """P1-3: Accept claims_lock ONLY after full seal/chain verification + draft & source hash binding."""
+    if not isinstance(claims_lock, dict):
+        return []
+    from frontier.redline import verify_claims_lock
+
+    ok, _errs = verify_claims_lock(claims_lock)
+    if not ok:
+        return []
+    draft_sha = str((packet.get("artifact_hashes") or {}).get("draft.md") or "").strip().lower()
+    lock_draft_sha = str(claims_lock.get("draft_sha256") or "").strip().lower()
+    if not draft_sha or not lock_draft_sha or lock_draft_sha != draft_sha:
+        return []
+    # Bind lock source hashes against packet clean_source_records / quotes when present.
+    packet_source_shas: set[str] = set()
+    for rec in packet.get("clean_source_records") or []:
+        if isinstance(rec, dict) and rec.get("sha256"):
+            packet_source_shas.add(str(rec["sha256"]).strip().lower())
+    for q in packet.get("quotes") or []:
+        if isinstance(q, dict) and q.get("source_sha256"):
+            packet_source_shas.add(str(q["source_sha256"]).strip().lower())
+    if packet_source_shas:
+        for src in claims_lock.get("sources") or []:
+            if isinstance(src, dict):
+                ssha = str(src.get("sha256") or "").strip().lower()
+                if ssha and ssha not in packet_source_shas:
+                    return []
+    return [c for c in claims_lock.get("claims") or [] if isinstance(c, dict)]
+
+
 def _locked_claim_matches_sentence(sentence: str, locked_claims: list[dict]) -> str | None:
-    if not locked_claims:
+    """P1-1 & P1-2: Strict sign/unit-preserving full-sentence match covering ALL numbers in the sentence."""
+    if not locked_claims or _NEGATED_SENTENCE_START_RE.search(sentence):
         return None
-    s_norm = normalize_private_text(sentence)
+    s_norm = _normalize_evidence_text(sentence)
+    if len(s_norm) < 12:
+        return None
     s_sha = _hashlib.sha256(sentence.strip().encode("utf-8")).hexdigest()
+    matched_refs: list[str] = []
+    covered_values: set[tuple[str, str]] = set()
+    has_full_quote_claim = False
     for cl in locked_claims:
         if not isinstance(cl, dict):
             continue
@@ -294,15 +370,154 @@ def _locked_claim_matches_sentence(sentence: str, locked_claims: list[dict]) -> 
             continue
         ln = _safe_line_no(cl.get("line_start"))
         ref = f"{sid}:L{ln}" if ln is not None else sid
-        if cl.get("sentence_sha256") and str(cl["sentence_sha256"]) == s_sha:
-            return ref
-        cl_sent = normalize_private_text(str(cl.get("sentence") or ""))
-        if len(cl_sent) >= 18 and (cl_sent == s_norm or cl_sent in s_norm or s_norm in cl_sent):
-            return ref
-        cl_quote = normalize_private_text(str(cl.get("source_quote") or ""))
-        if len(cl_quote) >= 18 and cl_quote in s_norm:
-            return ref
+        cl_sent = str(cl.get("sentence") or "")
+        exact_sha = bool(cl.get("sentence_sha256") and str(cl["sentence_sha256"]) == s_sha)
+        exact_norm = bool(cl_sent and _normalize_evidence_text(cl_sent) == s_norm)
+        if not (exact_sha or exact_norm):
+            continue
+        matched_refs.append(ref)
+        if cl.get("claim_type") == "quote":
+            has_full_quote_claim = True
+        elif cl.get("signed_value") is not None and cl.get("unit") is not None:
+            covered_values.add((str(cl["signed_value"]), str(cl["unit"])))
+    if not matched_refs:
+        return None
+    # P1-2: If sentence contains numbers, ensure every non-year number in the sentence is covered by a lock entry.
+    from frontier.redline import extract_numbers
+
+    scrubbed = _INLINE_MULTI_CITE_TAIL_RE.sub(" ", _ALNUM_CODE_RE.sub(" ", _CLOCK_TIME_RE.sub(" ", sentence)))
+    sent_nums = [
+        n
+        for n in extract_numbers(scrubbed)
+        if not (n.unit == "count" and re.fullmatch(r"(?:19|20)\d{2}", n.raw.strip()))
+    ]
+    if sent_nums and not has_full_quote_claim:
+        if not all((str(n.value), n.unit) in covered_values for n in sent_nums):
+            return None
+    return matched_refs[0]
+
+
+def _find_exact_quote_span(sentence: str, quotes: list[dict]) -> tuple[int, int, str, bool] | None:
+    """Locate an exact sign/unit-preserving non-private quote span in ``sentence``."""
+    s_norm = _normalize_evidence_text(sentence)
+    for q in quotes:
+        if not isinstance(q, dict) or _is_private_non_quotable(q):
+            continue
+        q_raw = str(q.get("text", "")).strip()
+        q_norm = _normalize_evidence_text(q_raw)
+        if len(q_norm) < 18:
+            continue
+        pos_norm = s_norm.find(q_norm)
+        if pos_norm == -1:
+            continue
+        src_id = str(q.get("source_id") or "S000")
+        ln = _safe_line_no(q.get("line_start")) or _safe_line_no(q.get("line_no"))
+        ref = f"{src_id}:L{ln}" if ln is not None else src_id
+        prefix = s_norm[max(0, pos_norm - 60) : pos_norm]
+        negated = bool(_QUOTE_NEGATION_PREFIX_RE.search(prefix) or _NEGATED_SENTENCE_START_RE.search(sentence))
+        # Find raw substring span inside sentence (case-insensitive / curly-quote tolerant).
+        raw_idx = sentence.casefold().find(q_raw.casefold())
+        if raw_idx != -1:
+            span_start = raw_idx
+            span_end = raw_idx + len(q_raw)
+            # Extend to include enclosing quotes and trailing [S00x] if immediately adjacent.
+            if span_start > 0 and sentence[span_start - 1] in {'"', "\u201c"}:
+                span_start -= 1
+            if span_end < len(sentence) and sentence[span_end] in {'"', "\u201d"}:
+                span_end += 1
+            cm = _INLINE_MULTI_CITE_TAIL_RE.match(sentence[span_end:])
+            if cm:
+                span_end += cm.end()
+        else:
+            span_start, span_end = 0, len(sentence)
+        return span_start, span_end, ref, negated
     return None
+
+
+def _inline_cite_backs_sentence(
+    sentence: str,
+    quotes: list[dict],
+    clean_source_records: list[dict] | None = None,
+) -> bool:
+    """P2-7: Verify an inline [S00x] citation actually corresponds to a supporting source/quote."""
+    cited_ids = set(_INLINE_CITE_RE.findall(sentence))
+    if not cited_ids:
+        return False
+    # Private sources cited inline are credited without requiring verbatim quote leakage.
+    private_sids = {
+        str(rec.get("source_id") or "").strip()
+        for rec in (clean_source_records or [])
+        if isinstance(rec, dict) and _is_private_source_record(rec)
+    } | {
+        str(q.get("source_id") or "").strip()
+        for q in quotes
+        if isinstance(q, dict) and _is_private_non_quotable(q)
+    }
+    if cited_ids & private_sids:
+        return True
+    s_tokens = _content_tokens(sentence)
+    s_nums = set(_extract_non_year_numbers(sentence))
+    for q in quotes:
+        if not isinstance(q, dict) or _is_private_non_quotable(q):
+            continue
+        sid = str(q.get("source_id") or "").strip()
+        if sid not in cited_ids:
+            continue
+        q_text = str(q.get("text") or "")
+        q_nums = set(_extract_non_year_numbers(q_text))
+        if s_nums and (s_nums & q_nums):
+            return True
+        if len(s_tokens & _content_tokens(q_text)) >= 3:
+            return True
+    return False
+
+
+def _classify_sentence_spans(
+    sentence: str,
+    quotes: list[dict],
+    claims: list[dict],
+    *,
+    locked_claims: list[dict] | None = None,
+    clean_source_records: list[dict] | None = None,
+) -> list[tuple[str, str, str]]:
+    """P1-2: Return 1+ ``(kind, badge_label, span_text)`` segments so mixed quote+extrapolation sentences split cleanly."""
+    qhit = _find_exact_quote_span(sentence, quotes)
+    if qhit is not None:
+        span_start, span_end, ref, negated = qhit
+        if negated:
+            return [("inference", f"Explicit Inference · disputes [{ref}]", sentence)]
+        outside = (sentence[:span_start] + " " + sentence[span_end:]).strip()
+        outside_nums = _extract_non_year_numbers(outside)
+        if outside_nums and (span_start > 0 or span_end < len(sentence)):
+            # Split mixed sentence into backed quote span vs unbacked trailing/leading numeric claim!
+            segs: list[tuple[str, str, str]] = []
+            lead = sentence[:span_start].strip()
+            quoted = sentence[span_start:span_end].strip()
+            trail = sentence[span_end:].strip()
+            if lead:
+                l_nums = _extract_non_year_numbers(lead)
+                if l_nums:
+                    segs.append(("unsourced-assertion", f"Unsourced Assertion ({', '.join(l_nums[:2])})", lead))
+                else:
+                    segs.append(("inference", f"Context · introduces [{ref}]", lead))
+            segs.append(("evidence", f"Evidence [{ref}]", quoted))
+            if trail:
+                t_nums = _extract_non_year_numbers(trail)
+                if t_nums:
+                    segs.append(("unsourced-assertion", f"Unsourced Assertion ({', '.join(t_nums[:2])})", trail))
+                else:
+                    segs.append(("inference", "Explicit Inference", trail))
+            return segs
+        return [("evidence", f"Evidence [{ref}]", sentence)]
+
+    kind, badge = _classify_sentence_epistemic(
+        sentence,
+        quotes,
+        claims,
+        locked_claims=locked_claims,
+        clean_source_records=clean_source_records,
+    )
+    return [(kind, badge, sentence)]
 
 
 def _classify_sentence_epistemic(
@@ -311,51 +526,41 @@ def _classify_sentence_epistemic(
     claims: list[dict],
     *,
     locked_claims: list[dict] | None = None,
+    clean_source_records: list[dict] | None = None,
 ) -> tuple[str, str]:
-    """Sentence-level X-Ray classifier binding Evidence strictly to quote/lock-backed spans."""
-    s_norm = normalize_private_text(sentence)
+    """Sentence-level X-Ray classifier binding Evidence strictly to sign/unit-verified quote or lock spans."""
     s_tokens = _content_tokens(sentence)
 
     locked_public_quotes: dict[str, dict] = {}
-    public_source_ids: set[str] = set()
     for q in quotes:
         if not isinstance(q, dict) or _is_private_non_quotable(q):
             continue
         qid = str(q.get("quote_id") or "").strip()
-        sid = str(q.get("source_id") or "").strip()
         if qid:
             locked_public_quotes[qid] = q
-        if sid:
-            public_source_ids.add(sid)
 
-    # 1) Exact normalized non-private locked quote containment -> Evidence [S00x:Lyy]
-    for q in quotes:
-        if not isinstance(q, dict) or _is_private_non_quotable(q):
-            continue
-        q_norm = normalize_private_text(str(q.get("text", "")).strip())
-        if len(q_norm) < 18:
-            continue
-        pos = s_norm.find(q_norm)
-        if pos != -1:
-            src_id = str(q.get("source_id") or "S000")
-            ln = _safe_line_no(q.get("line_start")) or _safe_line_no(q.get("line_no"))
-            ref = f"{src_id}:L{ln}" if ln is not None else src_id
-            prefix = s_norm[max(0, pos - 60) : pos]
-            if _QUOTE_NEGATION_PREFIX_RE.search(prefix):
-                return "inference", f"Explicit Inference · disputes [{ref}]"
-            return "evidence", f"Evidence [{ref}]"
+    # 1) Exact sign/unit-preserving non-private locked quote containment -> Evidence [S00x:Lyy]
+    qhit = _find_exact_quote_span(sentence, quotes)
+    if qhit is not None:
+        span_start, span_end, ref, negated = qhit
+        if negated:
+            return "inference", f"Explicit Inference · disputes [{ref}]"
+        outside = (sentence[:span_start] + " " + sentence[span_end:]).strip()
+        outside_nums = _extract_non_year_numbers(outside)
+        if outside_nums:
+            return "unsourced-assertion", f"Unsourced Assertion ({', '.join(outside_nums[:2])})"
+        return "evidence", f"Evidence [{ref}]"
 
-    # 2) Verified draft.claims.lock binding for this exact sentence -> Evidence [S00x:Lyy]
+    # 2) Verified draft.claims.lock full-sentence binding -> Evidence [S00x:Lyy]
     lock_ref = _locked_claim_matches_sentence(sentence, locked_claims or [])
     if lock_ref is not None:
         return "evidence", f"Evidence [{lock_ref}]"
 
-    # 3) Numbers/percentages or specific dates with ZERO locked quote / claims_lock / inline [S00x] binding
+    # 3) Numbers/percentages or specific dates with ZERO locked quote / claims_lock / backed inline [S00x] binding
     #    -> explicit Unsourced Assertion badge (catches Flagship #5 para 5 uncited 0.2% & Aug 28 claim).
     nums = _extract_non_year_numbers(sentence)
     dates = _SPECIFIC_DATE_RE.findall(sentence)
-    inline_cites = _INLINE_CITE_RE.findall(sentence)
-    has_backed_inline_cite = any(c.split(":", 1)[0] in public_source_ids for c in inline_cites)
+    has_backed_inline_cite = _inline_cite_backs_sentence(sentence, quotes, clean_source_records)
     if (nums or dates) and not has_backed_inline_cite:
         markers = [*(nums[:2]), *(dates[:1])]
         detail = ", ".join(markers[:2])
@@ -752,17 +957,36 @@ def _render_xray_claim_diff_drawer(
     private_norms: tuple[tuple[str, ...], tuple[str, ...]],
     private_phrases: tuple[str, ...],
     *,
+    packet_draft_sha256: str = "",
     withhold_all_free_text: bool = False,
 ) -> str:
-    """Render a zero-JS pure-HTML <details> drawer showing edition-to-edition claim walkbacks."""
+    """Render a zero-JS pure-HTML <details> drawer bound strictly to this article's draft_sha256."""
     if not isinstance(claim_diff, dict):
         return ""
     changes = claim_diff.get("changes")
     if not isinstance(changes, list):
         return ""
+    # P1-3 & P1-4: Bind claim_diff strictly to this article's draft_sha256 (never attach an unrelated diff).
+    after_sha = str(claim_diff.get("after_sha256") or "").strip().lower()
+    if not packet_draft_sha256 or not after_sha or after_sha != packet_draft_sha256.strip().lower():
+        return ""
+
     esc = html.escape
-    before_name = esc(str(claim_diff.get("before_name") or "v1"))
-    after_name = esc(str(claim_diff.get("after_name") or "v2"))
+    raw_before_name = str(claim_diff.get("before_name") or "v1")
+    raw_after_name = str(claim_diff.get("after_name") or "v2")
+    diff_private_hint = (
+        withhold_all_free_text
+        or str(claim_diff.get("before_guardrail_status") or "CLEAN").upper() != "CLEAN"
+        or str(claim_diff.get("after_guardrail_status") or "CLEAN").upper() != "CLEAN"
+        or _has_private_leak_any(raw_before_name, private_norms, private_phrases)
+        or _has_private_leak_any(raw_after_name, private_norms, private_phrases)
+        or "subscription" in raw_before_name.casefold()
+        or "subscription" in raw_after_name.casefold()
+        or "private" in raw_before_name.casefold()
+        or "private" in raw_after_name.casefold()
+    )
+    before_name = esc("[withheld-before]" if diff_private_hint else raw_before_name)
+    after_name = esc("[withheld-after]" if diff_private_hint else raw_after_name)
     if not changes:
         return (
             '<details class="xray-diff-drawer xray-only">'
@@ -784,7 +1008,7 @@ def _render_xray_claim_diff_drawer(
         summary = str(ch.get("summary") or "").strip()
         v1_clause = str(ch.get("v1_clause") or "").strip()
         v2_clause = str(ch.get("v2_clause") or "").strip()
-        if withhold_all_free_text:
+        if diff_private_hint:
             summary = "[Withheld: packet includes private-brief-only sources]" if summary else ""
             v1_clause = "[Withheld: private-brief-only sources present]" if v1_clause else ""
             v2_clause = "[Withheld: private-brief-only sources present]" if v2_clause else ""
@@ -834,11 +1058,10 @@ def _render_packet_article_html(
         or any(_is_private_source_record(s) for s in packet.get("quarantined_source_records") or [])
     )
     claims = packet.get("evidence_claims") or []
-    locked_claims: list[dict] = []
-    if isinstance(claims_lock, dict) and isinstance(claims_lock.get("claims"), list):
-        locked_claims = [c for c in claims_lock["claims"] if isinstance(c, dict)]
-    elif isinstance(packet.get("locked_claims"), list):
-        locked_claims = [c for c in packet["locked_claims"] if isinstance(c, dict)]
+    # P1-3: Only trust cryptographically verified & draft-bound claims_lock sidecars (never raw unverified lists).
+    raw_lock = claims_lock if claims_lock is not None else packet.get("claims_lock")
+    locked_claims = _verify_and_bind_claims_lock(raw_lock if isinstance(raw_lock, dict) else None, packet)
+    clean_records = packet.get("clean_source_records") or []
 
     para_blocks: list[str] = []
     epistemic_counts = {"evidence": 0, "inference": 0, "standpoint": 0, "unsourced-assertion": 0}
@@ -847,19 +1070,21 @@ def _render_packet_article_html(
         sent_spans: list[str] = []
         para_kinds: list[str] = []
         for sent in sentences:
-            skind, sbadge = _classify_sentence_epistemic(
+            segs = _classify_sentence_spans(
                 sent,
                 packet["quotes"],
                 claims,
                 locked_claims=locked_claims,
+                clean_source_records=clean_records,
             )
-            epistemic_counts[skind] += 1
-            para_kinds.append(skind)
-            sent_spans.append(
-                f'<span class="xray-sent xray-sent-{skind}">'
-                f'<span class="xray-badge xray-badge-{skind}">{esc(sbadge)}</span>'
-                f"{esc(sent)}</span>"
-            )
+            for skind, sbadge, seg_text in segs:
+                epistemic_counts[skind] += 1
+                para_kinds.append(skind)
+                sent_spans.append(
+                    f'<span class="xray-sent xray-sent-{skind}">'
+                    f'<span class="xray-badge xray-badge-{skind}">{esc(sbadge)}</span>'
+                    f"{esc(seg_text)}</span>"
+                )
         if "unsourced-assertion" in para_kinds:
             pkind = "unsourced-assertion"
         elif "evidence" in para_kinds:
@@ -873,10 +1098,12 @@ def _render_packet_article_html(
     shift_card_html = _render_xray_shift_card(packet, private_norms)
     quarantine_drawer_html = _render_xray_quarantine_drawer(packet)
     effective_diff = claim_diff if claim_diff is not None else packet.get("claim_diff")
+    packet_draft_sha = str((packet.get("artifact_hashes") or {}).get("draft.md") or "")
     diff_drawer_html = _render_xray_claim_diff_drawer(
         effective_diff if isinstance(effective_diff, dict) else None,
         private_norms,
         private_phrases,
+        packet_draft_sha256=packet_draft_sha,
         withhold_all_free_text=has_private_sources,
     )
     xray_legend_html = (
@@ -1076,7 +1303,14 @@ def render_broadsheet_html(
     claim_diff: dict | None = None,
     claims_lock: dict | None = None,
 ) -> str:
-    """Public zero-JS broadsheet article renderer with sentence-span X-Ray & optional claim-diff drawer."""
+    """Public zero-JS broadsheet article renderer with fail-closed privacy check & sentence-span X-Ray."""
+    if _detect_private_leak_in_packet(
+        str(packet.get("title") or ""),
+        str(packet.get("deck") or ""),
+        list(packet.get("paragraphs") or []),
+        list(packet.get("quotes") or []),
+    ):
+        raise ValueError("Refusing to render broadsheet: Private-Brief-Only subscription text detected in draft")
     return _render_packet_article_html(packet, claim_diff=claim_diff, claims_lock=claims_lock)
 
 
@@ -1092,7 +1326,10 @@ def _load_optional_json_sidecar(spec: dict | Path | None, label: str) -> dict | 
     if not resolved.is_file():
         raise ValueError(f"{label} file does not exist: {resolved}")
     with read_file(resolved) as fh:
-        loaded = strict_json(fh.read())
+        raw = fh.read(_MAX_SIDECAR_BYTES + 1)
+    if len(raw) > _MAX_SIDECAR_BYTES:
+        raise ValueError(f"{label} file exceeds maximum allowed size ({_MAX_SIDECAR_BYTES} bytes)")
+    loaded = strict_json(raw)
     if not isinstance(loaded, dict):
         raise ValueError(f"{label} JSON must be an object")
     return loaded

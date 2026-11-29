@@ -109,7 +109,7 @@ _QUOTE_TOKEN_RE = re.compile(
     r"(?<![^\W_])[+-]?\$?\d+(?:[.,_]\d+)*(?:[eE][+-]?\d+)?%?|[^\W_]+(?:['-][^\W_]+)*",
     re.UNICODE,
 )
-_CITATION_ID_RE = re.compile(r"\[(S\d{3,})\]")
+_CITATION_ID_RE = re.compile(r"\[(S\d{3,})(?::L\d+)?\]")
 _MD_HEADING_RE = re.compile(r"^\s*#{1,6}\s+")
 _FOOTER_HEADING_RE = re.compile(r"^\s*#{1,6}\s+Sources\s*(?:&|and)\s*Provenance\s*$", re.I)
 
@@ -590,19 +590,28 @@ def _line_for_offset(starts: list[int], line_nos: list[int], offset: int) -> int
     return line_nos[max(0, idx)]
 
 
+_SENT_SPLIT_BOUNDARY_RE = re.compile(
+    r'(?<!\bJan\.)(?<!\bFeb\.)(?<!\bMar\.)(?<!\bApr\.)(?<!\bAug\.)(?<!\bSep\.)(?<!\bOct\.)(?<!\bNov\.)(?<!\bDec\.)(?<!\bSept\.)'
+    r'(?<=[.!?])(?:["”’\)\]]+)?(?:\s*\[S\d{3,}(?::L\d+)?(?:\s*,\s*S\d{3,}(?::L\d+)?)*\])*(\s+)(?=[A-Z0-9"“\(])'
+)
+
+
 def _split_draft_sentences(raw_text: str) -> list[DraftSentence]:
-    """Split soft-wrapped paragraphs into line-indexed sentences."""
+    """Split soft-wrapped paragraphs into line-indexed sentences (keeping trailing [S00x] citations attached)."""
     sentences: list[DraftSentence] = []
     for para_idx, joined, starts, line_nos in _join_paragraphs_with_linemap(raw_text):
-        cursor = 0
-        for part in re.split(r'(?<=[.!?])(?:["”’\)\]]+)?\s+(?=[A-Z0-9"“\(])', joined):
-            s = part.strip()
-            if not s:
-                continue
-            pos = joined.find(s, cursor)
-            if pos < 0:
-                pos = cursor
-            cursor = pos + len(s)
+        parts: list[tuple[int, str]] = []
+        seg_start = 0
+        for m in _SENT_SPLIT_BOUNDARY_RE.finditer(joined):
+            ws_start, ws_end = m.span(1)
+            seg = joined[seg_start:ws_start].strip()
+            if seg:
+                parts.append((seg_start, seg))
+            seg_start = ws_end
+        tail = joined[seg_start:].strip()
+        if tail:
+            parts.append((seg_start, tail))
+        for pos, s in parts:
             line_no = _line_for_offset(starts, line_nos, pos)
             sentences.append(
                 DraftSentence(
@@ -1374,11 +1383,16 @@ _PAST_COMPLETION_VERB_RE = re.compile(
     re.I,
 )
 _PROSPECTIVE_MODAL_BEFORE_RE = re.compile(
-    r"\b(?:will|would|shall|may|might|scheduled\s+to(?:\s+be)?|is\s+scheduled(?:\s+to|\s+for)?|"
+    r"(?:(?i:\b(?:will|would|shall|might|scheduled\s+to(?:\s+be)?|is\s+scheduled(?:\s+to|\s+for)?|"
     r"expected\s+to(?:\s+be)?|planned\s+to(?:\s+be)?|set\s+to(?:\s+be)?|to\s+be|due\s+to(?:\s+be)?|"
-    r"slated\s+to(?:\s+be)?|not\s+yet)\s+(?:\w+\s+){0,4}$",
+    r"slated\s+to(?:\s+be)?|not\s+yet))|\bmay\b)\s+(?:\w+\s+){0,4}$"
+)
+_NEGATED_PAST_BEFORE_RE = re.compile(
+    r"\b(?:(?:has|have|had|was|were|is|are)\s+not(?:\s+yet)?(?:\s+been)?|"
+    r"did\s+not|never|not\s+yet|neither|nor)\s+(?:\w+\s+){0,3}$",
     re.I,
 )
+_CLAUSE_SPLIT_RE = re.compile(r"(?:[;—]|\s+that\s+|\s+while\s+|\s+although\s+|\s+though\s+|\s+but\s+)", re.I)
 _CORPUS_PROSPECTIVE_SCHEDULE_RE = re.compile(
     r"\b(?:"
     r"will\s+(?:be\s+)?(?:publish(?:ed)?|releas(?:e|ed)|issu(?:e|ed)|report(?:ed)?|announc(?:e|ed)|post(?:ed)?)"
@@ -1412,13 +1426,24 @@ def _extract_calendar_dates(text: str) -> list[tuple[tuple[int, int, int], str]]
 
 
 def _has_past_completion_claim(text: str) -> str | None:
-    """Return the first unhedged past-tense completion verb in ``text``, or None."""
+    """Return the first unnegated, non-prospective past-tense completion verb in ``text``, or None."""
     for m in _PAST_COMPLETION_VERB_RE.finditer(text):
-        prefix = text[max(0, m.start() - 50) : m.start()]
-        if _PROSPECTIVE_MODAL_BEFORE_RE.search(prefix):
+        prefix = text[max(0, m.start() - 55) : m.start()]
+        if _PROSPECTIVE_MODAL_BEFORE_RE.search(prefix) or _NEGATED_PAST_BEFORE_RE.search(prefix):
             continue
         return m.group(0)
     return None
+
+
+def _date_clause_completion_verb(sentence: str, date_raw: str) -> str | None:
+    """P1-7: Check past-tense completion strictly inside the clause bound to ``date_raw``."""
+    clauses = [c.strip() for c in _CLAUSE_SPLIT_RE.split(sentence) if c.strip()]
+    target_clause = next((c for c in clauses if date_raw.casefold() in c.casefold()), sentence)
+    # If the clause containing this date uses prospective schedule phrasing ("announced it will publish on August 28"),
+    # do NOT treat an earlier reporting verb ("announced") as asserting completion on August 28!
+    if _CORPUS_PROSPECTIVE_SCHEDULE_RE.search(target_clause):
+        return None
+    return _has_past_completion_claim(target_clause)
 
 
 def detect_schedule_vs_completion(
@@ -1430,7 +1455,6 @@ def detect_schedule_vs_completion(
     if not quote_pool:
         return []
 
-    # Index corpus quotes by normalized (year, month, day) date key.
     quotes_by_date: dict[tuple[int, int, int], list[tuple[CorpusSource, VerifiedQuote]]] = {}
     for src, vq in quote_pool:
         for dkey, _ in _extract_calendar_dates(vq.text):
@@ -1443,25 +1467,33 @@ def detect_schedule_vs_completion(
         sent_dates = _extract_calendar_dates(sent.text)
         if not sent_dates:
             continue
-        past_verb = _has_past_completion_claim(sent.text)
-        if past_verb is None:
-            continue
         sent_ctx = _non_digit_context_tokens(_bm25_tokens(sent.text))
         for dkey, date_raw in sent_dates:
+            past_verb = _date_clause_completion_verb(sent.text, date_raw)
+            if past_verb is None:
+                continue
             cand_quotes = quotes_by_date.get(dkey)
             if not cand_quotes:
                 continue
             prospective_hits: list[tuple[int, VerifiedQuote]] = []
             past_confirmed = False
-            for _src, vq in cand_quotes:
+            for src, vq in cand_quotes:
                 vq_ctx = _non_digit_context_tokens(_bm25_tokens(vq.text))
                 shared = sent_ctx & vq_ctx
                 if len(shared) < 2:
                     continue
                 if _CORPUS_PROSPECTIVE_SCHEDULE_RE.search(vq.text):
                     prospective_hits.append((len(shared), vq))
-                elif _has_past_completion_claim(vq.text) is not None:
-                    past_confirmed = True
+                else:
+                    # P2-8: Confirm only when the corpus quote's date-bound clause asserts past completion
+                    # (or the source's own publication date is on/after dkey and is non-prospective).
+                    vq_date_raw = next((raw for k, raw in _extract_calendar_dates(vq.text) if k == dkey), date_raw)
+                    if _date_clause_completion_verb(vq.text, vq_date_raw) is not None:
+                        past_confirmed = True
+                    elif src.published_at:
+                        p_dates = _extract_calendar_dates(src.published_at)
+                        if p_dates and p_dates[0][0] >= dkey and not _CORPUS_PROSPECTIVE_SCHEDULE_RE.search(vq.text):
+                            past_confirmed = True
             if prospective_hits and not past_confirmed:
                 prospective_hits.sort(key=lambda item: item[0], reverse=True)
                 top_vq = prospective_hits[0][1]
@@ -1498,8 +1530,7 @@ def detect_unsourced_numeric_assertions(
     locked_claims: list[dict[str, Any]],
     raw_text: str,
 ) -> list[Finding]:
-    """Flag uncited precision figures (e.g. percentages/currency) in paragraphs with zero [S00x] citations."""
-    # Map line numbers to whether their enclosing paragraph has any inline [S00x] citation.
+    """Flag uncited precision figures (e.g. percentages/currency) per sentence (no same-line quote bypass)."""
     para_has_cite: dict[int, bool] = {}
     for start_ln, para_text, _starts, line_nos in _join_paragraphs_with_linemap(raw_text):
         cited = bool(_CITATION_ID_RE.search(para_text))
@@ -1507,19 +1538,36 @@ def detect_unsourced_numeric_assertions(
             para_has_cite[ln] = cited
         para_has_cite.setdefault(start_ln, cited)
 
-    verified_quote_lines = {int(vq.get("line_no") or 0) for vq in verified_quotes}
-    locked_values_by_line: dict[int, set[tuple[str, str]]] = {}
+    # P1-8: Associate verified quotes by normalized text span inside each sentence (not by physical line_no).
+    verified_quote_texts: list[str] = [
+        _normalize_quotes(str(vq.get("draft_quote") or "")).casefold()
+        for vq in verified_quotes
+        if str(vq.get("draft_quote") or "").strip()
+    ]
+    locked_values_by_sent_sha: dict[str, set[tuple[str, str]]] = {}
     for lc in locked_claims:
-        ln = int(lc.get("line_no") or 0)
-        locked_values_by_line.setdefault(ln, set()).add((str(lc.get("signed_value") or ""), str(lc.get("unit") or "")))
+        ssha = str(lc.get("sentence_sha256") or "")
+        if ssha:
+            locked_values_by_sent_sha.setdefault(ssha, set()).add(
+                (str(lc.get("signed_value") or ""), str(lc.get("unit") or ""))
+            )
 
+    doc_uses_cites = bool(_CITATION_ID_RE.search(raw_text))
     findings: list[Finding] = []
     for sent in sentences:
-        if _CITATION_ID_RE.search(sent.text) or sent.line_no in verified_quote_lines:
+        if _CITATION_ID_RE.search(sent.text):
             continue
+        norm_sent = _normalize_quotes(sent.text).casefold()
+        # Strip any verified verbatim quote span inside THIS sentence before checking remaining figures.
+        outside_text = sent.text
+        for vqt in verified_quote_texts:
+            if vqt and vqt in norm_sent:
+                idx = norm_sent.find(vqt)
+                outside_text = (outside_text[:idx] + " " + outside_text[idx + len(vqt) :]).strip()
+                norm_sent = _normalize_quotes(outside_text).casefold()
         nums = [
             n
-            for n in extract_numbers(sent.text)
+            for n in extract_numbers(outside_text)
             if not (n.unit == "count" and re.fullmatch(r"(?:19|20)\d{2}", n.raw.strip()))
         ]
         if not nums:
@@ -1527,15 +1575,17 @@ def detect_unsourced_numeric_assertions(
         precision_nums = [n for n in nums if n.unit in {"%", "$"}]
         if not precision_nums:
             continue
-        if para_has_cite.get(sent.line_no, False):
-            continue
-        # Only flag if the document itself uses inline [S00x] citations elsewhere (or the figure is not locked).
-        doc_uses_cites = bool(_CITATION_ID_RE.search(raw_text))
         unmatched = [
-            n for n in precision_nums if (str(n.value), n.unit) not in locked_values_by_line.get(sent.line_no, set())
+            n
+            for n in precision_nums
+            if (str(n.value), n.unit) not in locked_values_by_sent_sha.get(sent.sentence_sha256, set())
         ]
-        target_nums = unmatched if unmatched else (precision_nums if doc_uses_cites else [])
-        if not target_nums:
+        # Flag if unmatched in corpus lock, OR if paragraph has zero inline [S00x] citations in a cited draft.
+        if unmatched:
+            target_nums = unmatched
+        elif doc_uses_cites and not para_has_cite.get(sent.line_no, False):
+            target_nums = precision_nums
+        else:
             continue
         raws = ", ".join(n.raw for n in target_nums[:3])
         findings.append(
@@ -1545,7 +1595,7 @@ def detect_unsourced_numeric_assertions(
                 line_no=sent.line_no,
                 excerpt=sent.text,
                 message=(
-                    f"Uncited precision figure ({raws}) in paragraph with zero inline [S00x] attribution."
+                    f"Uncited precision figure ({raws}) in sentence without verified quote or [S00x] attribution."
                 ),
                 suggestion=(
                     f"Add an explicit [S00x] primary-source citation binding {raws} to a verified quote, or cut the figure."
@@ -2125,6 +2175,14 @@ def run_redline(
         safe_html = _assert_safe_output_path(
             html_path, forbidden_inputs=(resolved_draft,), forbidden_dirs=forbidden_dirs, seen_outputs=seen_outputs
         )
+    safe_lessons: Path | None = None
+    if lessons_path is not None:
+        if record_lessons:
+            safe_lessons = _assert_safe_output_path(
+                lessons_path, forbidden_inputs=(resolved_draft,), forbidden_dirs=forbidden_dirs, seen_outputs=seen_outputs
+            )
+        else:
+            safe_lessons = Path(lessons_path)
 
     raw_bytes = _read_bounded_bytes(resolved_draft, _MAX_DRAFT_BYTES)
     if b"\x00" in raw_bytes:
@@ -2216,14 +2274,20 @@ def run_redline(
     active_lessons: dict[str, dict[str, Any]] = {}
     active_guardrails_md = ""
     learned_hard_blocks: list[dict[str, Any]] = []
-    if lessons_path is not None:
-        active_lessons = load_active_lessons(lessons_path, escalation_threshold=escalation_threshold)
-        active_guardrails_md = format_revision_guardrails(lessons_path, escalation_threshold=escalation_threshold)
+    if safe_lessons is not None:
+        active_lessons = load_active_lessons(safe_lessons, escalation_threshold=escalation_threshold)
+        active_guardrails_md = format_revision_guardrails(safe_lessons, escalation_threshold=escalation_threshold)
         upgraded: list[Finding] = []
         for f in filtered:
             dclass = REDLINE_KIND_TO_DEFECT.get(f.kind)
             lesson = active_lessons.get(dclass) if dclass else None
-            if lesson and lesson.get("hard_block_on_repeat"):
+            # P2-5: Only treat as repeat if this is a different draft OR the defect already reached hard_block.
+            is_genuine_repeat = bool(
+                lesson
+                and lesson.get("hard_block_on_repeat")
+                and (lesson.get("hard_block") or not lesson.get("last_draft_sha256") or lesson.get("last_draft_sha256") != draft_sha)
+            )
+            if is_genuine_repeat and lesson is not None:
                 new_details = dict(f.details)
                 new_details["learned_hard_block"] = True
                 new_details["defect_class"] = dclass
@@ -2295,9 +2359,9 @@ def run_redline(
         "recorded_lessons": [],
     }
 
-    if lessons_path is not None and record_lessons:
+    if safe_lessons is not None and record_lessons:
         report["recorded_lessons"] = record_lessons_from_redline(
-            lessons_path,
+            safe_lessons,
             report,
             source_run_id=run_id or resolved_draft.name,
             escalation_threshold=escalation_threshold,

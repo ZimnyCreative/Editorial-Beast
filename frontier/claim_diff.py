@@ -847,7 +847,12 @@ def run_claim_diff(
         for f in findings:
             dclass = CLAIM_DIFF_CATEGORY_TO_DEFECT.get(f.category)
             lesson = active_lessons.get(dclass) if dclass else None
-            if lesson and lesson.get("hard_block_on_repeat"):
+            is_genuine_repeat = bool(
+                lesson
+                and lesson.get("hard_block_on_repeat")
+                and (lesson.get("hard_block") or not lesson.get("last_draft_sha256") or lesson.get("last_draft_sha256") != v2_sha)
+            )
+            if is_genuine_repeat and lesson is not None:
                 new_details = dict(f.details)
                 new_details["learned_hard_block"] = True
                 new_details["defect_class"] = dclass

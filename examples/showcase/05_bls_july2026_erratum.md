@@ -1,8 +1,8 @@
 # Erratum & Self-Audit — Flagship #5 (`05_bls_july2026_double_reversal_columnist.md`)
 
 **Date:** 2026-11-29  
-**Subject Essay (Preserved Sealed & Unmodified):** `examples/showcase/05_bls_july2026_double_reversal_columnist.md`  
-**Audit Mechanism:** Automated `$0.00` pre-publication copy-desk (`frontier redline` schedule-vs-completion lint + sentence-span Editor's X-Ray) run against `examples/corpus_bls_2026_oct/` and `examples/showcase/bls-2026-oct/`.
+**Subject Essay (Preserved Sealed & Byte-Identical):** `examples/showcase/05_bls_july2026_double_reversal_columnist.md`  
+**Audit Mechanism:** Automated `$0.00` pre-publication copy-desk (`frontier.redline.run_redline` schedule-vs-completion lint + `frontier.publish` sentence-span Editor's X-Ray) run against `examples/corpus_bls_2026_oct/` and `examples/showcase/bls-2026-oct/`.
 
 ---
 
@@ -14,14 +14,15 @@ Flagship #5's central thesis—that July 2026's `-23,000 -> +21,000 -> -10,000` 
 
 - **Original sealed text (¶5):**
   > *"On August 28, 2026, the Bureau published its preliminary annual benchmark estimate anchored to March counts from the Quarterly Census of Employment and Wages, derived from state unemployment insurance tax filings, yet official monthly payroll series are not updated from that preliminary notice."*
-- **What the local corpus actually supported:**
-  - The three-release corpus (`examples/corpus_bls_2026_oct/`) contains the July, August, and September 2026 Employment Situation releases (`01..03`). Its only mention of August 28, 2026 is the prospective announcement inside the **August 7, 2026** release (`01_employment_situation_july_2026_payroll_release.txt`, lines 157–163, `[S001:L162]`):
+- **What the local 3-release corpus actually supported:**
+  - The local corpus (`examples/corpus_bls_2026_oct/`) contains the July, August, and September 2026 Employment Situation releases (`01..03`). Its only mentions of August 28, 2026 are the prospective schedule heading and notice inside the **August 7, 2026** release (`01_employment_situation_july_2026_payroll_release.txt`, lines 157–163, `[S001:L157]` and `[S001:L162]`):
+    > *"2026 Preliminary Benchmark Revision to Establishment Survey Data to be Published on August 28, 2026"*
     > *"At 10:00 a.m. (ET) on August 28, 2026, the Bureau of Labor Statistics (BLS) **will publish** the preliminary estimate of the upcoming annual benchmark revision to the establishment survey data."*
-  - Neither the September 4 nor October 2 Employment Situation releases in that corpus reprint or verify the August 28 preliminary benchmark release itself. Converting a future-tense schedule notice (`will publish`) into past-tense completion (`published`) without ingesting the August 28 release overstates what the local dossier proves.
-- **Authentic Primary Source Clarification:**
-  - The actual BLS Preliminary Benchmark Revision notice for August 28, 2026 is published separately by BLS at `https://www.bls.gov/web/empsit/prebmk_08282026.htm` (and documented alongside BLS's annual benchmark methodology at `https://www.bls.gov/web/empsit/cesbmart.htm`).
-- **Corrected wording for future editions:**
-  > *"BLS scheduled its preliminary annual benchmark estimate for August 28, 2026 (`bls.gov/web/empsit/prebmk_08282026.htm`), anchored to March counts from the Quarterly Census of Employment and Wages (`[S001:L162]`); official monthly payroll series are not updated from that preliminary notice (`[S001:L164]`)."*
+  - Neither the September 4 nor October 2 Employment Situation releases in that corpus archive or verify the August 28 preliminary benchmark release itself. Converting a future-tense schedule notice (`will publish` / `to be Published`) into past-tense completion (`published`) without ingesting the August 28 release overstates what the local dossier proves.
+- **External Follow-Up Source Note (Unarchived in Local Corpus):**
+  - Confirming past-tense publication requires ingesting and hashing the separate BLS preliminary benchmark notice (referenced externally at `https://www.bls.gov/web/empsit/prebmk_08282026.htm`, **not yet archived or SHA-256 verified inside `examples/corpus_bls_2026_oct/`**; annual benchmark methodology is referenced in-corpus at `www.bls.gov/web/empsit/cesbmart.htm` via `[S003:L702]`).
+- **Corrected wording supported strictly by the local corpus:**
+  > *"BLS scheduled its preliminary annual benchmark estimate for August 28, 2026 (`[S001:L162]`), anchored to March counts from the Quarterly Census of Employment and Wages; official monthly payroll series are not updated from that preliminary notice (`[S001:L164]`)."*
 
 ### 2. Uncited Precision Statistic & Dropped Qualifier (`0.2 percent`, Paragraph 5, Sentence 3)
 
@@ -36,6 +37,6 @@ Flagship #5's central thesis—that July 2026's `-23,000 -> +21,000 -> -10,000` 
 
 ---
 
-## Closed-Loop Self-Learning Action Taken
+## Self-Learning Architecture Status (M14-C)
 
-Rather than silently editing the sealed Flagship #5 specimen (whose SHA-256 remains byte-identical), Editorial Beast logged both defect classes (`schedule_vs_completion_tense` and `unsourced_numeric_assertion`) into its SHA-256 hash-chained `editorial_lessons.jsonl` self-learning ledger. Subsequent runs automatically inject both counter-rules into the Revision Desk prompt and escalate repeats to a hard `SPIKE` block.
+Rather than silently editing the sealed Flagship #5 specimen (whose SHA-256 remains byte-identical), M14-C implements the closed-loop self-learning engine (`frontier/learning.py`), `lessons_path` read-back/write-back hooks on `run_redline()` and `run_claim_diff()`, and the `<!-- LEARNED_GUARDRAILS_SLOT -->` prompt slot in `prompts/revision_desk.md`. When invoked with a `lessons_path` ledger (and once wired into top-level CLI/pipeline orchestration), repeated occurrences of `schedule_vs_completion_tense` or `unsourced_numeric_assertion` are promoted from warning to hard `SPIKE` blocks and injected into the Revision Desk prompt.

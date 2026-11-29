@@ -43,10 +43,21 @@ _ISOLATED_CLI_BOOT = (
     "from frontier.cli import main; raise SystemExit(main(sys.argv[1:]))"
 )
 _ISOLATED_KILL_BOOT = (
-    "import sys, time; sys.path.insert(0, sys.argv.pop(1)); "
-    "from frontier.cli import main; "
-    "t0 = time.monotonic_ns(); rc = main(sys.argv[1:]); t1 = time.monotonic_ns(); "
-    "print(f'__M14_KILL_NS__={t0}:{t1}', flush=True); raise SystemExit(rc)"
+    "import os, sys, time\n"
+    "sys.path.insert(0, sys.argv.pop(1))\n"
+    "real_link = os.link\n"
+    "stamps = []\n"
+    "def _traced_link(src, dst, *a, **kw):\n"
+    "    if str(dst).endswith('KILL_SWITCH') and not stamps:\n"
+    "        stamps.append(time.monotonic_ns())\n"
+    "    return real_link(src, dst, *a, **kw)\n"
+    "os.link = _traced_link\n"
+    "from frontier.cli import main\n"
+    "rc = main(sys.argv[1:])\n"
+    "t1 = time.monotonic_ns()\n"
+    "t0 = stamps[0] if stamps else -1\n"
+    "print(f'__M14_KILL_NS__={t0}:{t1}', flush=True)\n"
+    "raise SystemExit(rc)\n"
 )
 
 
@@ -290,7 +301,11 @@ def _parse_kill_monotonic_ns(stdout_text: str) -> tuple[int, int] | None:
             payload = line.split("=", 1)[1].strip()
             parts = payload.split(":")
             if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
-                return int(parts[0]), int(parts[1])
+                t0, t1 = int(parts[0]), int(parts[1])
+                if t0 <= 0 or t1 <= 0 or t1 < t0:
+                    return None
+                return t0, t1
+            return None
     return None
 
 

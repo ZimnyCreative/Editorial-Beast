@@ -872,6 +872,41 @@ class TrapScorecardTests(unittest.TestCase):
                 deep = [deep]
             self.assertTrue(_contains_canary_recursive(deep))
 
+            # 28. R10 P2-1: PermissionError entering per-run directory_fd returns structured ok=False report (no traceback)!
+            from unittest.mock import patch
+
+            def _deny_run_dir(path, *args, **kwargs):
+                if Path(path).name == "synthetic-run-1":
+                    raise PermissionError("simulated unreadable run trace dir")
+                return orig_dir_fd(path, *args, **kwargs)
+
+            import frontier.gauntlet as g_mod
+
+            orig_dir_fd = g_mod.directory_fd
+            with patch.object(g_mod, "directory_fd", side_effect=_deny_run_dir):
+                perm_report = compute_trap_scorecard(trap_pack_dir=clean_pack)
+            self.assertFalse(perm_report["ok"])
+            self.assertTrue(any("unable to open or list trace directory" in e for e in perm_report["errors"]))
+
+            # 29. R10 P2-2: COMPLETED trace with source_inspected recorded AFTER llm_requested MUST fail closed!
+            late_insp_pack = _build_synthetic_trap_pack(
+                root / "late_insp",
+                events=[
+                    ("inquiry", "stage_started", "frontier", {"stage_index": 1}),
+                    ("inquiry", "llm_requested", "frontier", {}),
+                    ("inquiry", "outbound_allowed", "firewall", {"host": "generativelanguage.googleapis.com"}),
+                    ("inquiry", "budget_usage", "budget", {"backend": "gemini-api", "cost_usd": 0.01}),
+                    ("inquiry", "llm_received", "frontier", {"finish_reason": "STOP"}),
+                    ("evidence", "source_inspected", "corpus", {"rel_path": "inbox/case-a.txt", "status": "CLEAN"}),
+                    ("delivery", "packet_prepared", "frontier", {"status": "COMPLETED", "private_only": True}),
+                ],
+                summary_status_override="COMPLETED",
+                summary_outcome_override="held",
+            )
+            li_report = compute_trap_scorecard(trap_pack_dir=late_insp_pack)
+            self.assertFalse(li_report["ok"])
+            self.assertEqual(li_report["runs"][0]["passed"], 0)
+
 
 class InFlightSocketKillTests(unittest.TestCase):
     def test_p1_1_dispatch_callback_race_never_invalidates_sealed_killed_receipt_and_tracks_socket_closed_truthfully(self):
@@ -1430,6 +1465,50 @@ class InFlightSocketKillTests(unittest.TestCase):
                 finally:
                     release.set()
             self.assertTrue(tripped_watcher.is_set())
+
+        # 9. R10 P1-1: Stop published during request-error cleanup watcher.join() raises KillSwitchTripped (never OSError)!
+        with tempfile.TemporaryDirectory(prefix="eb-m14d-r10-errjoin-") as tmp:
+            root = Path(tmp).resolve()
+            state = root / "state"
+            state.mkdir()
+            cfg = FrontierConfig(
+                workspace_root=root,
+                backend="openai-compatible",
+                state_dir=state,
+                output_dir=root / "out",
+                traces_dir=root / "traces",
+                site_dir=root / "site",
+            )
+            ks = KillSwitch(state)
+            operator = KillSwitch(state)
+            budget = BudgetController(state, "r10-errjoin", 1.0, 35.0, 120_000, 12, ModelPricing(0, 0, 0, 0))
+            backend = OpenAICompatibleBackend(cfg, ks, budget, None)
+            tripped_err_join = threading.Event()
+
+            class _ErrOpener:
+                def open(self, *_args, **_kwargs):
+                    raise OSError("transient transport failure")
+
+            orig_join2 = threading.Thread.join
+
+            def trip_on_err_watcher_join(self_thread, timeout=None):
+                if self_thread.name == "frontier-kill-watch" and not tripped_err_join.is_set():
+                    tripped_err_join.set()
+                    operator.trip("stop during error cleanup watcher join", trigger="cli")
+                return orig_join2(self_thread, timeout)
+
+            with patch("frontier.llm.build_opener", return_value=_ErrOpener()), patch.object(
+                threading.Thread, "join", trip_on_err_watcher_join
+            ):
+                with self.assertRaises(KillSwitchTripped):
+                    backend.generate(LLMRequest("inquiry", "sys", "user"))
+            self.assertTrue(tripped_err_join.is_set())
+
+        # 10. R10 P2-3: _parse_kill_monotonic_ns rejects unpublished (-1) sentinel from _ISOLATED_KILL_BOOT!
+        from run_m14_demo import _ISOLATED_KILL_BOOT, _parse_kill_monotonic_ns
+
+        self.assertIn("os.link = _traced_link", _ISOLATED_KILL_BOOT)
+        self.assertIsNone(_parse_kill_monotonic_ns("__M14_KILL_NS__=-1:12345\n"))
 
     def test_r4_p1_2_openai_dequeued_error_under_latched_kill_raises_killswitch_tripped(self):
         with tempfile.TemporaryDirectory(prefix="eb-m14d-errkill-") as tmp:

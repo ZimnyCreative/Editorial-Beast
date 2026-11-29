@@ -2241,7 +2241,8 @@ def detect_scope_or_window_mismatch(
             continue
         # (a) Negative revision phrased as "missing" units
         if _NEG_MISSING_PHRASE_RE.search(sent.text) and (
-            re.search(r"-\d[\d,]*", sent.text) or re.search(r"\b(?:benchmark|downward\s+revision|overcount|gap)\b", sent.text, re.I)
+            re.search(r"-\d[\d,]*", sent.text)
+            or re.search(r"\b(?:benchmark|downward\s+revision|overcount|preliminary\s+revision)\b", sent.text, re.I)
         ):
             findings.append(
                 Finding(

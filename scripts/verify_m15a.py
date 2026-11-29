@@ -116,9 +116,9 @@ def verify_lessons_and_pulitzer_defects() -> dict:
         if len(ed1_pulitzer_kinds) != 5:
             raise AssertionError(f"Edition 1 expected 5/5 Pulitzer defect kinds, got {ed1_pulitzer_kinds}")
         ed1_nd = int(rep1["finding_counts"].get("NUMERIC_DRIFT", 0))
-        if ed1_nd > 1:
+        if ed1_nd != 1:
             raise AssertionError(
-                f"T1 guard violated: Edition 1 had {ed1_nd} NUMERIC_DRIFT findings (expected <=1 genuine sign-flip)"
+                f"T1 guard violated: Edition 1 expected exactly 1 genuine sign-flip NUMERIC_DRIFT (down from 37), got {ed1_nd}"
             )
 
         rep2 = run_redline(

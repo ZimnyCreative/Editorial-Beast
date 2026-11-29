@@ -121,5 +121,6 @@
   "lessons_head_sha256": "54696f281363a4891114ef09f315342e6119fb86f3aa751d3c22249043cf0b14",
   "rubric_path": "examples/showcase/06b-bls-dissent-self-learned/BLIND_COLD_READ_RUBRIC.md",
   "rubric_sha256": "8a106715059f087d47f2c061bbd1e7475ce6ddcc351a84b82900f8df535e857e",
+  "prompt_provenance_disclosure": "Takes 1 and 2 were recorded live prior to the R2 domain-generalization refactor of prompts/revision_desk.md and frontier/pipeline.py. Improvements reflect the combined effect of the 5 promoted editorial lessons, the multi-pass Revision Desk loop, and the prompt instructions active at recording time. Offline replay verifies exact reproducibility of recorded Take 2 calls against the sealed corpus and ledger, not re-generation under refactored R2 prompts.",
   "schema_version": "m15a.self_learned_progression.v1"
 }

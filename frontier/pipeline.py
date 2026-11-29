@@ -1981,33 +1981,33 @@ class FrontierPipeline:
             budget = self.budget.snapshot()
             if budget["remaining_llm_calls"]:
                 self.monitor.update(stage="revision")
-                try:
-                    rev_context = {
-                        **context, "prior_draft": draft,
-                        "violations": result.violations + issues + advisories + intent_notes + scope_notes,
-                        "warnings": result.warnings,
-                    }
-                    if self._galley_strict:
-                        voice_rev = (
-                            f"\n\n{voice_profile.revision_markdown}"
-                            if voice_profile is not None and voice_profile.revision_markdown
-                            else ""
-                        )
-                        if self._lessons_path is not None:
-                            self._verify_pinned_lessons()
-                            rev_spec = format_revision_guardrails(
-                                self._lessons_path, base_prompt=_revision_desk_spec(),
-                            )
-                        else:
-                            rev_spec = _revision_desk_spec()
-                        rev_instructions = (
-                            f"{galley_contract_preamble}\n\n"
-                            f"{_PULITZER_DRAFT_GATE}\n\n{rev_spec}{voice_rev}\n\n"
-                            f"{GALLEY_RULE}\n"
-                            "The audit notes are the editor's, written for you; answer them in the essay's own terms."
+                rev_context = {
+                    **context, "prior_draft": draft,
+                    "violations": result.violations + issues + advisories + intent_notes + scope_notes,
+                    "warnings": result.warnings,
+                }
+                if self._galley_strict:
+                    voice_rev = (
+                        f"\n\n{voice_profile.revision_markdown}"
+                        if voice_profile is not None and voice_profile.revision_markdown
+                        else ""
+                    )
+                    if self._lessons_path is not None:
+                        self._verify_pinned_lessons()
+                        rev_spec = format_revision_guardrails(
+                            self._lessons_path, base_prompt=_revision_desk_spec(),
                         )
                     else:
-                        rev_instructions = instructions + "\n\nRevise once using the supplied audit findings."
+                        rev_spec = _revision_desk_spec()
+                    rev_instructions = (
+                        f"{galley_contract_preamble}\n\n"
+                        f"{_PULITZER_DRAFT_GATE}\n\n{rev_spec}{voice_rev}\n\n"
+                        f"{GALLEY_RULE}\n"
+                        "The audit notes are the editor's, written for you; answer them in the essay's own terms."
+                    )
+                else:
+                    rev_instructions = instructions + "\n\nRevise once using the supplied audit findings."
+                try:
                     revised = _apply_disclosure(self._ask(
                         rev_instructions,
                         self._wrap_stage_payload(rev_context, prompt_quotes) + extra_envelopes,
@@ -2018,11 +2018,7 @@ class FrontierPipeline:
                         raise
                     self._event("revision_skipped", {"reason": str(error)})
                     break
-                except ValueError as error:
-                    orig_hard_pre = bool(issues or any(i.startswith("HARD:") for i in result.violations))
-                    if not orig_hard_pre and result.passed:
-                        self._event("revision_skipped", {"reason": f"retained_valid_draft: {error}"})
-                        break
+                except _ModelResponseBlocked:
                     raise
                 else:
                     rev_result, rev_issues, rev_advisories = assess(revised)

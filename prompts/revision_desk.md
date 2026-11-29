@@ -31,3 +31,5 @@ Answer each note in the essay's own terms: change the sentence; never describe t
 - Write prose paragraphs. Fold bold labels and lists into the argument. Keep an accurate technical term when a simpler word would lose the distinction.
 - Keep syntax where it carries causation or conditions. One qualification can be exact. A long sentence can be clear. Shortening every sentence turns an argument into fragments.
 - Check that every quotation is exact, each serious objection receives an answer, and the close gives the reader a consequence the opening earned.
+
+<!-- LEARNED_GUARDRAILS_SLOT -->

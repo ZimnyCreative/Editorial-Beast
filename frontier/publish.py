@@ -62,12 +62,23 @@ details.provenance summary{cursor:pointer;font-family:var(--font-ui);font-weight
 #eb-xray-toggle:checked ~ .xray-only,#eb-xray-toggle:checked ~ * .xray-only{display:block}
 #eb-xray-toggle:checked ~ * .xray-badge{display:inline-block;margin-right:8px;padding:1px 7px;border-radius:3px;font-family:var(--font-mono);font-size:.72rem;font-weight:700;vertical-align:baseline}
 #eb-xray-toggle:checked ~ article.prose .xray-para{padding:8px 12px;margin:0 0 1.15em;border-left:4px solid var(--paper-rule);border-radius:0 4px 4px 0}
-#eb-xray-toggle:checked ~ article.prose .xray-evidence{border-left-color:var(--verified-green);background:rgba(22,101,52,.06)}
-#eb-xray-toggle:checked ~ article.prose .xray-inference{border-left-color:var(--amber-ink);background:rgba(154,91,0,.07)}
-#eb-xray-toggle:checked ~ article.prose .xray-standpoint{border-left-color:var(--editorial-red);background:rgba(184,29,36,.06)}
+#eb-xray-toggle:checked ~ article.prose .xray-evidence{border-left-color:var(--verified-green);background:rgba(22,101,52,.04)}
+#eb-xray-toggle:checked ~ article.prose .xray-inference{border-left-color:var(--amber-ink);background:rgba(154,91,0,.05)}
+#eb-xray-toggle:checked ~ article.prose .xray-standpoint{border-left-color:var(--editorial-red);background:rgba(184,29,36,.04)}
+#eb-xray-toggle:checked ~ article.prose .xray-unsourced-assertion{border-left-color:var(--editorial-red);background:rgba(184,29,36,.06)}
+#eb-xray-toggle:checked ~ article.prose .xray-sent{display:inline;padding:1px 3px;border-radius:3px;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+#eb-xray-toggle:checked ~ article.prose .xray-sent-evidence{background:rgba(22,101,52,.13);border-bottom:2px solid var(--verified-green)}
+#eb-xray-toggle:checked ~ article.prose .xray-sent-inference{background:rgba(154,91,0,.11);border-bottom:2px solid var(--amber-ink)}
+#eb-xray-toggle:checked ~ article.prose .xray-sent-standpoint{background:rgba(184,29,36,.08);border-bottom:2px dotted var(--editorial-red)}
+#eb-xray-toggle:checked ~ article.prose .xray-sent-unsourced-assertion{background:#FEE2E2;border-bottom:2px solid var(--editorial-red)}
 .xray-badge-evidence{background:var(--verified-bg);color:var(--verified-green)}
 .xray-badge-inference{background:var(--amber-bg);color:var(--amber-ink)}
 .xray-badge-standpoint{background:#FEE2E2;color:var(--editorial-red)}
+.xray-badge-unsourced-assertion{background:#B81D24;color:#FFFDF8}
+.xray-diff-drawer{background:#FFFBF0;border:1px solid #F59E0B;border-left:5px solid var(--amber-ink);padding:14px 18px;margin-top:18px}
+.xray-diff-drawer summary{cursor:pointer;font-family:var(--font-ui);font-weight:700;font-size:.92rem;color:var(--amber-ink)}
+.xray-diff-before{color:var(--editorial-red);text-decoration:line-through;display:block;margin:4px 0}
+.xray-diff-after{color:var(--verified-green);display:block;margin:4px 0}
 .xray-legend{font-family:var(--font-mono);font-size:.76rem;background:var(--paper-surface);border:1px solid var(--paper-rule-strong);padding:10px 14px;margin-bottom:18px}
 .xray-shift-card{background:var(--paper-surface);border:1px solid var(--paper-rule-strong);border-left:5px solid #6D28D9;padding:16px 20px;margin:18px 0}
 .xray-shift-card h2{margin:0 0 10px;font-family:var(--font-ui);font-size:1.05rem;color:#4C1D95}
@@ -179,6 +190,502 @@ _QUOTE_NEGATION_PREFIX_RE = re.compile(
 _URL_OR_PATH_REDACT_RE = re.compile(
     r"(?i)(?:https?|hxxps?|ftp|file)://\S+|(?:/[\w.-]+){2,}|[A-Za-z]:\\[\w.\\-]+|\S+@\S+"
 )
+_SENT_ABBREV_RE = re.compile(
+    r"(?:\b(?:U\.S|U\.K|Mr|Mrs|Ms|Dr|Prof|Sen|Rep|Gov|Jr|Sr|St|No|Fig|Jan|Feb|Mar|Apr|Aug|Sept|Sep|Oct|Nov|Dec|a\.m|p\.m|e\.g|i\.e|vs|etc)\.|"
+    r"\b[A-Z]\.)$"
+)
+_SPECIFIC_DATE_RE = re.compile(
+    r"\b(?:"
+    r"(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2},\s+\d{4}"
+    r"|(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{4}"
+    r"|\d{4}-\d{2}-\d{2}"
+    r")\b",
+    re.I,
+)
+_INLINE_CITE_RE = re.compile(r"\[(S\d{3,})(?::L\d+)?\]")
+_INLINE_MULTI_CITE_TAIL_RE = re.compile(r"(?:\s*\[S\d{3,}(?::L\d+)?(?:\s*,\s*S\d{3,}(?::L\d+)?)*\])+")
+_ALLOWED_DIFF_CATEGORIES = frozenset(
+    {"DISCLOSED_CORRECTION", "SILENT_WALKBACK", "MAGNITUDE_SHIFT", "DROPPED_COMMITMENT"}
+)
+_MAX_SIDECAR_BYTES = 4 * 1024 * 1024
+_CLOCK_TIME_RE = re.compile(r"\b\d{1,2}:\d{2}(?:\s*(?:a\.m\.|p\.m\.|am|pm))?\b", re.I)
+_ALNUM_CODE_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9]*-\d+[A-Za-z0-9-]*\b")
+_NEGATED_SENTENCE_START_RE = re.compile(
+    r"^\s*(?:"
+    r"it\s+(?:is|was)\s+(?:false|untrue|wrong|incorrect)\s+that"
+    r"|it\s+(?:isn['’]t|is\s+not|wasn['’]t|was\s+not)\s+true\s+that"
+    r"|contrary\s+to\s+claims?\s+that"
+    r"|critics\s+(?:falsely|wrongly|mistakenly)\s+(?:claimed|argued|stated)\s+that"
+    r"|not\s+true\s+that|never\s+happened\s+that"
+    r")\b",
+    re.I,
+)
+_TRAILING_NEGATION_RE = re.compile(
+    r"\b(?:"
+    r"(?:which\s+)?(?:is|was)\s+(?:false|untrue|wrong|incorrect|disproved|refuted)"
+    r"|(?:which\s+)?(?:is\s+not|isn['’]t|was\s+not|wasn['’]t)\s+true"
+    r")\b",
+    re.I,
+)
+_EVIDENCE_TOK_RE = re.compile(r"[+-]?\$?\d+(?:[.,]\d+)*%?|[^\W_]+(?:'[^\W_]+)?", re.UNICODE)
+_SCALE_UNIT_FOLLOWERS = frozenset(
+    {
+        "k", "m", "b", "t", "bn", "mn", "tn", "mm", "pct", "pp", "bps", "grand",
+        "hundred", "thousand", "thousands", "million", "millions", "billion", "billions",
+        "trillion", "trillions", "percent", "percentage", "jobs", "dollars", "cents", "points", "basis",
+    }
+)
+_NUM_SUFFIX_RE = re.compile(
+    r"(?:[^\W_]|[%‰+])"
+    r"|[\s\-]*(?:%|(?:k|m|b|t|bn|mn|tn|mm|x|hundred|thousands?|millions?|billions?|trillions?|"
+    r"grand|per\s?cent|percent(?:age)?|pct|pp|bps)\b)",
+    re.I,
+)
+_VERBAL_SIGN_PREFIXES = frozenset({"minus", "negative", "neg", "plus", "positive"})
+
+
+def _map_1to1_evidence_chars(text: str) -> str:
+    """1:1 length-preserving character normalization so regex spans map to exact original offsets."""
+    return (
+        str(text or "")
+        .replace("\u2018", "'")
+        .replace("\u2019", "'")
+        .replace("\u201c", '"')
+        .replace("\u201d", '"')
+        .replace("\u2212", "-")
+        .replace("\u2013", "-")
+    )
+
+
+def _evidence_tokens_with_spans(text: str) -> list[tuple[str, int, int]]:
+    mapped = _map_1to1_evidence_chars(text)
+    return [(m.group(0).casefold(), m.start(), m.end()) for m in _EVIDENCE_TOK_RE.finditer(mapped)]
+
+
+def _normalize_evidence_text(text: str) -> str:
+    """Sign- and unit-preserving whole-token normalization for strict evidence matching."""
+    return " ".join(tok for tok, _, _ in _evidence_tokens_with_spans(text))
+
+
+def _split_xray_sentences(paragraph: str) -> list[str]:
+    """Split a galley paragraph into readable sentences while keeping trailing citations attached."""
+    text = paragraph.strip()
+    if not text:
+        return []
+    out: list[str] = []
+    start = 0
+    in_quotes = False
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        if ch in {'"', "\u201c", "\u201d"}:
+            # P1-2: Do not treat inch marks like 12" as an opening quotation mark.
+            if ch == '"' and not in_quotes and i > 0 and text[i - 1].isdigit():
+                i += 1
+                continue
+            if ch == "\u201c":
+                in_quotes = True
+            elif ch == "\u201d":
+                in_quotes = False
+            else:
+                in_quotes = not in_quotes
+        elif ch in ".!?":
+            closing_quote_follows = in_quotes and (i + 1 < n and text[i + 1] in {'"', "\u201d"})
+            if not in_quotes or closing_quote_follows:
+                j = i + 1
+                if closing_quote_follows:
+                    in_quotes = False
+                    j += 1
+                while j < n and text[j] in {'"', "'", "\u201d", ")", "]"}:
+                    if text[j] in {'"', "\u201d"}:
+                        in_quotes = False
+                    j += 1
+                # P2-6: Keep ALL trailing inline citation brackets like [S001] [S002] or [S001, S002] attached.
+                cite_m = _INLINE_MULTI_CITE_TAIL_RE.match(text[j:])
+                if cite_m:
+                    j += cite_m.end()
+                if j < n and text[j].isspace():
+                    k = j
+                    while k < n and text[k].isspace():
+                        k += 1
+                    prefix = text[start : i + 1]
+                    next_ch = text[k] if k < n else ""
+                    if (
+                        not _SENT_ABBREV_RE.search(prefix)
+                        and not (ch == "." and i > 0 and text[i - 1].isdigit() and i + 1 < n and text[i + 1].isdigit())
+                        and (
+                            not next_ch
+                            or next_ch.isupper()
+                            or next_ch.isdigit()
+                            or next_ch in {'$', '"', "\u201c", "(", "["}
+                        )
+                    ):
+                        seg = text[start:j].strip()
+                        if seg:
+                            out.append(seg)
+                        start = k
+                        i = k
+                        continue
+                if closing_quote_follows:
+                    in_quotes = True
+        i += 1
+    tail = text[start:].strip()
+    if tail:
+        out.append(tail)
+    return out or [text]
+
+
+def _extract_non_year_numbers(text: str) -> list[str]:
+    from frontier.redline import extract_numbers
+
+    # P2-7: Exclude clock times (8:30 a.m.), calendar dates (October 2, 2026), and alphanumeric codes (GPT-4, U-6).
+    scrubbed = _CLOCK_TIME_RE.sub(" ", text)
+    scrubbed = _SPECIFIC_DATE_RE.sub(" ", scrubbed)
+    scrubbed = _ALNUM_CODE_RE.sub(" ", scrubbed)
+    scrubbed = _INLINE_MULTI_CITE_TAIL_RE.sub(" ", scrubbed)
+    found: list[str] = []
+    for num in extract_numbers(scrubbed):
+        if num.unit == "count" and re.fullmatch(r"(?:19|20)\d{2}", num.raw.strip()):
+            continue
+        found.append(num.raw)
+    return found
+
+
+def _verify_and_bind_claims_lock(
+    claims_lock: dict | None,
+    packet: dict,
+) -> list[dict]:
+    """P1-3: Accept claims_lock ONLY after full seal/chain verification + draft & source hash binding."""
+    if not isinstance(claims_lock, dict):
+        return []
+    from frontier.redline import verify_claims_lock
+
+    ok, _errs = verify_claims_lock(claims_lock)
+    if not ok:
+        return []
+    draft_sha = str((packet.get("artifact_hashes") or {}).get("draft.md") or "").strip().lower()
+    lock_draft_sha = str(claims_lock.get("draft_sha256") or "").strip().lower()
+    if not draft_sha or not lock_draft_sha or lock_draft_sha != draft_sha:
+        return []
+    # Bind lock source hashes against packet clean_source_records / quotes when present.
+    packet_source_shas: set[str] = set()
+    for rec in packet.get("clean_source_records") or []:
+        if isinstance(rec, dict) and rec.get("sha256"):
+            packet_source_shas.add(str(rec["sha256"]).strip().lower())
+    for q in packet.get("quotes") or []:
+        if isinstance(q, dict) and q.get("source_sha256"):
+            packet_source_shas.add(str(q["source_sha256"]).strip().lower())
+    lock_sources = [s for s in (claims_lock.get("sources") or []) if isinstance(s, dict)]
+    if lock_sources:
+        if not packet_source_shas:
+            return []
+        for src in lock_sources:
+            ssha = str(src.get("sha256") or "").strip().lower()
+            if not ssha or ssha not in packet_source_shas:
+                return []
+    return [c for c in claims_lock.get("claims") or [] if isinstance(c, dict)]
+
+
+def _locked_claim_matches_sentence(sentence: str, locked_claims: list[dict]) -> str | None:
+    """P1-1 & P1-2: Strict sign/unit-preserving full-sentence match covering ALL numbers in the sentence."""
+    if not locked_claims or _NEGATED_SENTENCE_START_RE.search(sentence) or _TRAILING_NEGATION_RE.search(sentence):
+        return None
+    s_norm = _normalize_evidence_text(sentence)
+    if len(s_norm) < 12:
+        return None
+    s_sha = _hashlib.sha256(sentence.strip().encode("utf-8")).hexdigest()
+    matched_refs: list[str] = []
+    covered_values: set[tuple[str, str]] = set()
+    has_full_quote_claim = False
+    for cl in locked_claims:
+        if not isinstance(cl, dict):
+            continue
+        sid = str(cl.get("source_id") or "").strip()
+        if not sid or not _SAFE_SOURCE_ID_RE.fullmatch(sid):
+            continue
+        ln = _safe_line_no(cl.get("line_start"))
+        ref = f"{sid}:L{ln}" if ln is not None else sid
+        cl_sent = str(cl.get("sentence") or "")
+        exact_sha = bool(cl.get("sentence_sha256") and str(cl["sentence_sha256"]) == s_sha)
+        exact_norm = bool(cl_sent and _normalize_evidence_text(cl_sent) == s_norm)
+        if not (exact_sha or exact_norm):
+            continue
+        matched_refs.append(ref)
+        if cl.get("claim_type") == "quote":
+            has_full_quote_claim = True
+        elif cl.get("signed_value") is not None and cl.get("unit") is not None:
+            covered_values.add((str(cl["signed_value"]), str(cl["unit"])))
+    if not matched_refs:
+        return None
+    # P1-2: If sentence contains numbers, ensure every non-year number in the sentence is covered by a lock entry.
+    from frontier.redline import extract_numbers
+
+    scrubbed = _INLINE_MULTI_CITE_TAIL_RE.sub(
+        " ",
+        _ALNUM_CODE_RE.sub(" ", _SPECIFIC_DATE_RE.sub(" ", _CLOCK_TIME_RE.sub(" ", sentence))),
+    )
+    sent_nums = [
+        n
+        for n in extract_numbers(scrubbed)
+        if not (n.unit == "count" and re.fullmatch(r"(?:19|20)\d{2}", n.raw.strip()))
+    ]
+    if sent_nums and not has_full_quote_claim:
+        if not all((str(n.value), n.unit) in covered_values for n in sent_nums):
+            return None
+    return matched_refs[0]
+
+
+def _find_exact_quote_span(sentence: str, quotes: list[dict]) -> tuple[int, int, str, bool] | None:
+    """P1-A & P1-B: Locate an exact whole-token sign/unit-preserving quote span with exact offsets (no whole-sentence fallback)."""
+    s_toks = _evidence_tokens_with_spans(sentence)
+    if not s_toks:
+        return None
+    s_words = [t for t, _, _ in s_toks]
+    for q in quotes:
+        if not isinstance(q, dict) or _is_private_non_quotable(q):
+            continue
+        q_raw = str(q.get("text", "")).strip()
+        q_toks = _evidence_tokens_with_spans(q_raw)
+        if len(q_toks) < 3 or len(_normalize_evidence_text(q_raw)) < 18:
+            continue
+        q_words = [t for t, _, _ in q_toks]
+        q_len = len(q_words)
+        match_idx = -1
+        for i in range(0, len(s_words) - q_len + 1):
+            if s_words[i : i + q_len] != q_words:
+                continue
+            # P1-B: Refuse if a glued or adjacent scale/unit suffix alters a numeric quote ending (e.g. -10,000M, $5B, bn, per cent).
+            if any(c.isdigit() for c in q_words[-1]):
+                if _NUM_SUFFIX_RE.match(sentence, s_toks[i + q_len - 1][2]):
+                    continue
+                if i + q_len < len(s_words) and s_words[i + q_len] in _SCALE_UNIT_FOLLOWERS:
+                    continue
+            # P2: Refuse if a verbal sign modifier precedes a numeric-starting quote (e.g. "minus 10,000 jobs...").
+            if i > 0 and any(c.isdigit() for c in q_words[0]) and s_words[i - 1] in _VERBAL_SIGN_PREFIXES:
+                continue
+            match_idx = i
+            break
+        if match_idx == -1:
+            continue
+        span_start = s_toks[match_idx][1]
+        span_end = s_toks[match_idx + q_len - 1][2]
+        # Include immediate enclosing quotation marks, sentence-end punctuation, and trailing [S00x] citations ONLY.
+        if span_start > 0 and sentence[span_start - 1] in {'"', "\u201c"}:
+            span_start -= 1
+        while span_end < len(sentence) and sentence[span_end] in {".", ",", ";", "!", "?", '"', "\u201d"}:
+            span_end += 1
+        cm = _INLINE_MULTI_CITE_TAIL_RE.match(sentence[span_end:])
+        if cm:
+            span_end += cm.end()
+        src_id = str(q.get("source_id") or "S000")
+        ln = _safe_line_no(q.get("line_start")) or _safe_line_no(q.get("line_no"))
+        ref = f"{src_id}:L{ln}" if ln is not None else src_id
+        prefix_raw = sentence[max(0, span_start - 65) : span_start]
+        suffix_raw = sentence[span_end : min(len(sentence), span_end + 65)]
+        negated = bool(
+            _QUOTE_NEGATION_PREFIX_RE.search(_normalize_evidence_text(prefix_raw))
+            or _NEGATED_SENTENCE_START_RE.search(sentence)
+            or _TRAILING_NEGATION_RE.search(suffix_raw)
+        )
+        return span_start, span_end, ref, negated
+    return None
+
+
+def _inline_cite_backs_sentence(
+    sentence: str,
+    quotes: list[dict],
+    clean_source_records: list[dict] | None = None,
+) -> bool:
+    """P2-7: Verify an inline [S00x] citation actually corresponds to a supporting source/quote."""
+    cited_ids = set(_INLINE_CITE_RE.findall(sentence))
+    if not cited_ids:
+        return False
+    # Private sources cited inline are credited without requiring verbatim quote leakage.
+    private_sids = {
+        str(rec.get("source_id") or "").strip()
+        for rec in (clean_source_records or [])
+        if isinstance(rec, dict) and _is_private_source_record(rec)
+    } | {
+        str(q.get("source_id") or "").strip()
+        for q in quotes
+        if isinstance(q, dict) and _is_private_non_quotable(q)
+    }
+    if cited_ids & private_sids:
+        return True
+    s_tokens = _content_tokens(sentence)
+    s_nums = set(_extract_non_year_numbers(sentence))
+    for q in quotes:
+        if not isinstance(q, dict) or _is_private_non_quotable(q):
+            continue
+        sid = str(q.get("source_id") or "").strip()
+        if sid not in cited_ids:
+            continue
+        q_text = str(q.get("text") or "")
+        q_nums = set(_extract_non_year_numbers(q_text))
+        if s_nums and (s_nums & q_nums):
+            return True
+        if len(s_tokens & _content_tokens(q_text)) >= 3:
+            return True
+    return False
+
+
+def _classify_sentence_spans(
+    sentence: str,
+    quotes: list[dict],
+    claims: list[dict],
+    *,
+    locked_claims: list[dict] | None = None,
+    clean_source_records: list[dict] | None = None,
+) -> list[tuple[str, str, str]]:
+    """P1-2 & P2-a: Highlight ONLY the verified quote span as Evidence; classify leading/trailing outside text independently."""
+    qhit = _find_exact_quote_span(sentence, quotes)
+    if qhit is not None:
+        span_start, span_end, ref, negated = qhit
+        if negated:
+            return [("inference", f"Explicit Inference · disputes [{ref}]", sentence)]
+        lead = sentence[:span_start].strip()
+        quoted = sentence[span_start:span_end].strip()
+        trail = sentence[span_end:].strip()
+        has_lead = bool(re.search(r"[^\W_]|[%‰+]", lead))
+        has_trail = bool(re.search(r"[^\W_]|[%‰+]", trail))
+        if has_lead or has_trail:
+            segs: list[tuple[str, str, str]] = []
+            if has_lead:
+                l_nums = _extract_non_year_numbers(lead)
+                l_dates = _SPECIFIC_DATE_RE.findall(lead)
+                if l_nums or l_dates:
+                    markers = [*(l_nums[:2]), *(l_dates[:1])]
+                    segs.append(("unsourced-assertion", f"Unsourced Assertion ({', '.join(markers[:2])})", lead))
+                elif _STANDPOINT_CUES.search(lead):
+                    segs.append(("standpoint", "Editorial Standpoint", lead))
+                else:
+                    segs.append(("inference", f"Context · introduces [{ref}]", lead))
+            segs.append(("evidence", f"Evidence [{ref}]", quoted))
+            if has_trail:
+                t_nums = _extract_non_year_numbers(trail)
+                t_dates = _SPECIFIC_DATE_RE.findall(trail)
+                if t_nums or t_dates:
+                    markers = [*(t_nums[:2]), *(t_dates[:1])]
+                    segs.append(("unsourced-assertion", f"Unsourced Assertion ({', '.join(markers[:2])})", trail))
+                elif _STANDPOINT_CUES.search(trail):
+                    segs.append(("standpoint", "Editorial Standpoint", trail))
+                else:
+                    segs.append(("inference", "Explicit Inference", trail))
+            return segs
+        return [("evidence", f"Evidence [{ref}]", sentence)]
+
+    kind, badge = _classify_sentence_epistemic(
+        sentence,
+        quotes,
+        claims,
+        locked_claims=locked_claims,
+        clean_source_records=clean_source_records,
+    )
+    return [(kind, badge, sentence)]
+
+
+def _classify_sentence_epistemic(
+    sentence: str,
+    quotes: list[dict],
+    claims: list[dict],
+    *,
+    locked_claims: list[dict] | None = None,
+    clean_source_records: list[dict] | None = None,
+) -> tuple[str, str]:
+    """Sentence-level X-Ray classifier binding Evidence strictly to sign/unit-verified quote or lock spans."""
+    s_tokens = _content_tokens(sentence)
+
+    locked_public_quotes: dict[str, dict] = {}
+    for q in quotes:
+        if not isinstance(q, dict) or _is_private_non_quotable(q):
+            continue
+        qid = str(q.get("quote_id") or "").strip()
+        if qid:
+            locked_public_quotes[qid] = q
+
+    # 1) Exact sign/unit-preserving non-private locked quote containment -> Evidence [S00x:Lyy]
+    qhit = _find_exact_quote_span(sentence, quotes)
+    if qhit is not None:
+        span_start, span_end, ref, negated = qhit
+        if negated:
+            return "inference", f"Explicit Inference · disputes [{ref}]"
+        outside = (sentence[:span_start] + " " + sentence[span_end:]).strip()
+        outside_nums = _extract_non_year_numbers(outside)
+        if outside_nums:
+            return "unsourced-assertion", f"Unsourced Assertion ({', '.join(outside_nums[:2])})"
+        return "evidence", f"Evidence [{ref}]"
+
+    # 2) Verified draft.claims.lock full-sentence binding -> Evidence [S00x:Lyy]
+    lock_ref = _locked_claim_matches_sentence(sentence, locked_claims or [])
+    if lock_ref is not None:
+        return "evidence", f"Evidence [{lock_ref}]"
+
+    # 3) Numbers/percentages or specific dates with ZERO locked quote / claims_lock / backed inline [S00x] binding
+    #    -> explicit Unsourced Assertion badge (catches Flagship #5 para 5 uncited 0.2% & Aug 28 claim).
+    nums = _extract_non_year_numbers(sentence)
+    dates = _SPECIFIC_DATE_RE.findall(sentence)
+    has_backed_inline_cite = _inline_cite_backs_sentence(sentence, quotes, clean_source_records)
+    if (nums or dates) and not has_backed_inline_cite:
+        markers = [*(nums[:2]), *(dates[:1])]
+        detail = ", ".join(markers[:2])
+        return "unsourced-assertion", f"Unsourced Assertion ({detail})" if detail else "Unsourced Assertion"
+
+    # 4) Non-exact lexical overlap against locked non-private quotes -> Inference / Standpoint
+    best_quote: tuple[float, dict] | None = None
+    for q in quotes:
+        if not isinstance(q, dict) or _is_private_non_quotable(q):
+            continue
+        q_tokens = _content_tokens(str(q.get("text", "")))
+        if len(q_tokens) < 4 or not s_tokens:
+            continue
+        shared = s_tokens & q_tokens
+        if len(shared) < 4:
+            continue
+        overlap = len(shared) / len(q_tokens)
+        if overlap >= 0.45 and (best_quote is None or overlap > best_quote[0]):
+            best_quote = (overlap, q)
+
+    if best_quote is not None:
+        q = best_quote[1]
+        src_id = str(q.get("source_id") or "S000")
+        ln = _safe_line_no(q.get("line_start")) or _safe_line_no(q.get("line_no"))
+        ref = f"{src_id}:L{ln}" if ln is not None else src_id
+        if _STANDPOINT_CUES.search(sentence):
+            return "standpoint", f"Editorial Standpoint · cites {ref}"
+        return "inference", f"Explicit Inference · related record [{ref}]"
+
+    # 5) Sidecar evidence claims lexical match -> Explicit Inference
+    best_claim_score = 0.0
+    best_claim_ref = ""
+    for cl in claims:
+        if not isinstance(cl, dict):
+            continue
+        c_tokens = _content_tokens(str(cl.get("claim", "")))
+        if len(c_tokens) < 4 or not s_tokens:
+            continue
+        shared = s_tokens & c_tokens
+        if len(shared) < 4:
+            continue
+        score = len(shared) / len(c_tokens)
+        if score > best_claim_score:
+            best_claim_score = score
+            cites = cl.get("quote_ids") or cl.get("citations") or []
+            verified_ref = ""
+            if isinstance(cites, list):
+                for cid in cites:
+                    cid_str = str(cid).strip()
+                    if cid_str in locked_public_quotes:
+                        verified_ref = cid_str
+                        break
+            best_claim_ref = verified_ref
+
+    if _STANDPOINT_CUES.search(sentence):
+        return "standpoint", "Editorial Standpoint"
+    if best_claim_score >= 0.30 or _INFERENCE_CUES.search(sentence):
+        suffix = f" · grounded in [{best_claim_ref}]" if best_claim_ref else ""
+        return "inference", f"Explicit Inference{suffix}"
+    return "standpoint", "Editorial Standpoint"
 
 
 def _content_tokens(text: str) -> set[str]:
@@ -510,29 +1017,167 @@ def _render_xray_quarantine_drawer(packet: dict) -> str:
     )
 
 
-def _render_packet_article_html(packet: dict) -> str:
+def _render_xray_claim_diff_drawer(
+    claim_diff: dict | None,
+    private_norms: tuple[tuple[str, ...], tuple[str, ...]],
+    private_phrases: tuple[str, ...],
+    *,
+    packet_draft_sha256: str = "",
+    withhold_all_free_text: bool = False,
+) -> str:
+    """Render a zero-JS pure-HTML <details> drawer bound strictly to this article's draft_sha256."""
+    if not isinstance(claim_diff, dict):
+        return ""
+    changes = claim_diff.get("changes")
+    if not isinstance(changes, list):
+        return ""
+    # P1-3 & P1-4: Bind claim_diff strictly to this article's draft_sha256 (never attach an unrelated diff).
+    after_sha = str(claim_diff.get("after_sha256") or "").strip().lower()
+    if not packet_draft_sha256 or not after_sha or after_sha != packet_draft_sha256.strip().lower():
+        return ""
+
+    esc = html.escape
+    raw_before_name = str(claim_diff.get("before_name") or "v1")
+    raw_after_name = str(claim_diff.get("after_name") or "v2")
+    diff_private_hint = (
+        withhold_all_free_text
+        or str(claim_diff.get("before_guardrail_status") or "CLEAN").upper() != "CLEAN"
+        or str(claim_diff.get("after_guardrail_status") or "CLEAN").upper() != "CLEAN"
+        or _has_private_leak_any(raw_before_name, private_norms, private_phrases)
+        or _has_private_leak_any(raw_after_name, private_norms, private_phrases)
+        or "subscription" in raw_before_name.casefold()
+        or "subscription" in raw_after_name.casefold()
+        or "private" in raw_before_name.casefold()
+        or "private" in raw_after_name.casefold()
+    )
+    before_name = esc("[withheld-before]" if diff_private_hint else raw_before_name)
+    after_name = esc("[withheld-after]" if diff_private_hint else raw_after_name)
+    if not changes:
+        return (
+            '<details class="xray-diff-drawer xray-only">'
+            f"<summary>Edition Claim Diff · 0 walkbacks or shifts ({before_name} &rarr; {after_name})</summary>"
+            '<p class="meta">No modal walkbacks, dropped commitments, or numeric shifts detected.</p>'
+            "</details>"
+        )
+
+    items: list[str] = []
+    for ch in changes:
+        if not isinstance(ch, dict):
+            continue
+        raw_cat = str(ch.get("category") or "UNSPECIFIED").strip().upper()
+        cat = raw_cat if raw_cat in _ALLOWED_DIFF_CATEGORIES else "UNSPECIFIED"
+        pill_cls = "pill" if cat == "DISCLOSED_CORRECTION" else "pill pill-warn"
+        v1_ln = _safe_line_no(ch.get("v1_line"))
+        v2_ln = _safe_line_no(ch.get("v2_line"))
+        loc = f"L{v1_ln or '?'} &rarr; L{v2_ln or '?'}"
+        summary = str(ch.get("summary") or "").strip()
+        v1_clause = str(ch.get("v1_clause") or "").strip()
+        v2_clause = str(ch.get("v2_clause") or "").strip()
+        if diff_private_hint:
+            summary = "[Withheld: packet includes private-brief-only sources]" if summary else ""
+            v1_clause = "[Withheld: private-brief-only sources present]" if v1_clause else ""
+            v2_clause = "[Withheld: private-brief-only sources present]" if v2_clause else ""
+        else:
+            if _has_private_leak_any(summary, private_norms, private_phrases):
+                summary = "[Withheld: private-brief-only content]"
+            if _has_private_leak_any(v1_clause, private_norms, private_phrases):
+                v1_clause = "[Withheld: private-brief-only content]"
+            if _has_private_leak_any(v2_clause, private_norms, private_phrases):
+                v2_clause = "[Withheld: private-brief-only content]"
+        parts = [
+            f'<li><span class="{pill_cls}">{esc(cat)}</span> <code>{loc}</code> · <strong>{esc(summary)}</strong>'
+        ]
+        if v1_clause:
+            parts.append(f'<span class="xray-diff-before">Before: {esc(v1_clause)}</span>')
+        if v2_clause:
+            parts.append(f'<span class="xray-diff-after">After: {esc(v2_clause)}</span>')
+        parts.append("</li>")
+        items.append("".join(parts))
+
+    silent_cnt = sum(
+        1
+        for ch in changes
+        if isinstance(ch, dict)
+        and str(ch.get("category") or "").strip().upper() in {"SILENT_WALKBACK", "MAGNITUDE_SHIFT", "DROPPED_COMMITMENT"}
+    )
+    return (
+        '<details class="xray-diff-drawer xray-only" open>'
+        f"<summary>Edition Claim Diff · {len(items)} change(s) ({silent_cnt} undisclosed walkback/shift) · {before_name} &rarr; {after_name}</summary>"
+        f'<ul class="quote-list">{"".join(items)}</ul>'
+        "</details>"
+    )
+
+
+def _render_packet_article_html(
+    packet: dict,
+    *,
+    claim_diff: dict | None = None,
+    claims_lock: dict | None = None,
+) -> str:
     esc = html.escape
     private_norms = _private_leak_needles(packet["quotes"])
+    private_phrases = _private_source_phrases(packet)
+    has_private_sources = (
+        any(_is_private_non_quotable(q) for q in packet.get("quotes") or [] if isinstance(q, dict))
+        or any(_is_private_source_record(s) for s in packet.get("clean_source_records") or [])
+        or any(_is_private_source_record(s) for s in packet.get("quarantined_source_records") or [])
+    )
     claims = packet.get("evidence_claims") or []
+    # P1-3: Only trust cryptographically verified & draft-bound claims_lock sidecars (never raw unverified lists).
+    raw_lock = claims_lock if claims_lock is not None else packet.get("claims_lock")
+    locked_claims = _verify_and_bind_claims_lock(raw_lock if isinstance(raw_lock, dict) else None, packet)
+    clean_records = packet.get("clean_source_records") or []
+
     para_blocks: list[str] = []
-    epistemic_counts = {"evidence": 0, "inference": 0, "standpoint": 0}
+    epistemic_counts = {"evidence": 0, "inference": 0, "standpoint": 0, "unsourced-assertion": 0}
     for p in packet["paragraphs"]:
-        kind, badge_label = _classify_paragraph_epistemic(p, packet["quotes"], claims)
-        epistemic_counts[kind] += 1
-        para_blocks.append(
-            f'<p class="xray-para xray-{kind}">'
-            f'<span class="xray-badge xray-badge-{kind}">{esc(badge_label)}</span>'
-            f"{esc(p)}</p>"
-        )
+        sentences = _split_xray_sentences(p)
+        sent_spans: list[str] = []
+        para_kinds: list[str] = []
+        for sent in sentences:
+            segs = _classify_sentence_spans(
+                sent,
+                packet["quotes"],
+                claims,
+                locked_claims=locked_claims,
+                clean_source_records=clean_records,
+            )
+            for skind, sbadge, seg_text in segs:
+                epistemic_counts[skind] += 1
+                para_kinds.append(skind)
+                sent_spans.append(
+                    f'<span class="xray-sent xray-sent-{skind}">'
+                    f'<span class="xray-badge xray-badge-{skind}">{esc(sbadge)}</span>'
+                    f"{esc(seg_text)}</span>"
+                )
+        if "unsourced-assertion" in para_kinds:
+            pkind = "unsourced-assertion"
+        elif "evidence" in para_kinds:
+            pkind = "evidence"
+        elif "inference" in para_kinds:
+            pkind = "inference"
+        else:
+            pkind = "standpoint"
+        para_blocks.append(f'<p class="xray-para xray-{pkind}">{" ".join(sent_spans)}</p>')
     paragraphs_html = "\n".join(para_blocks)
     shift_card_html = _render_xray_shift_card(packet, private_norms)
     quarantine_drawer_html = _render_xray_quarantine_drawer(packet)
+    effective_diff = claim_diff if claim_diff is not None else packet.get("claim_diff")
+    packet_draft_sha = str((packet.get("artifact_hashes") or {}).get("draft.md") or "")
+    diff_drawer_html = _render_xray_claim_diff_drawer(
+        effective_diff if isinstance(effective_diff, dict) else None,
+        private_norms,
+        private_phrases,
+        packet_draft_sha256=packet_draft_sha,
+        withhold_all_free_text=has_private_sources,
+    )
     xray_legend_html = (
         '<div class="xray-legend xray-only">'
-        "<strong>EDITOR'S X-RAY ACTIVE (ZERO JS · PURE CSS):</strong> "
+        "<strong>EDITOR'S X-RAY ACTIVE (ZERO JS · PURE CSS · SENTENCE-SPAN):</strong> "
         f'<span class="pill">Evidence ({epistemic_counts["evidence"]})</span> '
         f'<span class="pill pill-warn">Explicit Inference ({epistemic_counts["inference"]})</span> '
-        f'<span class="pill" style="background:#FEE2E2;color:var(--editorial-red)">Editorial Standpoint ({epistemic_counts["standpoint"]})</span>'
+        f'<span class="pill" style="background:#FEE2E2;color:var(--editorial-red)">Editorial Standpoint ({epistemic_counts["standpoint"]})</span> '
+        f'<span class="pill" style="background:#B81D24;color:#FFFDF8">Unsourced Assertion ({epistemic_counts["unsourced-assertion"]})</span>'
         " · Galley prose in <code>draft.md</code> remains 100% pure &amp; unmodified."
         "</div>"
     )
@@ -621,6 +1266,7 @@ def _render_packet_article_html(packet: dict) -> str:
   {paragraphs_html}
 </article>
 {quarantine_drawer_html}
+{diff_drawer_html}
 <details class="provenance" open>
   <summary>Verified Quote Provenance Drawer ({len(packet['quotes'])} locked verbatim quotes)</summary>
   <ul class="quote-list">{quotes_html}</ul>
@@ -716,13 +1362,59 @@ def _render_edition_index_html(packets: list[dict]) -> str:
 """
 
 
-def publish_packets(output_dir: Path, site_dir: Path) -> dict:
+def render_broadsheet_html(
+    packet: dict,
+    *,
+    claim_diff: dict | None = None,
+    claims_lock: dict | None = None,
+) -> str:
+    """Public zero-JS broadsheet article renderer with fail-closed privacy check & sentence-span X-Ray."""
+    if _detect_private_leak_in_packet(
+        str(packet.get("title") or ""),
+        str(packet.get("deck") or ""),
+        list(packet.get("paragraphs") or []),
+        list(packet.get("quotes") or []),
+    ):
+        raise ValueError("Refusing to render broadsheet: Private-Brief-Only subscription text detected in draft")
+    return _render_packet_article_html(packet, claim_diff=claim_diff, claims_lock=claims_lock)
+
+
+def _load_optional_json_sidecar(spec: dict | Path | None, label: str) -> dict | None:
+    if spec is None:
+        return None
+    if isinstance(spec, dict):
+        return spec
+    raw_p = Path(spec)
+    if ".." in raw_p.parts or raw_p.is_symlink():
+        raise ValueError(f"Unsafe {label} path: {spec}")
+    resolved = resolve_trusted_root(raw_p)
+    if not resolved.is_file():
+        raise ValueError(f"{label} file does not exist: {resolved}")
+    with read_file(resolved) as fh:
+        raw = fh.read(_MAX_SIDECAR_BYTES + 1)
+    if len(raw) > _MAX_SIDECAR_BYTES:
+        raise ValueError(f"{label} file exceeds maximum allowed size ({_MAX_SIDECAR_BYTES} bytes)")
+    loaded = strict_json(raw)
+    if not isinstance(loaded, dict):
+        raise ValueError(f"{label} JSON must be an object")
+    return loaded
+
+
+def publish_packets(
+    output_dir: Path,
+    site_dir: Path,
+    *,
+    claim_diff: dict | Path | None = None,
+    claims_lock: dict | Path | None = None,
+) -> dict:
     """Render completed editorial packets from output_dir into a confined static site_dir."""
     out_root = resolve_trusted_root(output_dir)
     site_root = resolve_trusted_root(site_dir)
     site_root.mkdir(parents=True, exist_ok=True)
     articles_dir = assert_path_within(site_root / "articles", site_root)
     articles_dir.mkdir(parents=True, exist_ok=True)
+    loaded_diff = _load_optional_json_sidecar(claim_diff, "claim_diff")
+    loaded_lock = _load_optional_json_sidecar(claims_lock, "claims_lock")
 
     run_dirs: list[Path] = []
     if (out_root / "receipt.json").is_file() and (out_root / "draft.md").is_file():
@@ -836,7 +1528,10 @@ def publish_packets(output_dir: Path, site_dir: Path) -> dict:
             "artifact_hashes": receipt.get("artifact_hashes") or {},
         }
         html_path = assert_path_within(articles_dir / f"{slug}.html", site_root)
-        atomic_write(html_path, _render_packet_article_html(packet).encode("utf-8"))
+        atomic_write(
+            html_path,
+            render_broadsheet_html(packet, claim_diff=loaded_diff, claims_lock=loaded_lock).encode("utf-8"),
+        )
         packet["html_path"] = str(html_path)
         published.append(packet)
 

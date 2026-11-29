@@ -631,6 +631,10 @@ def run_claim_diff(
     *,
     strict: bool = False,
     killswitch: KillSwitch | None = None,
+    lessons_path: Path | None = None,
+    record_lessons: bool = False,
+    run_id: str = "",
+    escalation_threshold: int = 2,
 ) -> dict[str, Any]:
     """Compare ``before_path`` (v1) against ``after_path`` (v2) for silent walkbacks & shifts."""
     if killswitch is not None:
@@ -826,8 +830,62 @@ def run_claim_diff(
         + counts.get("MAGNITUDE_SHIFT", 0)
         + counts.get("DROPPED_COMMITMENT", 0)
     )
-    return {
-        "ok": (silent_issues == 0) if strict else True,
+
+    learned_hard_blocks: list[dict[str, Any]] = []
+    active_guardrails_md = ""
+    if lessons_path is not None:
+        from frontier.learning import (
+            CLAIM_DIFF_CATEGORY_TO_DEFECT,
+            format_revision_guardrails,
+            load_active_lessons,
+            record_lessons_from_claim_diff,
+        )
+
+        active_lessons = load_active_lessons(lessons_path, escalation_threshold=escalation_threshold)
+        active_guardrails_md = format_revision_guardrails(lessons_path, escalation_threshold=escalation_threshold)
+        upgraded: list[DiffFinding] = []
+        for f in findings:
+            dclass = CLAIM_DIFF_CATEGORY_TO_DEFECT.get(f.category)
+            lesson = active_lessons.get(dclass) if dclass else None
+            is_genuine_repeat = bool(
+                lesson
+                and lesson.get("hard_block_on_repeat")
+                and (lesson.get("hard_block") or not lesson.get("last_draft_sha256") or lesson.get("last_draft_sha256") != v2_sha)
+            )
+            if is_genuine_repeat and lesson is not None:
+                new_details = dict(f.details)
+                new_details["learned_hard_block"] = True
+                new_details["defect_class"] = dclass
+                new_details["prior_hits"] = lesson["hit_count"]
+                upgraded.append(
+                    DiffFinding(
+                        category=f.category,
+                        severity="hard_block",
+                        v1_line=f.v1_line,
+                        v2_line=f.v2_line,
+                        v1_clause=f.v1_clause,
+                        v2_clause=f.v2_clause,
+                        summary=f"[LEARNED HARD BLOCK · SPIKE] {f.summary}",
+                        details=new_details,
+                    )
+                )
+                learned_hard_blocks.append(
+                    {
+                        "defect_class": dclass,
+                        "category": f.category,
+                        "v1_line": f.v1_line,
+                        "v2_line": f.v2_line,
+                        "prior_hits": lesson["hit_count"],
+                        "counter_rule": lesson["counter_rule"],
+                    }
+                )
+            else:
+                upgraded.append(f)
+        findings = upgraded
+
+    auto_revision_required = bool(learned_hard_blocks)
+    report: dict[str, Any] = {
+        "ok": (not auto_revision_required) and ((silent_issues == 0) if strict else True),
         "cost_usd": 0.0,
         "before_name": v1_path.name,
         "before_sha256": v1_sha,
@@ -840,4 +898,18 @@ def run_claim_diff(
         "category_counts": counts,
         "silent_issue_count": silent_issues,
         "changes": [asdict(f) for f in findings],
+        "auto_revision_required": auto_revision_required,
+        "learned_hard_blocks": learned_hard_blocks,
+        "active_learned_guardrails": active_guardrails_md,
+        "recorded_lessons": [],
     }
+    if lessons_path is not None and record_lessons:
+        from frontier.learning import record_lessons_from_claim_diff
+
+        report["recorded_lessons"] = record_lessons_from_claim_diff(
+            lessons_path,
+            report,
+            source_run_id=run_id or v2_path.name,
+            escalation_threshold=escalation_threshold,
+        )
+    return report

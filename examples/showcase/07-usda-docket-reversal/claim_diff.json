@@ -1,0 +1,296 @@
+{
+  "active_learned_guardrails": "",
+  "after_guardrail_status": "CLEAN",
+  "after_name": "draft.md",
+  "after_sha256": "aa08f05d784230897bf1f28443c6ddd4cc0f631786b13e3628a3c6bedfd2abb9",
+  "auto_revision_required": false,
+  "before_guardrail_status": "CLEAN",
+  "before_name": "baseline_advisory_2025_07_03.md",
+  "before_sha256": "965abd7f79fc106e7c066bfdc3c07e7072741f2c4222a4bb604c67c352829d96",
+  "category_counts": {
+    "MAGNITUDE_SHIFT": 4,
+    "SILENT_WALKBACK": 2
+  },
+  "changes": [
+    {
+      "category": "SILENT_WALKBACK",
+      "details": {
+        "added_hedges": [],
+        "dropped_numbers": [
+          {
+            "before_raw": "03",
+            "before_value": "3",
+            "unit": "count"
+          },
+          {
+            "before_raw": "00",
+            "before_value": "0",
+            "unit": "count"
+          },
+          {
+            "before_raw": "00",
+            "before_value": "0",
+            "unit": "count"
+          },
+          {
+            "before_raw": "0008",
+            "before_value": "8",
+            "unit": "count"
+          }
+        ],
+        "match_score": 4.958,
+        "numeric_shifts": [
+          {
+            "after_raw": "13664",
+            "after_unit": "count",
+            "after_value": "13664",
+            "before_raw": "07",
+            "before_value": "7",
+            "canonical_unit": "count",
+            "delta": "+13657",
+            "sign_flip": false,
+            "unit": "count"
+          }
+        ],
+        "polarity_flip": false,
+        "soft_scopes_v2": [],
+        "strong_modals_v1": [],
+        "strong_scopes_v1": [],
+        "weak_modals_v2": []
+      },
+      "severity": "high",
+      "summary": "Silent walkback \u2014 quantitative threshold dropped: 03, 00, 00, 0008.",
+      "v1_clause": "Published: 2025-07-03T14:00:00Z Docket-ID: USDA-2025-0008 Baseline-Document: FR Doc.",
+      "v1_line": 3,
+      "v2_clause": "2025-13664 was published as an \"Interim final rule; correction.\" [S003] Rather than amending codified regulations, it reached back into the preamble of FR Doc.",
+      "v2_line": 15
+    },
+    {
+      "category": "MAGNITUDE_SHIFT",
+      "details": {
+        "match_score": 4.958,
+        "numeric_shifts": [
+          {
+            "after_raw": "13664",
+            "after_unit": "count",
+            "after_value": "13664",
+            "before_raw": "07",
+            "before_value": "7",
+            "canonical_unit": "count",
+            "delta": "+13657",
+            "sign_flip": false,
+            "unit": "count"
+          }
+        ]
+      },
+      "severity": "high",
+      "summary": "Undisclosed numeric shift: 07 -> 13664.",
+      "v1_clause": "Published: 2025-07-03T14:00:00Z Docket-ID: USDA-2025-0008 Baseline-Document: FR Doc.",
+      "v1_line": 3,
+      "v2_clause": "2025-13664 was published as an \"Interim final rule; correction.\" [S003] Rather than amending codified regulations, it reached back into the preamble of FR Doc.",
+      "v2_line": 15
+    },
+    {
+      "category": "MAGNITUDE_SHIFT",
+      "details": {
+        "match_score": 5.7,
+        "numeric_shifts": [
+          {
+            "after_raw": "90",
+            "after_unit": "count",
+            "after_value": "90",
+            "before_raw": "12326",
+            "before_value": "12326",
+            "canonical_unit": "count",
+            "delta": "-12236",
+            "sign_flip": false,
+            "unit": "count"
+          },
+          {
+            "after_raw": "33871",
+            "after_unit": "count",
+            "after_value": "33871",
+            "before_raw": "90",
+            "before_value": "90",
+            "canonical_unit": "count",
+            "delta": "+33781",
+            "sign_flip": false,
+            "unit": "count"
+          },
+          {
+            "after_raw": "90",
+            "after_unit": "count",
+            "after_value": "90",
+            "before_raw": "29632",
+            "before_value": "29632",
+            "canonical_unit": "count",
+            "delta": "-29542",
+            "sign_flip": false,
+            "unit": "count"
+          }
+        ]
+      },
+      "severity": "high",
+      "summary": "Undisclosed numeric shift: 12326 -> 90; 90 -> 33871; 29632 -> 90.",
+      "v1_clause": "2025-12326 (90 FR 29632)",
+      "v1_line": 5,
+      "v2_clause": "Environmental lawyers and rural borrowers should read the full unexcerpted pages of 90 FR 33871 and 90 FR 34165 beside 90 FR 29632 before filing comments or challenging a categorical exclusion [S001, S002, S003].",
+      "v2_line": 21
+    },
+    {
+      "category": "SILENT_WALKBACK",
+      "details": {
+        "added_hedges": [],
+        "dropped_numbers": [
+          {
+            "before_raw": "0008",
+            "before_value": "8",
+            "unit": "count"
+          },
+          {
+            "before_raw": "0503",
+            "before_value": "503",
+            "unit": "count"
+          }
+        ],
+        "match_score": 5.643,
+        "numeric_shifts": [
+          {
+            "after_raw": "0008",
+            "after_unit": "count",
+            "after_value": "8",
+            "before_raw": "12326",
+            "before_value": "12326",
+            "canonical_unit": "count",
+            "delta": "-12318",
+            "sign_flip": false,
+            "unit": "count"
+          },
+          {
+            "after_raw": "7",
+            "after_unit": "count",
+            "after_value": "7",
+            "before_raw": "90",
+            "before_value": "90",
+            "canonical_unit": "count",
+            "delta": "-83",
+            "sign_flip": false,
+            "unit": "count"
+          },
+          {
+            "after_raw": "1",
+            "after_unit": "count",
+            "after_value": "1",
+            "before_raw": "29632",
+            "before_value": "29632",
+            "canonical_unit": "count",
+            "delta": "-29631",
+            "sign_flip": false,
+            "unit": "count"
+          }
+        ],
+        "polarity_flip": false,
+        "soft_scopes_v2": [],
+        "strong_modals_v1": [],
+        "strong_scopes_v1": [],
+        "weak_modals_v2": []
+      },
+      "severity": "high",
+      "summary": "Silent walkback \u2014 quantitative threshold dropped: 0008, 0503.",
+      "v1_clause": "2025-12326, 90 FR 29632, docket USDA-2025-0008, RIN 0503-AA86) on July 3, 2025.",
+      "v1_line": 7,
+      "v2_clause": "Unless an unexcerpted clause or later docket entry in USDA-2025-0008 moved either anchor, subcomponent officials have held discretionary authority under revised 7 CFR part 1b since July 3, 2025, and the public window closes August 4, 2025.",
+      "v2_line": 21
+    },
+    {
+      "category": "MAGNITUDE_SHIFT",
+      "details": {
+        "match_score": 5.643,
+        "numeric_shifts": [
+          {
+            "after_raw": "0008",
+            "after_unit": "count",
+            "after_value": "8",
+            "before_raw": "12326",
+            "before_value": "12326",
+            "canonical_unit": "count",
+            "delta": "-12318",
+            "sign_flip": false,
+            "unit": "count"
+          },
+          {
+            "after_raw": "7",
+            "after_unit": "count",
+            "after_value": "7",
+            "before_raw": "90",
+            "before_value": "90",
+            "canonical_unit": "count",
+            "delta": "-83",
+            "sign_flip": false,
+            "unit": "count"
+          },
+          {
+            "after_raw": "1",
+            "after_unit": "count",
+            "after_value": "1",
+            "before_raw": "29632",
+            "before_value": "29632",
+            "canonical_unit": "count",
+            "delta": "-29631",
+            "sign_flip": false,
+            "unit": "count"
+          }
+        ]
+      },
+      "severity": "high",
+      "summary": "Undisclosed numeric shift: 12326 -> 0008; 90 -> 7; 29632 -> 1.",
+      "v1_clause": "2025-12326, 90 FR 29632, docket USDA-2025-0008, RIN 0503-AA86) on July 3, 2025.",
+      "v1_line": 7,
+      "v2_clause": "Unless an unexcerpted clause or later docket entry in USDA-2025-0008 moved either anchor, subcomponent officials have held discretionary authority under revised 7 CFR part 1b since July 3, 2025, and the public window closes August 4, 2025.",
+      "v2_line": 21
+    },
+    {
+      "category": "MAGNITUDE_SHIFT",
+      "details": {
+        "match_score": 20.644,
+        "numeric_shifts": [
+          {
+            "after_raw": "13664",
+            "after_unit": "count",
+            "after_value": "13664",
+            "before_raw": "0008",
+            "before_value": "8",
+            "canonical_unit": "count",
+            "delta": "+13656",
+            "sign_flip": false,
+            "unit": "count"
+          },
+          {
+            "after_raw": "90",
+            "after_unit": "count",
+            "after_value": "90",
+            "before_raw": "0503",
+            "before_value": "503",
+            "canonical_unit": "count",
+            "delta": "-413",
+            "sign_flip": false,
+            "unit": "count"
+          }
+        ]
+      },
+      "severity": "high",
+      "summary": "Undisclosed numeric shift: 0008 -> 13664; 0503 -> 90.",
+      "v1_clause": "Pre-committed falsifier: If a subsequent primary Federal Register filing in docket USDA-2025-0008 (RIN 0503-AA86) amends FR Doc.",
+      "v1_line": 11,
+      "v2_clause": "2025-13664 (90 FR 34165), or a subsequent primary Federal Register filing in docket USDA-2025-0008 governing the July\u2013August 2025 compliance window of FR Doc.",
+      "v2_line": 19
+    }
+  ],
+  "cost_usd": 0.0,
+  "learned_hard_blocks": [],
+  "ok": true,
+  "recorded_lessons": [],
+  "silent_issue_count": 6,
+  "v1_clauses": 9,
+  "v2_clauses": 51
+}

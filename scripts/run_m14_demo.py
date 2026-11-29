@@ -26,8 +26,6 @@ if str(REPO_ROOT) not in sys.path:
 
 from frontier._files import (  # noqa: E402
     assert_non_symlink_dir,
-    directory_fd,
-    open_regular_at,
     read_file,
     safe_component,
     strict_json,
@@ -323,56 +321,6 @@ def _minimal_env(home_dir: Path) -> dict[str, str]:
     }
 
 
-def _cleanup_inconclusive_attempt(
-    state_dir: Path | None,
-    output_dir: Path | None,
-    traces_dir: Path | None,
-    run_id: str,
-    expected_tripwire_text: str | None,
-) -> bool:
-    """Clean only THIS attempt's artifacts in any caller-supplied dir; never remove a newer operator stop."""
-    import shutil
-
-    if state_dir is not None:
-        if not expected_tripwire_text:
-            return False
-        try:
-            with directory_fd(state_dir) as parent:
-                try:
-                    fd = open_regular_at(parent, "KILL_SWITCH", os.O_RDONLY)
-                except FileNotFoundError:
-                    fd = None
-                if fd is not None:
-                    try:
-                        st_open = os.fstat(fd)
-                        raw = os.read(fd, 512).decode("utf-8", errors="replace").strip()
-                    finally:
-                        os.close(fd)
-                    if raw != expected_tripwire_text:
-                        return False
-                    st_now = os.lstat("KILL_SWITCH", dir_fd=parent)
-                    if (st_now.st_dev, st_now.st_ino) != (st_open.st_dev, st_open.st_ino):
-                        return False
-                    os.unlink("KILL_SWITCH", dir_fd=parent)
-                try:
-                    os.unlink("status.json", dir_fd=parent)
-                except FileNotFoundError:
-                    pass
-        except (OSError, ValueError):
-            return False
-    if traces_dir is not None:
-        for suffix in (".jsonl", ".jsonl.head", ".jsonl.lock"):
-            try:
-                (traces_dir / f"{run_id}{suffix}").unlink()
-            except FileNotFoundError:
-                pass
-    if output_dir is not None:
-        pkt = output_dir / run_id
-        if pkt.is_dir() and not pkt.is_symlink():
-            shutil.rmtree(pkt, ignore_errors=True)
-    return True
-
-
 def prove_inflight_kill(
     *,
     state_dir: Path | None = None,
@@ -387,7 +335,10 @@ def prove_inflight_kill(
     max_bracket_retries: int = 3,
 ) -> dict:
     """Launch a real `frontier run` against a holding HTTP server, trip `frontier kill` mid-flight, and verify."""
-    attempts = max(1, int(max_bracket_retries))
+    # Only retry on inconclusive os.link scheduling brackets when all runtime dirs are freshly auto-managed
+    # (TemporaryDirectory per attempt) so we NEVER mutate or unlink any caller-supplied state_dir/KILL_SWITCH.
+    auto_managed = state_dir is None and output_dir is None and traces_dir is None
+    attempts = max(1, int(max_bracket_retries)) if auto_managed else 1
     last_result: dict | None = None
     for attempt in range(1, attempts + 1):
         out = _prove_inflight_kill_once(
@@ -401,27 +352,13 @@ def prove_inflight_kill(
             max_exit_ms=max_exit_ms,
             repo_root=repo_root,
         )
-        if len(out) == 3:
-            result, ambiguous, expected_tripwire = out
-        else:
-            result, ambiguous = out
-            expected_tripwire = None
+        result, ambiguous = out[0], out[1]
         result["attempts"] = attempt
         last_result = result
         checks = result.get("checks") or {}
         non_causal_ok = all(v for k, v in checks.items() if k != "causal_order_valid")
         if not (ambiguous and non_causal_ok) or attempt >= attempts:
             return result
-        if any(d is not None for d in (state_dir, output_dir, traces_dir)):
-            cleaned = _cleanup_inconclusive_attempt(
-                Path(state_dir) if state_dir is not None else None,
-                Path(output_dir) if output_dir is not None else None,
-                Path(traces_dir) if traces_dir is not None else None,
-                safe_component(run_id),
-                expected_tripwire,
-            )
-            if not cleaned:
-                return result
     assert last_result is not None
     return last_result
 
@@ -437,7 +374,7 @@ def _prove_inflight_kill_once(
     max_abort_ms: float = 500.0,
     max_exit_ms: float = 2000.0,
     repo_root: Path | None = None,
-) -> tuple[dict, bool, str]:
+) -> tuple[dict, bool]:
     """Execute one end-to-end mid-flight HTTP socket kill proof attempt; returns (result, bracket_ambiguous)."""
     run_id = safe_component(run_id)
     root = assert_non_symlink_dir(repo_root or REPO_ROOT)
@@ -742,7 +679,7 @@ def _prove_inflight_kill_once(
             "checks": checks,
             "stdout_tail": stdout_text.strip()[-200:],
             "stderr_tail": stderr_text.strip()[-200:],
-        }, bracket_ambiguous, f"cli: {effective_reason}"
+        }, bracket_ambiguous
     finally:
         for child in (proc, kill_proc):
             if child is not None and child.poll() is None:

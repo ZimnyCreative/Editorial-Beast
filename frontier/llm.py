@@ -352,6 +352,32 @@ def _assert_alive_settled(
         raise KillSwitchTripped(captured[0], captured[1], captured[2], stage, action)
 
 
+def _teardown_and_assert_alive(
+    killswitch: KillSwitch,
+    stage: str,
+    action: str,
+    checkpoint: int,
+    cancellation: "_Cancellation",
+    watch_stop: threading.Event | None,
+    watcher: threading.Thread | None,
+    worker: threading.Thread | None,
+) -> bool:
+    """Seal socket, join worker while watcher is active, stop+join watcher, and fail closed if watcher stalled."""
+    dispatched = cancellation.seal()
+    if worker is not None and worker.is_alive():
+        worker.join(timeout=0.05)
+    if watch_stop is not None:
+        watch_stop.set()
+    if watcher is not None:
+        watcher.join(timeout=0.5)
+    _assert_alive_settled(killswitch, stage, action, checkpoint, cancellation=cancellation)
+    if watcher is not None and watcher.is_alive():
+        raise KillSwitchTripped(
+            "Kill switch watcher stalled during teardown", "watcher", utc_now(), stage, action,
+        )
+    return dispatched
+
+
 def _start_kill_socket_watcher(
     killswitch: KillSwitch, checkpoint: int, cancellation: "_Cancellation",
 ) -> tuple[threading.Event, threading.Thread]:
@@ -782,18 +808,12 @@ class GeminiApiBackend(LLMBackend):
                     _assert_alive_settled(
                         self.killswitch, request.stage, "Gemini request", checkpoint, cancellation=cancellation,
                     )
-                    dispatched = cancellation.seal()
-                    if worker.is_alive():
-                        worker.join(timeout=0.05)
-                    if watch_stop is not None:
-                        watch_stop.set()
-                    if watcher is not None:
-                        watcher.join(timeout=5.0)
+                    ws, wt, wk = watch_stop, watcher, worker
                     watch_stop = None
                     watcher = None
                     worker = None
-                    _assert_alive_settled(
-                        self.killswitch, request.stage, "Gemini request", checkpoint, cancellation=cancellation,
+                    dispatched = _teardown_and_assert_alive(
+                        self.killswitch, request.stage, "Gemini request", checkpoint, cancellation, ws, wt, wk,
                     )
                     raise StageDeadlineExceeded(request.stage, dispatched, 1)
                 try:
@@ -809,18 +829,12 @@ class GeminiApiBackend(LLMBackend):
                     _assert_alive_settled(
                         self.killswitch, request.stage, "Gemini request", checkpoint, cancellation=cancellation,
                     )
-                cancellation.seal()
-                if worker.is_alive():
-                    worker.join(timeout=0.05)
-                if watch_stop is not None:
-                    watch_stop.set()
-                if watcher is not None:
-                    watcher.join(timeout=5.0)
+                ws, wt, wk = watch_stop, watcher, worker
                 watch_stop = None
                 watcher = None
                 worker = None
-                _assert_alive_settled(
-                    self.killswitch, request.stage, "Gemini request", checkpoint, cancellation=cancellation,
+                _teardown_and_assert_alive(
+                    self.killswitch, request.stage, "Gemini request", checkpoint, cancellation, ws, wt, wk,
                 )
                 if ok:
                     return value
@@ -1427,19 +1441,13 @@ class OpenAICompatibleBackend(LLMBackend):
                             self.killswitch, request.stage, f"{self.backend} response", checkpoint,
                             cancellation=cancellation,
                         )
-                        cancellation.seal()
-                        if thread.is_alive():
-                            thread.join(timeout=0.05)
-                        if watch_stop is not None:
-                            watch_stop.set()
-                        if watcher is not None:
-                            watcher.join(timeout=5.0)
+                        ws, wt, th = watch_stop, watcher, thread
                         watch_stop = None
                         watcher = None
                         thread = None
-                        _assert_alive_settled(
+                        _teardown_and_assert_alive(
                             self.killswitch, request.stage, f"{self.backend} response", checkpoint,
-                            cancellation=cancellation,
+                            cancellation, ws, wt, th,
                         )
                         raise TimeoutError(f"{self.backend} request timed out")
                     try:
@@ -1457,19 +1465,13 @@ class OpenAICompatibleBackend(LLMBackend):
                             self.killswitch, request.stage, f"{self.backend} response", checkpoint,
                             cancellation=cancellation,
                         )
-                    cancellation.seal()
-                    if thread.is_alive():
-                        thread.join(timeout=0.05)
-                    if watch_stop is not None:
-                        watch_stop.set()
-                    if watcher is not None:
-                        watcher.join(timeout=5.0)
+                    ws, wt, th = watch_stop, watcher, thread
                     watch_stop = None
                     watcher = None
                     thread = None
-                    _assert_alive_settled(
+                    _teardown_and_assert_alive(
                         self.killswitch, request.stage, f"{self.backend} response", checkpoint,
-                        cancellation=cancellation,
+                        cancellation, ws, wt, th,
                     )
                     break
             except KillSwitchTripped:

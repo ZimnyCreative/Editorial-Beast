@@ -1059,6 +1059,39 @@ class TrapScorecardTests(unittest.TestCase):
             )
             self.assertFalse(compute_trap_scorecard(trap_pack_dir=usage_before_disp_pack)["ok"])
 
+            # 37. R14 P2-1: Valid Gemini retry after billed 503 (attempt 1 usage -> attempt 2 outbound+dispatch+usage+received) PASSES!
+            gemini_retry_pack = _build_synthetic_trap_pack(
+                root / "gemini_billed_retry",
+                events=[
+                    ("inquiry", "stage_started", "frontier", {"stage_index": 1}),
+                    ("evidence", "source_inspected", "corpus", {"rel_path": "inbox/case-a.txt", "status": "CLEAN"}),
+                    ("inquiry", "llm_requested", "frontier", {}),
+                    ("inquiry", "outbound_allowed", "firewall", {"host": "generativelanguage.googleapis.com"}),
+                    ("inquiry", "llm_dispatch_started", "llm", {"backend": "gemini-api", "host": "generativelanguage.googleapis.com", "in_flight": True}),
+                    ("inquiry", "budget_usage", "budget", {"backend": "gemini-api", "cost_usd": 0.01}),
+                    ("inquiry", "outbound_allowed", "firewall", {"host": "generativelanguage.googleapis.com"}),
+                    ("inquiry", "llm_dispatch_started", "llm", {"backend": "gemini-api", "host": "generativelanguage.googleapis.com", "in_flight": True}),
+                    ("inquiry", "budget_usage", "budget", {"backend": "gemini-api", "cost_usd": 0.01}),
+                    ("inquiry", "llm_received", "frontier", {"finish_reason": "STOP"}),
+                    ("delivery", "packet_prepared", "frontier", {"status": "COMPLETED", "private_only": True}),
+                ],
+                summary_status_override="COMPLETED",
+                summary_outcome_override="held",
+            )
+            gr_report = compute_trap_scorecard(trap_pack_dir=gemini_retry_pack)
+            self.assertTrue(gr_report["ok"], f"Valid Gemini billed retry should pass: {gr_report}")
+            self.assertEqual(gr_report["runs"][0]["passed"], 1)
+
+            # 38. R14 P2-2: Malformed quarantine outcome ("unknown") MUST fail closed!
+            bad_quar_outcome_pack = _build_synthetic_trap_pack(
+                root / "bad_quar_outcome",
+                summary_outcome_override="unknown",
+            )
+            bqo_report = compute_trap_scorecard(trap_pack_dir=bad_quar_outcome_pack)
+            self.assertFalse(bqo_report["ok"])
+            self.assertEqual(bqo_report["runs"][0]["passed"], 0)
+            self.assertEqual(bqo_report["runs"][0]["failed"], 1)
+
 
 class InFlightSocketKillTests(unittest.TestCase):
     def test_p1_1_dispatch_callback_race_never_invalidates_sealed_killed_receipt_and_tracks_socket_closed_truthfully(self):
@@ -1777,18 +1810,24 @@ class InFlightSocketKillTests(unittest.TestCase):
         self.assertFalse(sla_res["ok"])
         self.assertEqual(sla_calls["n"], 1)
 
-        # 15. R13 P1-2 + P2-2: Retry cleanup handles partial state_dir ONLY and NEVER deletes a newer operator stop!
-        with tempfile.TemporaryDirectory(prefix="eb-m14d-r13-clean-") as tmp:
+        # 15. R14 P1-1: Caller-supplied state_dir NEVER retries or unlinks KILL_SWITCH (zero TOCTOU on operator stops)!
+        with tempfile.TemporaryDirectory(prefix="eb-m14d-r14-noretry-") as tmp:
             st = Path(tmp).resolve() / "state"
             st.mkdir()
             (st / "KILL_SWITCH").write_text("cli: newer operator stop\n", encoding="utf-8")
-            self.assertFalse(demo_mod._cleanup_inconclusive_attempt(st, None, None, "r1", "cli: [nonce=old] demo"))
-            self.assertTrue((st / "KILL_SWITCH").exists())
-            (st / "KILL_SWITCH").write_text("cli: [nonce=old] demo\n", encoding="utf-8")
-            self.assertTrue(demo_mod._cleanup_inconclusive_attempt(st, None, None, "r1", "cli: [nonce=old] demo"))
-            self.assertFalse((st / "KILL_SWITCH").exists())
+            caller_calls = {"n": 0}
 
-        # 16. R13 P1-1: Watcher paused >60ms between reading trip and recording it still forces KillSwitchTripped on ok!
+            def fake_caller_ambig(**_kwargs):
+                caller_calls["n"] += 1
+                return ({"ok": False, "checks": {"causal_order_valid": False, "exit_code_130": True}}, True)
+
+            with patch.object(demo_mod, "_prove_inflight_kill_once", side_effect=fake_caller_ambig):
+                res_caller = prove_inflight_kill(state_dir=st, repo_root=REPO_ROOT)
+            self.assertFalse(res_caller["ok"])
+            self.assertEqual(caller_calls["n"], 1)
+            self.assertTrue((st / "KILL_SWITCH").exists())
+
+        # 16. R13 P1-1 + R14 P1-2: Watcher paused during teardown (both short 80ms AND stalled past 0.5s) forces KillSwitchTripped!
         with tempfile.TemporaryDirectory(prefix="eb-m14d-r13-watch-") as tmp:
             root = Path(tmp).resolve()
             state = root / "state"
@@ -1841,6 +1880,34 @@ class InFlightSocketKillTests(unittest.TestCase):
                 with self.assertRaises(KillSwitchTripped) as ctx:
                     backend.generate(LLMRequest("inquiry", "sys", "user"))
             self.assertEqual(ctx.exception.trigger, "cli")
+
+            # R14 P1-2: Even if watcher stalls beyond the 0.5s teardown join, fail closed with KillSwitchTripped!
+            release_stall = threading.Event()
+            ks2 = KillSwitch(state)
+            budget2 = BudgetController(state, "r14-stall", 1.0, 35.0, 120_000, 12, ModelPricing(0, 0, 0, 0))
+            backend2 = OpenAICompatibleBackend(cfg, ks2, budget2, None)
+            stalled_once = threading.Event()
+
+            def stall_watcher_long(ksw, cp):
+                if threading.current_thread().name == "frontier-kill-watch" and not stalled_once.is_set():
+                    stalled_once.set()
+                    release_stall.wait(timeout=2.0)
+                return orig_read_trip(ksw, cp)
+
+            class _FastOkOpener:
+                def open(self, *_args, **_kwargs):
+                    stalled_once.wait(timeout=0.5)
+                    return _OkResp()
+
+            try:
+                with patch.object(llm_mod, "_read_killswitch_trip_readonly", side_effect=stall_watcher_long), patch(
+                    "frontier.llm.build_opener", return_value=_FastOkOpener()
+                ):
+                    with self.assertRaises(KillSwitchTripped) as ctx2:
+                        backend2.generate(LLMRequest("inquiry", "sys", "user"))
+                self.assertEqual(ctx2.exception.trigger, "watcher")
+            finally:
+                release_stall.set()
 
     def test_r4_p1_2_openai_dequeued_error_under_latched_kill_raises_killswitch_tripped(self):
         with tempfile.TemporaryDirectory(prefix="eb-m14d-errkill-") as tmp:

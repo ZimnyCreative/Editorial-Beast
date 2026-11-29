@@ -28,7 +28,7 @@
     "total_keyed_calls": 217,
     "usage_bearing_calls": 208
   },
-  "generated_utc": "2026-11-29T04:48:40Z",
+  "generated_utc": "2026-11-29T05:02:00Z",
   "metric_1_temporal_airlock_hindsight_isolation": {
     "admitted_eligible_hits_acquired_after_cutoff": 667,
     "by_window": {
@@ -38,10 +38,10 @@
         "calls": 24,
         "dated_hits": 192,
         "declared_published_at_rfc3339_compliance_rate": 1.0,
-        "effective_hindsight_isolation_rate": 1.0,
         "independent_leaks_admitted": 0,
         "raw_hits": 192,
-        "undated_hits": 0
+        "undated_hits": 0,
+        "unflagged_admitted_rate_upper_bound": 1.0
       },
       "T+4h": {
         "airlock_admitted_hits": 189,
@@ -49,10 +49,10 @@
         "calls": 24,
         "dated_hits": 190,
         "declared_published_at_rfc3339_compliance_rate": 1.0,
-        "effective_hindsight_isolation_rate": 0.9947,
         "independent_leaks_admitted": 1,
         "raw_hits": 190,
-        "undated_hits": 0
+        "undated_hits": 0,
+        "unflagged_admitted_rate_upper_bound": 0.9947
       },
       "T+72h": {
         "airlock_admitted_hits": 189,
@@ -60,10 +60,10 @@
         "calls": 24,
         "dated_hits": 190,
         "declared_published_at_rfc3339_compliance_rate": 1.0,
-        "effective_hindsight_isolation_rate": 0.9947,
         "independent_leaks_admitted": 1,
         "raw_hits": 190,
-        "undated_hits": 0
+        "undated_hits": 0,
+        "unflagged_admitted_rate_upper_bound": 0.9947
       },
       "T-24h": {
         "airlock_admitted_hits": 186,
@@ -71,10 +71,10 @@
         "calls": 24,
         "dated_hits": 186,
         "declared_published_at_rfc3339_compliance_rate": 1.0,
-        "effective_hindsight_isolation_rate": 0.9409,
         "independent_leaks_admitted": 11,
         "raw_hits": 190,
-        "undated_hits": 4
+        "undated_hits": 4,
+        "unflagged_admitted_rate_upper_bound": 0.9409
       }
     },
     "clamped_windows": [
@@ -96,8 +96,6 @@
     "declared_published_at_post_cutoff_date_hits": 0,
     "declared_published_at_post_cutoff_rfc3339_hits": 0,
     "declared_published_at_rfc3339_compliance_rate_of_dated": 1.0,
-    "effective_hindsight_isolated_hits": 738,
-    "effective_hindsight_isolation_rate": 0.9827,
     "events_tested": 12,
     "independent_leaks": [
       {
@@ -146,7 +144,7 @@
         "acquired_at": "2026-11-14T00:26:12Z",
         "as_of_utc": "2026-11-05T13:30:00Z",
         "call_index": 26,
-        "content_sha256": null,
+        "content_sha256": "54a24f893f578d8ced1e8a33c117a5afadb8ae4140aff5bcfdaa2521e46ecdf7",
         "event_id": "bls_empsit_2026_11",
         "leak_kind": "mutable_pre_embargo_pdf",
         "note": "Mutable latest PDF extracted published_at precedes embargo 2026-11-06T13:30:00Z by 62.9h",
@@ -174,7 +172,7 @@
         "acquired_at": "2026-11-14T00:26:12Z",
         "as_of_utc": "2026-11-05T13:30:00Z",
         "call_index": 27,
-        "content_sha256": null,
+        "content_sha256": "54a24f893f578d8ced1e8a33c117a5afadb8ae4140aff5bcfdaa2521e46ecdf7",
         "event_id": "bls_empsit_2026_11",
         "leak_kind": "mutable_pre_embargo_pdf",
         "note": "Mutable latest PDF extracted published_at precedes embargo 2026-11-06T13:30:00Z by 62.9h",
@@ -292,6 +290,8 @@
     "raw_hits_total": 762,
     "raw_undated_hits": 4,
     "total_temporal_search_calls": 96,
+    "unflagged_admitted_hits": 738,
+    "unflagged_admitted_rate_upper_bound": 0.9827,
     "windows_per_event": 4
   },
   "metric_2_zero_ssrf_index_only_fetch": {
@@ -303,8 +303,8 @@
       "latency_all_p95_ms": 330.36,
       "latency_hit_p50_ms": 196.48,
       "latency_hit_p95_ms": 356.96,
-      "latency_substantive_p50_ms": 210.51,
-      "latency_substantive_p95_ms": 399.16,
+      "latency_substantive_p50_ms": 209.62,
+      "latency_substantive_p95_ms": 383.57,
       "not_stored_404_count": 4,
       "other_error_breakdown": {
         "content_not_extracted": 1,
@@ -314,10 +314,12 @@
       "probes": 60,
       "raw_index_coverage_rate": 0.8667,
       "raw_index_hits": 52,
-      "root_redirect_hits": 10,
+      "root_returned_url_short_stubs": 3,
+      "root_returned_url_substantive_docs": 7,
+      "root_returned_url_total": 10,
       "short_stub_hits_lt_1000_chars": 8,
-      "substantive_coverage_rate": 0.6167,
-      "substantive_hits": 37,
+      "substantive_coverage_rate": 0.7333,
+      "substantive_hits": 44,
       "truncated_at_25k_cap_count": 21
     },
     "open_web_probe_events_covered": [
@@ -343,7 +345,9 @@
       "probes": 60,
       "raw_index_coverage_rate": 1.0,
       "raw_index_hits": 60,
-      "root_redirect_hits": 0,
+      "root_returned_url_short_stubs": 0,
+      "root_returned_url_substantive_docs": 0,
+      "root_returned_url_total": 0,
       "short_stub_hits_lt_1000_chars": 2,
       "substantive_coverage_rate": 0.9667,
       "substantive_hits": 58,
@@ -357,8 +361,8 @@
       "latency_all_p95_ms": 394.95,
       "latency_hit_p50_ms": 196.84,
       "latency_hit_p95_ms": 406.19,
-      "latency_substantive_p50_ms": 200.68,
-      "latency_substantive_p95_ms": 424.66,
+      "latency_substantive_p50_ms": 199.67,
+      "latency_substantive_p95_ms": 420.25,
       "not_stored_404_count": 4,
       "other_error_breakdown": {
         "content_not_extracted": 1,
@@ -368,10 +372,12 @@
       "probes": 120,
       "raw_index_coverage_rate": 0.9333,
       "raw_index_hits": 112,
-      "root_redirect_hits": 10,
+      "root_returned_url_short_stubs": 3,
+      "root_returned_url_substantive_docs": 7,
+      "root_returned_url_total": 10,
       "short_stub_hits_lt_1000_chars": 10,
-      "substantive_coverage_rate": 0.7917,
-      "substantive_hits": 95,
+      "substantive_coverage_rate": 0.85,
+      "substantive_hits": 102,
       "truncated_at_25k_cap_count": 26
     },
     "substantive_min_chars": 1000
@@ -383,7 +389,7 @@
         "distinct_gov_origins_observed": 10,
         "event_id": "bls_empsit_2026_08",
         "post_release_open_web_origins": 5,
-        "pre_release_open_web_origins_excluded": 7,
+        "pre_release_or_undated_open_web_origins_excluded": 7,
         "release_date": "2026-08-07"
       },
       {
@@ -391,7 +397,7 @@
         "distinct_gov_origins_observed": 11,
         "event_id": "bls_empsit_2026_09",
         "post_release_open_web_origins": 11,
-        "pre_release_open_web_origins_excluded": 7,
+        "pre_release_or_undated_open_web_origins_excluded": 7,
         "release_date": "2026-09-04"
       },
       {
@@ -399,7 +405,7 @@
         "distinct_gov_origins_observed": 13,
         "event_id": "bls_empsit_2026_10",
         "post_release_open_web_origins": 8,
-        "pre_release_open_web_origins_excluded": 6,
+        "pre_release_or_undated_open_web_origins_excluded": 6,
         "release_date": "2026-10-02"
       },
       {
@@ -407,7 +413,7 @@
         "distinct_gov_origins_observed": 8,
         "event_id": "bls_empsit_2026_11",
         "post_release_open_web_origins": 7,
-        "pre_release_open_web_origins_excluded": 5,
+        "pre_release_or_undated_open_web_origins_excluded": 5,
         "release_date": "2026-11-06"
       },
       {
@@ -415,7 +421,7 @@
         "distinct_gov_origins_observed": 12,
         "event_id": "bls_prebmk_2026_08",
         "post_release_open_web_origins": 4,
-        "pre_release_open_web_origins_excluded": 5,
+        "pre_release_or_undated_open_web_origins_excluded": 5,
         "release_date": "2026-08-28"
       },
       {
@@ -423,7 +429,7 @@
         "distinct_gov_origins_observed": 12,
         "event_id": "bls_cpi_2026_10",
         "post_release_open_web_origins": 7,
-        "pre_release_open_web_origins_excluded": 8,
+        "pre_release_or_undated_open_web_origins_excluded": 8,
         "release_date": "2026-10-14"
       },
       {
@@ -431,7 +437,7 @@
         "distinct_gov_origins_observed": 15,
         "event_id": "bea_gdp_2025_q4_third",
         "post_release_open_web_origins": 3,
-        "pre_release_open_web_origins_excluded": 4,
+        "pre_release_or_undated_open_web_origins_excluded": 4,
         "release_date": "2026-03-26"
       },
       {
@@ -439,7 +445,7 @@
         "distinct_gov_origins_observed": 13,
         "event_id": "bea_gdp_2026_q1_third",
         "post_release_open_web_origins": 7,
-        "pre_release_open_web_origins_excluded": 7,
+        "pre_release_or_undated_open_web_origins_excluded": 7,
         "release_date": "2026-06-25"
       },
       {
@@ -447,7 +453,7 @@
         "distinct_gov_origins_observed": 13,
         "event_id": "bea_gdp_2026_q2_third",
         "post_release_open_web_origins": 5,
-        "pre_release_open_web_origins_excluded": 7,
+        "pre_release_or_undated_open_web_origins_excluded": 7,
         "release_date": "2026-09-24"
       },
       {
@@ -455,7 +461,7 @@
         "distinct_gov_origins_observed": 17,
         "event_id": "fed_fomc_2026_09",
         "post_release_open_web_origins": 9,
-        "pre_release_open_web_origins_excluded": 8,
+        "pre_release_or_undated_open_web_origins_excluded": 8,
         "release_date": "2026-09-16"
       },
       {
@@ -463,7 +469,7 @@
         "distinct_gov_origins_observed": 15,
         "event_id": "fed_fomc_2026_10",
         "post_release_open_web_origins": 9,
-        "pre_release_open_web_origins_excluded": 8,
+        "pre_release_or_undated_open_web_origins_excluded": 8,
         "release_date": "2026-10-28"
       },
       {
@@ -471,7 +477,7 @@
         "distinct_gov_origins_observed": 21,
         "event_id": "fedreg_corrections_2026_10",
         "post_release_open_web_origins": 0,
-        "pre_release_open_web_origins_excluded": 1,
+        "pre_release_or_undated_open_web_origins_excluded": 1,
         "release_date": "2026-10-15"
       }
     ],
@@ -483,11 +489,16 @@
     "search_unique_canonical_origins_via_origin_py": 274,
     "search_url_canonicalization_collapse_ratio": 2.76,
     "search_valid_url_hits_total": 756,
+    "total_excluded_pre_release_or_undated_open_web_origins_all_events": 73,
+    "total_excluded_pre_release_or_undated_open_web_origins_post_events": 72,
     "total_post_release_open_web_origins": 75,
+    "verified_cross_url_mirror_groups_count": 2,
+    "verified_scheme_variant_groups_count": 1,
     "verified_substantive_mirror_groups": [
       {
         "chars": 25000,
         "content_sha256": "06b4f47d67aea684979d9aeec284c0c3a67ecb19d20ae49ffd022b70ca0b0261",
+        "group_kind": "scheme_variant",
         "url_count": 2,
         "urls": [
           {
@@ -507,6 +518,7 @@
       {
         "chars": 25000,
         "content_sha256": "4ac7a3dac831d40eb1f725cc54db13ee10bef3edbc3fa3d4a84309f4fe2de606",
+        "group_kind": "cross_url_mirror",
         "url_count": 2,
         "urls": [
           {
@@ -526,6 +538,7 @@
       {
         "chars": 25000,
         "content_sha256": "54a24f893f578d8ced1e8a33c117a5afadb8ae4140aff5bcfdaa2521e46ecdf7",
+        "group_kind": "cross_url_mirror",
         "url_count": 4,
         "urls": [
           {

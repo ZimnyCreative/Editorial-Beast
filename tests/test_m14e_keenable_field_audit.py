@@ -136,7 +136,7 @@ class M14EKeenableFieldAuditUnitTests(unittest.TestCase):
         summary = kfa.compute_summary_from_records([], jsonl_sha256="0" * 64)
         m1 = summary["metric_1_temporal_airlock_hindsight_isolation"]
         m4 = summary["metric_4_airlock_ingress_hygiene"]
-        self.assertIsNone(m1["effective_hindsight_isolation_rate"])
+        self.assertIsNone(m1["unflagged_admitted_rate_upper_bound"])
         self.assertIsNone(m1["declared_published_at_rfc3339_compliance_rate_of_dated"])
         self.assertIsNone(m4["quarantine_rate"])
 
@@ -188,7 +188,8 @@ class M14ECommittedArtifactsAndTamperTests(unittest.TestCase):
         self.assertEqual(result["monitors_verified"], 2)
         self.assertEqual(result["metric_1_declared_published_at_compliance_rate"], 1.0)
         self.assertEqual(result["metric_1_independent_leaks_admitted"], 13)
-        self.assertLess(result["metric_1_effective_hindsight_isolation_rate"], 1.0)
+        self.assertLess(result["metric_1_unflagged_admitted_rate_upper_bound"], 1.0)
+        self.assertEqual(result["metric_2_substantive_coverage_rate"], 0.85)
         self.assertGreater(result["metric_2_raw_index_coverage_rate"], result["metric_2_substantive_coverage_rate"])
         self.assertEqual(result["metric_3_verified_mirror_groups"], 3)
 
@@ -236,7 +237,7 @@ class M14ECommittedArtifactsAndTamperTests(unittest.TestCase):
 
             # 1. Tampered summary metric -> fails closed
             bad_summary = json.loads(summary_copy.read_text(encoding="utf-8"))
-            bad_summary["metric_1_temporal_airlock_hindsight_isolation"]["effective_hindsight_isolation_rate"] = 1.0
+            bad_summary["metric_1_temporal_airlock_hindsight_isolation"]["unflagged_admitted_rate_upper_bound"] = 1.0
             bad_summary_path = root / "bad_summary.json"
             bad_summary_path.write_text(json.dumps(bad_summary), encoding="utf-8")
             with self.assertRaises(AssertionError):

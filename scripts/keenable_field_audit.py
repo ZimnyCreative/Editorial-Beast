@@ -264,7 +264,7 @@ class _NoRedirects(HTTPRedirectHandler):
 
 
 def _safe_write_text(path: Path, text: str, *, extra_secrets: tuple[str, ...] = ()) -> None:
-    """Write text atomically/safely while refusing symlink targets, secrets, or /tmp/ paths."""
+    """Atomically write text via temp file + os.replace while refusing symlinks, secrets, or /tmp/ paths."""
     if _contains_leaked_secret_or_canary(text, extra_secrets) or _SECRET_LEAK_RE.search(text):
         raise RuntimeError(f"Aborting write to {path.name}: secret pattern detected")
     if _FORBIDDEN_PATH_RE.search(text):
@@ -272,14 +272,20 @@ def _safe_write_text(path: Path, text: str, *, extra_secrets: tuple[str, ...] = 
     if path.is_symlink():
         raise RuntimeError(f"Refusing to write through symlink: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(str(path), flags, 0o644)
+    tmp_path = path.parent / f".{path.name}.{os.getpid()}.{time.monotonic_ns()}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(tmp_path), flags, 0o644)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if path.is_symlink():
+            raise RuntimeError(f"Refusing to replace symlink: {path}")
+        os.replace(str(tmp_path), str(path))
     except Exception:
         try:
-            os.close(fd)
+            tmp_path.unlink(missing_ok=True)
         except OSError:
             pass
         raise
@@ -640,27 +646,26 @@ def _detect_independent_temporal_leaks(
     search_calls: list[dict],
     fetch_calls: list[dict],
 ) -> tuple[list[dict], int]:
-    """Detect admitted hits across ALL windows that leak post-cutoff content independently of `published_at`.
+    """Detect admitted hits that leak post-cutoff content independently of `published_at`.
 
     Checks three independent signals without trusting `published_at`:
-      1. URL-encoded release date (`_MMDDYYYY` or `YYYYMMDD`) strictly after `as_of_utc[:10]`.
+      1. URL-encoded release date (`_MMDDYYYY` or `YYYYMMDD`) strictly after `as_of_utc[:10]` (ALL 4 windows).
       2. Mutable latest-release BLS PDF (`/news.release/pdf/empsit.pdf`) in `T-24h` whose extracted
-         `published_at` sits within 5 days before the embargoed release timestamp.
-      3. Byte-identical content-hash mirror: a hit in `T-24h` whose fetched Phase 3 `content_sha256`
-         matches a flagged future-URL-date `.gov` PDF (catches shorteners like `lat.ms/17r2yJz` and
-         rehosted blog mirrors like `mtp-images.com/...august-jobs-report-162000...`).
+         `published_at` sits within 5 days before the embargoed release timestamp (`T-24h` only).
+      3. Byte-identical content-hash mirror in `T-24h`: a hit whose fetched Phase 3 `content_sha256`
+         (`chars >= 1000`) matches a flagged future-URL-date `.gov` PDF (`T-24h` only; catches shorteners
+         like `lat.ms/17r2yJz`, tracker links like `cisionone.cision.com`, and rehosted blog mirrors).
     Also counts hits across all windows whose Keenable `acquired_at` timestamp is after `as_of_utc`.
     """
     event_release_by_id = {ev.event_id: ev.release_utc for ev in EVENTS}
 
-    # Build url -> content_sha256 map from Phase 3 index-only fetches (excluding <1000 char root stubs)
+    # Build url -> content_sha256 map from Phase 3 substantive (>=1,000-char) index-only fetches
     fetch_sha_by_url: dict[str, str] = {}
     for fc in fetch_calls:
         if (
             fc.get("fetch_outcome") in {"admitted", "sanitized"}
             and fc.get("content_sha256")
             and int(fc.get("chars") or 0) >= _SUBSTANTIVE_MIN_CHARS
-            and not _is_root_redirect(str(fc.get("url") or ""), str(fc.get("returned_url") or ""))
         ):
             fetch_sha_by_url[str(fc["url"])] = str(fc["content_sha256"])
 
@@ -914,7 +919,7 @@ def compute_summary_from_records(records: list[dict], *, jsonl_sha256: str) -> d
             leaks_by_window[w] += 1
 
     distinct_leaked_urls = sorted({str(lk["url"]) for lk in independent_leaks})
-    effective_isolated_hits = max(0, airlock_admitted_total - len(independent_leaks))
+    unflagged_admitted_hits = max(0, airlock_admitted_total - len(independent_leaks))
 
     by_window: dict[str, dict] = {}
     for w_label, _ in WINDOW_OFFSETS:
@@ -932,27 +937,29 @@ def compute_summary_from_records(records: list[dict], *, jsonl_sha256: str) -> d
             "airlock_admitted_hits": w_adm,
             "airlock_dropped_hits": acc["airlock_dropped"],
             "independent_leaks_admitted": w_leaks,
-            "effective_hindsight_isolation_rate": (
+            "unflagged_admitted_rate_upper_bound": (
                 round(max(0, w_adm - w_leaks) / w_adm, 4) if w_adm else None
             ),
         }
 
-    # Metric 2: Zero-SSRF Index-Only (max_age_hours: -1) Coverage (Raw HTTP-200 vs Substantive Non-Stub) & Latency
+    # Metric 2: Zero-SSRF Index-Only (max_age_hours: -1) Coverage (Raw HTTP-200 vs Substantive >=1k chars) & Latency
     def _fetch_bucket(rows: list[dict]) -> dict:
         n = len(rows)
         stored_rows = [r for r in rows if r.get("fetch_outcome") in {"admitted", "sanitized", "quarantined"}]
         admitted_rows = [r for r in rows if r.get("fetch_outcome") in {"admitted", "sanitized"}]
-        root_redirects = [
+        root_returned_rows = [
             r for r in admitted_rows
             if _is_root_redirect(str(r.get("url") or ""), str(r.get("returned_url") or ""))
         ]
-        short_stubs = [r for r in admitted_rows if int(r.get("chars") or 0) < _SUBSTANTIVE_MIN_CHARS]
-        substantive_rows = [
-            r for r in admitted_rows
-            if int(r.get("chars") or 0) >= _SUBSTANTIVE_MIN_CHARS
-            and not _is_root_redirect(str(r.get("url") or ""), str(r.get("returned_url") or ""))
+        root_returned_short_stubs = [
+            r for r in root_returned_rows if int(r.get("chars") or 0) < _SUBSTANTIVE_MIN_CHARS
         ]
-        truncated_at_cap = sum(1 for r in admitted_rows if int(r.get("chars") or 0) >= 25000)
+        root_returned_substantive = [
+            r for r in root_returned_rows if int(r.get("chars") or 0) >= _SUBSTANTIVE_MIN_CHARS
+        ]
+        short_stubs = [r for r in admitted_rows if int(r.get("chars") or 0) < _SUBSTANTIVE_MIN_CHARS]
+        substantive_rows = [r for r in admitted_rows if int(r.get("chars") or 0) >= _SUBSTANTIVE_MIN_CHARS]
+        truncated_at_cap = sum(1 for r in substantive_rows if int(r.get("chars") or 0) >= 25000)
         not_stored = sum(1 for r in rows if r.get("fetch_outcome") == "not_stored")
         quarantined = sum(1 for r in rows if r.get("fetch_outcome") == "quarantined")
         sanitized = sum(1 for r in rows if r.get("fetch_outcome") == "sanitized")
@@ -969,7 +976,9 @@ def compute_summary_from_records(records: list[dict], *, jsonl_sha256: str) -> d
             "probes": n,
             "raw_index_hits": len(stored_rows),
             "raw_index_coverage_rate": round(len(stored_rows) / n, 4) if n else None,
-            "root_redirect_hits": len(root_redirects),
+            "root_returned_url_total": len(root_returned_rows),
+            "root_returned_url_short_stubs": len(root_returned_short_stubs),
+            "root_returned_url_substantive_docs": len(root_returned_substantive),
             "short_stub_hits_lt_1000_chars": len(short_stubs),
             "substantive_hits": len(substantive_rows),
             "substantive_coverage_rate": round(len(substantive_rows) / n, 4) if n else None,
@@ -1041,8 +1050,12 @@ def compute_summary_from_records(records: list[dict], *, jsonl_sha256: str) -> d
     verified_mirror_groups: list[dict] = []
     for sha, group in sorted(substantive_fetches_by_sha.items()):
         if len(group) > 1:
+            req_urls = [str(g.get("url") or "") for g in group]
+            canonical_oids = {_compact_origin_id(u)[0] for u in req_urls if u}
+            group_kind = "scheme_variant" if len(canonical_oids) == 1 else "cross_url_mirror"
             verified_mirror_groups.append({
                 "content_sha256": sha,
+                "group_kind": group_kind,
                 "url_count": len(group),
                 "chars": int(group[0].get("chars") or 0),
                 "urls": [
@@ -1062,13 +1075,15 @@ def compute_summary_from_records(records: list[dict], *, jsonl_sha256: str) -> d
     # (3C) Post-release open-web coverage concentration (strictly published_at >= release_date, NO synthetic origin assignment!)
     event_post_release: list[dict] = []
     total_post_release_open = 0
+    total_excluded_all_events = 0
+    total_excluded_post_release_events = 0
     events_with_post_release = 0
     for ev in EVENTS:
         rel_date = ev.release_utc[:10]
         ev_open_rows = [r for r in open_searches if r.get("event_id") == ev.event_id]
         ev_gov_rows = [r for r in gov_searches if r.get("event_id") == ev.event_id]
         post_open_oids: set[str] = set()
-        pre_open_oids: set[str] = set()
+        pre_or_undated_open_oids: set[str] = set()
         gov_oids: set[str] = set()
 
         for r in ev_gov_rows:
@@ -1090,19 +1105,22 @@ def compute_summary_from_records(records: list[dict], *, jsonl_sha256: str) -> d
                 if pub and pub[:10] >= rel_date:
                     post_open_oids.add(oid)
                 else:
-                    pre_open_oids.add(oid)
+                    pre_or_undated_open_oids.add(oid)
 
         n_post = len(post_open_oids)
+        n_excl = len(pre_or_undated_open_oids - post_open_oids)
+        total_excluded_all_events += n_excl
         if n_post > 0:
             events_with_post_release += 1
             total_post_release_open += n_post
+            total_excluded_post_release_events += n_excl
         event_post_release.append({
             "event_id": ev.event_id,
             "agency": ev.agency,
             "release_date": rel_date,
             "distinct_gov_origins_observed": len(gov_oids),
             "post_release_open_web_origins": n_post,
-            "pre_release_open_web_origins_excluded": len(pre_open_oids - post_open_oids),
+            "pre_release_or_undated_open_web_origins_excluded": n_excl,
         })
 
     mean_post_release_fanout = (
@@ -1183,9 +1201,9 @@ def compute_summary_from_records(records: list[dict], *, jsonl_sha256: str) -> d
             "post_airlock_dropped_hits": airlock_dropped_total,
             "independent_leaks_admitted_count": len(independent_leaks),
             "independent_leaks_distinct_urls": len(distinct_leaked_urls),
-            "effective_hindsight_isolated_hits": effective_isolated_hits,
-            "effective_hindsight_isolation_rate": (
-                round(effective_isolated_hits / airlock_admitted_total, 4) if airlock_admitted_total else None
+            "unflagged_admitted_hits": unflagged_admitted_hits,
+            "unflagged_admitted_rate_upper_bound": (
+                round(unflagged_admitted_hits / airlock_admitted_total, 4) if airlock_admitted_total else None
             ),
             "admitted_eligible_hits_acquired_after_cutoff": acquired_after_cutoff_count,
             "independent_leaks": independent_leaks,
@@ -1206,9 +1224,17 @@ def compute_summary_from_records(records: list[dict], *, jsonl_sha256: str) -> d
             "fetched_admitted_urls_total": total_fetched_admitted,
             "fetched_unique_content_sha256_count": unique_fetched_hashes,
             "verified_substantive_mirror_groups_count": len(verified_mirror_groups),
+            "verified_cross_url_mirror_groups_count": sum(
+                1 for g in verified_mirror_groups if g["group_kind"] == "cross_url_mirror"
+            ),
+            "verified_scheme_variant_groups_count": sum(
+                1 for g in verified_mirror_groups if g["group_kind"] == "scheme_variant"
+            ),
             "verified_substantive_mirror_groups": verified_mirror_groups,
             "events_with_post_release_open_web_hits": events_with_post_release,
             "total_post_release_open_web_origins": total_post_release_open,
+            "total_excluded_pre_release_or_undated_open_web_origins_all_events": total_excluded_all_events,
+            "total_excluded_pre_release_or_undated_open_web_origins_post_events": total_excluded_post_release_events,
             "mean_post_release_open_web_fanout_per_event": mean_post_release_fanout,
             "by_event_post_release_coverage": event_post_release,
         },
@@ -1707,9 +1733,17 @@ def verify_offline(
             f"Expected remaining Keenable balance > $598 / >149500 credits, got ${balance_end} ({credits_end})"
         )
 
-    # Strict monitors_receipt.json validation (exact IDs, active status, completed runs, taint, SHA-256)
+    # Strict monitors_receipt.json validation (exact scoped IDs, active status, completed runs, taint, SHA-256)
     mon_receipt = json.loads(monitors_receipt.read_text(encoding="utf-8"))
+    if mon_receipt.get("scoped_monitor_ids") != list(MONITOR_IDS_DEFAULT):
+        raise AssertionError(
+            f"monitors_receipt.json scoped_monitor_ids mismatch: {mon_receipt.get('scoped_monitor_ids')}"
+        )
     monitors = mon_receipt.get("monitors", [])
+    if len(monitors) != len(MONITOR_IDS_DEFAULT):
+        raise AssertionError(
+            f"Expected exactly {len(MONITOR_IDS_DEFAULT)} scoped monitors in monitors_receipt.json, found {len(monitors)}"
+        )
     seen_ids: set[str] = set()
     for entry in monitors:
         mon = entry.get("monitor") or {}
@@ -1720,36 +1754,54 @@ def verify_offline(
             raise AssertionError(f"Monitor {mid} failed status/taint check: {mon}")
         if diff.get("monitor_id") != mid or diff.get("status") != "completed":
             raise AssertionError(f"Monitor {mid} poll diff not completed: {diff}")
-        if diff.get("taint") != "external_web_untrusted" or not re.fullmatch(r"[0-9a-f]{64}", str(diff.get("content_sha256") or "")):
+        if diff.get("taint") != "external_web_untrusted" or not re.fullmatch(
+            r"[0-9a-f]{64}", str(diff.get("content_sha256") or "")
+        ):
             raise AssertionError(f"Monitor {mid} diff failed taint/SHA-256 check")
-    if not set(MONITOR_IDS_DEFAULT).issubset(seen_ids):
-        raise AssertionError(f"Missing expected monitor IDs: {set(MONITOR_IDS_DEFAULT) - seen_ids}")
+    if seen_ids != set(MONITOR_IDS_DEFAULT):
+        raise AssertionError(f"Monitor IDs mismatch: {sorted(seen_ids)} != {sorted(MONITOR_IDS_DEFAULT)}")
 
-    # Cross-check docs/keenable_field_report.md numeric parity against recomputed metrics
+    # Strict cross-check of docs/keenable_field_report.md numeric & phrase parity against recomputed metrics
     report_text = field_report.read_text(encoding="utf-8")
     m1 = recomputed["metric_1_temporal_airlock_hindsight_isolation"]
     m2 = recomputed["metric_2_zero_ssrf_index_only_fetch"]
     m3 = recomputed["metric_3_primary_origin_dedup_and_mirror_collapse"]
     m4 = recomputed["metric_4_airlock_ingress_hygiene"]
-    eff_pct = f"{m1['effective_hindsight_isolation_rate'] * 100:.2f}%"
+    upper_pct = f"{m1['unflagged_admitted_rate_upper_bound'] * 100:.2f}%"
+    t24_pct = f"{m1['by_window']['T-24h']['unflagged_admitted_rate_upper_bound'] * 100:.2f}%"
+    t4_pct = f"{m1['by_window']['T+4h']['unflagged_admitted_rate_upper_bound'] * 100:.2f}%"
     raw_cov_pct = f"{m2['overall']['raw_index_coverage_rate'] * 100:.2f}%"
     subst_cov_pct = f"{m2['overall']['substantive_coverage_rate'] * 100:.2f}%"
+    gov_subst_pct = f"{m2['gov_primary']['substantive_coverage_rate'] * 100:.2f}%"
+    open_subst_pct = f"{m2['open_web_secondary']['substantive_coverage_rate'] * 100:.2f}%"
     required_report_tokens = (
         actual_sha,
-        str(ca["total_keyed_calls"]),
+        f"{ca['total_keyed_calls']} keyed",
         f"${ca['reported_usage_cost_usd']:.4f}",
         f"${ca['nominal_216_call_cost_usd']:.3f}",
+        f"${ca['observed_net_balance_delta_usd']:.3f}",
         f"${ca['balance_usd_end']:.3f}",
-        eff_pct,
-        str(m1["independent_leaks_admitted_count"]),
+        "$0.112",
+        f"at most `{upper_pct}`",
+        f"({m1['unflagged_admitted_hits']}/{m1['post_airlock_admitted_hits']})",
+        f"`{m1['independent_leaks_admitted_count']}` minimum detected",
+        t24_pct,
+        t4_pct,
         raw_cov_pct,
         subst_cov_pct,
-        f"{m3['search_url_canonicalization_collapse_ratio']:.2f}",
-        str(m4["total_items_inspected"]),
+        gov_subst_pct,
+        open_subst_pct,
+        f"`{m2['overall']['truncated_at_25k_cap_count']}`",
+        f"`{m3['search_url_canonicalization_collapse_ratio']:.2f} : 1`",
+        f"`{m3['total_post_release_open_web_origins']}`",
+        f"`{m3['mean_post_release_open_web_fanout_per_event']:.2f}`",
+        f"`{m3['total_excluded_pre_release_or_undated_open_web_origins_all_events']}`",
+        f"`{m3['total_excluded_pre_release_or_undated_open_web_origins_post_events']}`",
+        f"`{m4['total_items_inspected']}`",
     )
     for tok in required_report_tokens:
         if tok not in report_text:
-            raise AssertionError(f"docs/keenable_field_report.md missing recomputed metric value: {tok!r}")
+            raise AssertionError(f"docs/keenable_field_report.md missing recomputed metric token: {tok!r}")
 
     elapsed = round(time.monotonic() - t0, 3)
     return {
@@ -1766,7 +1818,7 @@ def verify_offline(
         "bls_fixtures": bls_check,
         "metric_1_declared_published_at_compliance_rate": m1["declared_published_at_rfc3339_compliance_rate_of_dated"],
         "metric_1_independent_leaks_admitted": m1["independent_leaks_admitted_count"],
-        "metric_1_effective_hindsight_isolation_rate": m1["effective_hindsight_isolation_rate"],
+        "metric_1_unflagged_admitted_rate_upper_bound": m1["unflagged_admitted_rate_upper_bound"],
         "metric_2_raw_index_coverage_rate": m2["overall"]["raw_index_coverage_rate"],
         "metric_2_substantive_coverage_rate": m2["overall"]["substantive_coverage_rate"],
         "metric_3_search_url_collapse_ratio": m3["search_url_canonicalization_collapse_ratio"],
@@ -1812,7 +1864,7 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 f"PASS · Keenable field audit verified offline in {result['elapsed_sec']:.3f}s · "
                 f"calls={result['total_keyed_calls_verified']} · monitors={result['monitors_verified']} · "
-                f"eff_isolation={result['metric_1_effective_hindsight_isolation_rate']*100:.2f}% · "
+                f"unflagged_upper_bound={result['metric_1_unflagged_admitted_rate_upper_bound']*100:.2f}% · "
                 f"subst_cov={result['metric_2_substantive_coverage_rate']*100:.2f}% · "
                 f"balance=${result['balance_usd_end']:.3f} (~{result['estimated_credits_remaining_end']} credits)"
             )

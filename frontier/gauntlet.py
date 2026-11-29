@@ -679,6 +679,9 @@ def compute_trap_scorecard(
                     elif entry_name.endswith(".jsonl.head"):
                         actual_head_files.add(entry_name)
                     elif entry_name.endswith(".jsonl.lock"):
+                        if st.st_size != 0:
+                            run_errors.append(_safe_err(f"{run_name}: non-empty lock file forbidden: {entry_name}"))
+                            continue
                         actual_lock_files.add(entry_name)
                     else:
                         run_errors.append(_safe_err(f"{run_name}: unexpected file in trace dir: {entry_name}"))

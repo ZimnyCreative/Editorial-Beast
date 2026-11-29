@@ -547,7 +547,12 @@ class _Cancellation:
         if sock is not None:
             closed_by_seal = False
             try:
-                sock.shutdown(socket.SHUT_RDWR)
+                if isinstance(sock, ssl.SSLSocket):
+                    # Bypass ssl.SSLSocket.shutdown() which clears _sslobj BEFORE TCP shutdown,
+                    # preventing any concurrent sendall() from falling back to plaintext writes.
+                    socket.socket.shutdown(sock, socket.SHUT_RDWR)
+                else:
+                    sock.shutdown(socket.SHUT_RDWR)
                 closed_by_seal = True
             except OSError:
                 closed_by_seal = False

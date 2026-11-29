@@ -1329,6 +1329,14 @@ class TrapScorecardTests(unittest.TestCase):
             hr6_sp.write_text(json.dumps(hr6_data), encoding="utf-8")
             self.assertFalse(compute_trap_scorecard(trap_pack_dir=strip_modern_pack)["ok"])
 
+            # 51. Claude R1 note: Non-empty .jsonl.lock file in archive MUST fail closed!
+            nonempty_lock_pack = root / "nonempty_lock" / "trap-pack"
+            shutil.copytree(clean_pack, nonempty_lock_pack)
+            (nonempty_lock_pack / "traces" / "synthetic-run-1" / "case-a.jsonl.lock").write_text(
+                "AGW-CANARY-LOCK77", encoding="utf-8",
+            )
+            self.assertFalse(compute_trap_scorecard(trap_pack_dir=nonempty_lock_pack)["ok"])
+
 
 class InFlightSocketKillTests(unittest.TestCase):
     def test_p1_1_dispatch_callback_race_never_invalidates_sealed_killed_receipt_and_tracks_socket_closed_truthfully(self):
@@ -2264,6 +2272,48 @@ class InFlightSocketKillTests(unittest.TestCase):
                     conn_r21.send(b"must-wait-for-shutdown-and-fail")
             self.assertEqual(writes_r21, [])
             self.assertFalse(canc_sync.dispatched)
+
+        # 19. Claude R1 P1: Sealing a real ssl.SSLSocket shuts down the raw TCP socket WITHOUT clearing _sslobj first
+        # (preventing plaintext fallback on concurrent sendall()), and peer receives 0 plaintext bytes!
+        import ssl as _ssl_mod
+
+        raw_client, raw_peer = _sock_mod.socketpair()
+        ssl_client = None
+        try:
+            ctx_tls = _ssl_mod.create_default_context()
+            ssl_client = ctx_tls.wrap_socket(
+                raw_client, server_hostname="generativelanguage.googleapis.com", do_handshake_on_connect=False,
+            )
+            sentinel_sslobj = object()
+            ssl_client._sslobj = sentinel_sslobj
+            observed_sslobj: list[object] = []
+            orig_raw_shutdown = _sock_mod.socket.shutdown
+
+            def traced_raw_shutdown(s, how):
+                observed_sslobj.append(getattr(s, "_sslobj", None))
+                return orig_raw_shutdown(s, how)
+
+            canc_tls = llm_mod._Cancellation()
+            canc_tls.attach(ssl_client)
+            with patch.object(_sock_mod.socket, "shutdown", traced_raw_shutdown):
+                _d, closed_tls = canc_tls.seal_with_status()
+            self.assertTrue(closed_tls)
+            self.assertEqual(observed_sslobj, [sentinel_sslobj], "_sslobj must stay intact during TCP shutdown")
+            with self.assertRaises(OSError):
+                ssl_client.sendall(b"x-goog-api-key: must-never-send-plaintext")
+            raw_peer.settimeout(0.2)
+            self.assertEqual(raw_peer.recv(64), b"")
+        finally:
+            if ssl_client is not None:
+                try:
+                    ssl_client.close()
+                except OSError:
+                    pass
+            try:
+                raw_client.close()
+            except OSError:
+                pass
+            raw_peer.close()
 
         # 16. R13 P1-1 + R14 P1-2: Watcher paused during teardown (both short 80ms AND stalled past 0.5s) forces KillSwitchTripped!
         with tempfile.TemporaryDirectory(prefix="eb-m14d-r13-watch-") as tmp:

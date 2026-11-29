@@ -204,8 +204,8 @@ _SPECIFIC_DATE_RE = re.compile(
 )
 _MONTH_DAY_RE = re.compile(
     r"\b(?:January|February|March|April|May|June|July|August|September|October|November|December)"
-    r"\s+(?:3[01]|[12]\d|[1-9])(?:st|nd|rd|th)?(?![,.]?\d)"
-    r"(?!\s*(?:%|percent|jobs|points|basis|bps|dollars|million|billion|thousand)\b)"
+    r"\s+(?:3[01]|[12]\d|[1-9])(?:st|nd|rd|th)?(?![\w%‰]|[,.]\d|-(?:percent|point))"
+    r"(?!\s*(?:%|‰|(?:percent(?:age)?|per\s+cent|pct|pp|bps?|basis|points?|jobs?|dollars?|millions?|billions?|trillions?|thousands?)\b))"
 )
 _INLINE_CITE_RE = re.compile(r"\[(S\d{3,})(?::L\d+)?\]")
 _INLINE_MULTI_CITE_TAIL_RE = re.compile(r"(?:\s*\[S\d{3,}(?::L\d+)?(?:\s*,\s*S\d{3,}(?::L\d+)?)*\])+")

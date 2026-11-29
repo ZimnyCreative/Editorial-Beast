@@ -313,16 +313,16 @@ _INLINE_CITE_STRIP_RE = re.compile(r"\[S\d{3,4}(?:\s*,\s*S\d{3,4})*\]")
 # and not followed by measurement units (so "May 30 percent" is untouched).
 _MONTH_DATE_STRIP_RE = re.compile(
     r"\b(?:January|February|March|April|May|June|July|August|September|October|November|December)"
-    r"\s+(?:3[01]|[12]\d|[1-9])(?:st|nd|rd|th)?(?![,.]?\d)"
+    r"\s+(?:3[01]|[12]\d|[1-9])(?:st|nd|rd|th)?(?![\w%‰]|[,.]\d|-(?:percent|point))"
     r"(?:\s*,\s*(?:19|20)\d{2})?"
-    r"(?!\s*(?:%|percent|jobs|points|basis|bps|dollars|million|billion|thousand)\b)"
+    r"(?!\s*(?:%|‰|(?:percent(?:age)?|per\s+cent|pct|pp|bps?|basis|points?|jobs?|dollars?|millions?|billions?|trillions?|thousands?)\b))"
     r"|\b(?:January|February|March|April|May|June|July|August|September|October|November|December)"
     r"\s+(?:19|20)\d{2}\b"
 )
-# Strip document codes, filenames/paths (optionally backticked), and hex hashes — never backticked plain numbers like `122,000`.
+# Strip document codes, letter-prefixed file paths/extensions, and hex hashes — never backticked numbers (`122,000`, `30/90`, `122,000/month`).
 _DOC_CODE_STRIP_RE = re.compile(
     r"\bUSDL-\d{2}-\d{4}\b"
-    r"|`[^`\s]*(?:\.[a-z][a-z0-9]{1,5}|/[a-z0-9_.-]+|[0-9a-f]{16,})`"
+    r"|`(?:[a-z][a-z0-9_.-]*/+[a-z0-9_./-]+|[^`\s]*\.[a-z]{2,5}|[0-9a-f]{16,})`"
     r"|\b\d{2,4}_[a-z0-9_]+\.[a-z]{2,4}\b"
     r"|\b[0-9a-f]{32,64}\b",
     re.I,

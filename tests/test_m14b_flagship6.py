@@ -389,9 +389,12 @@ class Milestone14BFlagship6Tests(unittest.TestCase):
         from frontier.claim_diff import run_claim_diff
         from frontier.publish import _extract_non_year_numbers
 
-        # X-Ray number extractor must ignore calendar month-days ("November 6", "August 28") while preserving real counts.
+        # X-Ray number extractor must ignore calendar month-days ("November 6", "August 28") while preserving real counts/rates.
         self.assertEqual(_extract_non_year_numbers("On November 6 and August 28, the notice arrived."), [])
         self.assertEqual(_extract_non_year_numbers("In August 12,000 jobs were added."), ["12,000 jobs"])
+        self.assertEqual(_extract_non_year_numbers("In May 4% of firms cut staff."), ["4%"])
+        self.assertEqual(_extract_non_year_numbers("In May 5 percentage points separated the tiers."), ["5 percentage points"])
+        self.assertEqual(_extract_non_year_numbers("In August 30k positions shifted."), ["30k"])
 
         with tempfile.TemporaryDirectory(prefix="eb-cdiff-clean-") as tmp:
             t = Path(tmp).resolve()
@@ -411,24 +414,34 @@ class Milestone14BFlagship6Tests(unittest.TestCase):
             mag_shifts = [c for c in diff["changes"] if c.get("category") == "MAGNITUDE_SHIFT"]
             self.assertEqual(len(mag_shifts), 0, f"Spurious magnitude shifts: {mag_shifts}")
 
-            # Real numeric shifts adjacent to month names, lowercase "may", and backticked numbers MUST still be caught!
+            # Real numeric shifts adjacent to month names, lowercase "may", %, percentage points, suffixes, and backticked ratios/rates MUST still be caught!
             r1 = t / "real_v1.md"
             r2 = t / "real_v2.md"
             r1.write_text(
                 "In August 12,000 jobs were added to the district ledger.\n\n"
                 "Projected losses may 30 percent exceed the reserve cap.\n\n"
-                "The binding floor remained `122,000` jobs under the charter.\n",
+                "The binding floor remained `122,000` jobs under the charter.\n\n"
+                "In May 4% of surveyed firms cut seasonal staff.\n\n"
+                "In May 5 percentage points separated the regional tiers.\n\n"
+                "In August 30k temporary placements entered the roster.\n\n"
+                "The compliance window stayed at `30/90` across both cohorts.\n\n"
+                "Average inflows held at `122,000/month` during the quarter.\n",
                 encoding="utf-8",
             )
             r2.write_text(
                 "In August 99,000 jobs were added to the district ledger.\n\n"
                 "Projected losses may 50 percent exceed the reserve cap.\n\n"
-                "The binding floor remained `30,000` jobs under the charter.\n",
+                "The binding floor remained `30,000` jobs under the charter.\n\n"
+                "In May 6% of surveyed firms cut seasonal staff.\n\n"
+                "In May 8 percentage points separated the regional tiers.\n\n"
+                "In August 50k temporary placements entered the roster.\n\n"
+                "The compliance window stayed at `45/90` across both cohorts.\n\n"
+                "Average inflows held at `80,000/month` during the quarter.\n",
                 encoding="utf-8",
             )
             rdiff = run_claim_diff(r1, r2)
             rmag = [c for c in rdiff["changes"] if c.get("category") == "MAGNITUDE_SHIFT"]
-            self.assertEqual(len(rmag), 3, f"Expected all 3 real numeric shifts to be caught, got: {rmag}")
+            self.assertEqual(len(rmag), 8, f"Expected all 8 real numeric shifts to be caught, got: {rmag}")
 
 
 if __name__ == "__main__":

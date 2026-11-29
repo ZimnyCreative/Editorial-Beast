@@ -1,0 +1,59 @@
+{
+  "schema_version": "m16s1.pre_registered_bet.v1",
+  "title": "Pre-registered bet on the BLS Employment Situation for November 2026",
+  "pre_registered_at_utc": "2026-11-29T20:00:00Z",
+  "target_event": {
+    "name": "BLS The Employment Situation — November 2026",
+    "scheduled_release_utc": "2026-12-04T13:30:00Z",
+    "scheduled_release_local": "Friday, December 4, 2026 at 8:30 a.m. EST",
+    "status_at_registration": "scheduled"
+  },
+  "schedule_citation": {
+    "source_path": "examples/showcase/06-bls-dissent-correction/corpus/03_employment_situation_october_2026_usdl_26_1632.txt",
+    "sha256": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b",
+    "usdl_id": "USDL-26-1632",
+    "lines": "153-154",
+    "quote": "The Employment Situation for November 2026 is scheduled to be published on Friday, December 4, 2026, at 8:30 a.m. (ET)."
+  },
+  "official_urls": [
+    "https://www.bls.gov/news.release/empsit.nr0.htm",
+    "https://www.bls.gov/news.release/archives/empsit_12042026.htm"
+  ],
+  "prior_baseline_evidence_sha256": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b",
+  "falsifier_id": "m16-dec4-2026-bls-nov-employment-situation-bet",
+  "logic": "OR",
+  "description": "Repairs Edition 2's closing falsifier, whose 85,000 combined cut could not produce its stated October consequence, by splitting it into two independent, arithmetically coherent clauses resolved by the scheduled December 4, 2026 release.",
+  "clauses": [
+    {
+      "metric_id": "bls_ces_sep2026_second_revision_delta",
+      "comparator": "<=",
+      "threshold": "-31000",
+      "baseline_value": "60000",
+      "required_pass": "second_final_pass",
+      "source_authority_domain": "bls.gov",
+      "window_utc": {
+        "embargo_utc": "2026-12-04T13:30:00Z",
+        "start_utc": "2026-12-04T13:30:00Z",
+        "end_utc": "2026-12-15T23:59:59Z"
+      },
+      "unit": "jobs",
+      "description": "September 2026 second/final monthly CES revision subtracts at least 31,000 jobs, erasing the entire November 6 +31,000 upward revision and returning September's finalized print to <= +29,000 (its October 2 initial print)."
+    },
+    {
+      "metric_id": "bls_ces_oct2026_first_revision_delta",
+      "comparator": "<=",
+      "threshold": "-118000",
+      "baseline_value": "165000",
+      "required_pass": "first_revision_pass",
+      "source_authority_domain": "bls.gov",
+      "window_utc": {
+        "embargo_utc": "2026-12-04T13:30:00Z",
+        "start_utc": "2026-12-04T13:30:00Z",
+        "end_utc": "2026-12-15T23:59:59Z"
+      },
+      "unit": "jobs",
+      "description": "October 2026 first monthly CES revision subtracts at least 118,000 jobs, pulling October's revised monthly print from +165,000 to <= +47,000 — strictly below the +48,000 prior 12-month average monthly gain at published 1,000-job precision."
+    }
+  ],
+  "predicate_sha256": "24edc6a527af9d294439889dc18e4d7c685607287e927d317c6a1a256be00f03"
+}

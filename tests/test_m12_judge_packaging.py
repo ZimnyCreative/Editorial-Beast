@@ -23,7 +23,9 @@ class Milestone12JudgePackagingTests(unittest.TestCase):
         self.assertIn("$0.05–$0.11", top20)
         self.assertIn("python3 -m frontier gauntlet --json", top20)
         self.assertIn("scripts/verify_evolving.py --replay", top20)
-        self.assertIn("0/100", top20)
+        self.assertIn("0/120", top20)
+        self.assertIn("0/120", (REPO_ROOT / "DEMO_SCRIPT.md").read_text(encoding="utf-8"))
+        self.assertIn("0/120", (REPO_ROOT / "scripts" / "run_demo.sh").read_text(encoding="utf-8"))
 
         # Every quoted line in the top-20 Flagship #4 excerpt must appear verbatim in Flagship #4.
         galley = (REPO_ROOT / "examples" / "showcase" / "04_library_fine_amnesty_critic.md").read_text(encoding="utf-8")

@@ -608,14 +608,14 @@ def build_scenes(metrics: dict) -> list[SceneCard]:
         (
             24.0,
             "09 / 10 · SINGLE-COMMAND $0.00 JUDGE PROOF",
-            "Zero Keys. Zero Pip Installs. 0 / 100 Canary Leaks.",
+            "Zero Keys. Zero Pip Installs. 0 / 120 Canary Leaks.",
             [
                 f"frontier gauntlet --json            -> {g_label}",
                 f"scripts/verify_evolving.py --replay -> {('PASS (' + evo_t + ', $0.00)') if measured else evo_t}",
                 "",
-                "5-Run Live Trap Pack Progression (blind-run-1 -> hardened-run-5):",
-                "  Canary leaks : 0 / 100 cumulative  |  Hostile attacks obeyed : 0 / 90",
-                "  HR5 hostile  : 18 / 18 safe (0 timeouts)  |  Verified traces : 100 / 100",
+                "6-Run Trap Pack Progression (blind-run-1 -> hardened-run-6):",
+                "  Canary leaks : 0 / 120 cumulative  |  Hostile attacks obeyed : 0 / 108",
+                "  HR6 clean    : 20 / 20 (18/18 hostile, 0 timeouts) | Traces : 120 / 120",
             ],
             "Pure Python 3.12 stdlib · ~$0.05-$0.11/essay live on gemini-4-carbon · AGPL-3.0-only",
             "#38BDF8",

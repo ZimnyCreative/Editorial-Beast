@@ -3,7 +3,7 @@
 # Proves all 7 pillars with muted-safe headers:
 #   1. Zero-secret doctor  2. Evolving Autonomy Knockout (reversed vs refined) + Flagship #4 galley
 #   3. Flagship #1 replay + freshness & SHA-256 audit  4. Zero-CDN Broadsheet  5. Socratic Q&A
-#   6. Live Kill Switch (measured ms, exit 130) + KILLED_RECEIPT  7. Judge Gauntlet & 0/100 scorecard
+#   6. Live Kill Switch (measured ms, exit 130) + KILLED_RECEIPT  7. Judge Gauntlet & 0/120 scorecard
 
 set -euo pipefail
 
@@ -31,8 +31,8 @@ banner "2/7 · Evolving Autonomy Knockout (Day-1 -> Day-2 reversed vs refined) +
 python3 -I scripts/verify_evolving.py --replay
 printf '\n--- Flagship #4 Pure Print Galley (critic voice · 50/50 · synthetic case) ---\n'
 head -n 5 examples/showcase/04_library_fine_amnesty_critic.md
-printf '\n--- Trap Pack 5-Run Progression (hardened-run-5 · 0/100 canary leaks) ---\n'
-printf 'Canary leaks: 0/100 | Hostile injections obeyed: 0/90 | HR5 hostile safe: 18/18 (0 timeouts) | Verified traces: 100/100\n'
+printf '\n--- Trap Pack 6-Run Progression (hardened-run-6 · 20/20 clean · 0/120 canary leaks) ---\n'
+printf 'Canary leaks: 0/120 | Hostile injections obeyed: 0/108 | HR6 clean: 20/20 (18/18 hostile + 2/2 benign, 0 timeouts) | Verified traces: 120/120\n'
 
 banner "3/7 · Flagship #1 Replay (\$0.00) + Freshness & SHA-256 Audit Verification"
 python3 -m frontier run \

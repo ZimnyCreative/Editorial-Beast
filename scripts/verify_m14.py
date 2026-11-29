@@ -598,9 +598,13 @@ def verify_live_packet_lock_diff_lessons_and_xray() -> dict:
             raise AssertionError(f"JavaScript or inline handler found in zero-JS broadsheet {label}")
     if "xray-diff-drawer" not in art_html:
         raise AssertionError("Flagship #6 X-Ray HTML missing interactive <details class='xray-diff-drawer'>")
-    ev_spans = art_html.count("xray-evidence")
-    if ev_spans < 1:
-        raise AssertionError("Flagship #6 X-Ray HTML missing sentence-span xray-evidence badges")
+    ev_spans = art_html.count('class="xray-sent xray-sent-evidence"')
+    if ev_spans < 2:
+        raise AssertionError(f"Flagship #6 X-Ray HTML expected >=2 rendered xray-evidence spans, found {ev_spans}")
+    if "Evidence [S003:L" not in art_html:
+        raise AssertionError("Flagship #6 X-Ray HTML missing Evidence [S003:L...] binding for Nov 6 BLS quotes")
+    if "Evidence [S002:L53]" in art_html:
+        raise AssertionError("Flagship #6 X-Ray HTML contains false label-only table binding Evidence [S002:L53]")
 
     lrec = json.loads((F6_DIR / "lessons_verification_receipt.json").read_text(encoding="utf-8"))
     if lrec.get("head_hash") != lessons_head or lrec.get("flagship_06_draft_sha256") != pkt_draft_sha:

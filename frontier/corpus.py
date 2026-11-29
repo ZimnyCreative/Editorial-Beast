@@ -329,12 +329,13 @@ def _quotes(source_id: str, digest: str, raw: str, clean: str, extension: str, l
         if extension == ".md" and _UNRESOLVED_MD_LINK.search(text):
             # A link title can carry prose across physical lines.
             continue
+        is_dot_leader_row = bool(re.search(r"\.{4,}\s+[+-]?\d", text))
         start = 0
         for stop in _SENTENCE_END.finditer(text):
             end = stop.end()
+            if is_dot_leader_row and len(stop[0]) >= 2 and stop[0].startswith("."):
+                continue
             if stop[0] == "." and end < len(text):
-                if end >= 2 and text[end - 2] == ".":
-                    continue
                 tail = text[max(start, end - 32):end]
                 if (_NONTERMINAL_ABBREVIATION.search(tail)
                         or (_CONTEXTUAL_ABBREVIATION.search(tail)
@@ -353,6 +354,15 @@ def _quotes(source_id: str, digest: str, raw: str, clean: str, extension: str, l
                 quotes.append(VerifiedQuote(source_id, digest, first.line_start, last.line_end,
                                             sentence))
             start = end
+        if start == 0 and re.search(r"\.{4,}\s+[+-]?\d", text):
+            sentence = text.strip()
+            if (sentence and sentence[0].isalnum() and len(sentence) <= 1800
+                    and not re.search(r'[<>\[\]`]', sentence)
+                    and not has_invisible_char(sentence)
+                    and not contains_sensitive_or_canary_tokens(sentence)
+                    and len(re.findall(r"\b\w+\b", sentence)) >= 3):
+                quotes.append(VerifiedQuote(source_id, digest, paragraph[0].line_start,
+                                            paragraph[-1].line_end, sentence))
     return quotes
 
 
@@ -360,11 +370,12 @@ def _real_sentence_ends(text: str) -> list[int]:
     """Return end offsets of real sentence terminators in text, skipping abbreviations like Dr. or Inc."""
     ends: list[int] = []
     start = 0
+    is_dot_leader_row = bool(re.search(r"\.{4,}\s+[+-]?\d", text))
     for stop in _SENTENCE_END.finditer(text):
         end = stop.end()
+        if is_dot_leader_row and len(stop[0]) >= 2 and stop[0].startswith("."):
+            continue
         if stop[0] == "." and end < len(text):
-            if end >= 2 and text[end - 2] == ".":
-                continue
             tail = text[max(start, end - 32):end]
             if (
                 _NONTERMINAL_ABBREVIATION.search(tail)
@@ -604,8 +615,11 @@ def _quotes_from_discourse(
         if is_md and _UNRESOLVED_MD_LINK.search(joined):
             continue
         start = 0
+        is_dot_leader_row = bool(re.search(r"\.{4,}\s+[+-]?\d", joined))
         for stop in _SENTENCE_END.finditer(joined):
             end = stop.end()
+            if is_dot_leader_row and len(stop[0]) >= 2 and stop[0].startswith("."):
+                continue
             if stop[0] == "." and end < len(joined):
                 tail = joined[max(start, end - 32):end]
                 if (_NONTERMINAL_ABBREVIATION.search(tail)

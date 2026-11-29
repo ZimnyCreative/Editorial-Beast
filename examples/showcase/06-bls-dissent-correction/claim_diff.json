@@ -2,56 +2,273 @@
   "active_learned_guardrails": "",
   "after_guardrail_status": "CLEAN",
   "after_name": "draft.md",
-  "after_sha256": "ba59b6707134088a76395df876f10e3d86ba05a330af20e76efb4bccb6320c61",
+  "after_sha256": "5eb8696a3e9c761ddada6608f6a9b32ac4ce720fd366b30659a4fb385c903326",
   "auto_revision_required": false,
   "before_guardrail_status": "CLEAN",
   "before_name": "05_bls_july2026_dissent_polemicist.md",
   "before_sha256": "b006737e25d43dcc3aa8be24b8e9d17660f995716b385f83c75e0b62deac7237",
   "category_counts": {
-    "DISCLOSED_CORRECTION": 1,
     "DROPPED_COMMITMENT": 1,
-    "MAGNITUDE_SHIFT": 13,
+    "MAGNITUDE_SHIFT": 7,
     "SILENT_WALKBACK": 8
   },
   "changes": [
     {
-      "category": "MAGNITUDE_SHIFT",
+      "category": "SILENT_WALKBACK",
       "details": {
-        "match_score": 5.093,
+        "added_hedges": [],
+        "dropped_numbers": [
+          {
+            "before_raw": "122,000",
+            "before_value": "-122000",
+            "unit": "count"
+          }
+        ],
+        "match_score": 10.188,
+        "numeric_shifts": [],
+        "polarity_flip": true,
+        "soft_scopes_v2": [],
+        "strong_modals_v1": [],
+        "strong_scopes_v1": [],
+        "weak_modals_v2": []
+      },
+      "severity": "high",
+      "summary": "Silent walkback \u2014 polarity flipped: v1_neg=[] -> v2_neg=['cannot']; quantitative threshold dropped: 122,000.",
+      "v1_clause": "In the September 2026 Employment Situation release, the bureau repeats its standard methodological defense verbatim: \"For example, the confidence interval for the monthly change in total nonfarm employment from the establishment survey is on the order of plus or minus 122,000.\" [S003] Measured against that wide sampling yardstick, defenders of the consensus reading have a clean, disciplined case.",
+      "v1_line": 5,
+      "v2_clause": "Second, because a monthly establishment sample cannot directly observe new firms opening or shuttered firms vanishing in real time, the bureau applies a two-part adjustment whose opening rule the technical note states verbatim: \"The first component excludes employment losses from business deaths from sample-based estimation in order to offset the missing employment gains from business births.\" [S003] Paired with the model's net birth-death component, that rule deliberately insulates monthly sample estimates from observed business-death losses until annual benchmarking [S003].",
+      "v2_line": 13
+    },
+    {
+      "category": "SILENT_WALKBACK",
+      "details": {
+        "added_hedges": [],
+        "dropped_numbers": [
+          {
+            "before_raw": "10,000",
+            "before_value": "-10000",
+            "unit": "count"
+          },
+          {
+            "before_raw": "- 122,000",
+            "before_value": "-122000",
+            "unit": "count"
+          },
+          {
+            "before_raw": "133,000",
+            "before_value": "133000",
+            "unit": "count"
+          },
+          {
+            "before_raw": "122,000",
+            "before_value": "122000",
+            "unit": "count"
+          },
+          {
+            "before_raw": "11,000 jobs",
+            "before_value": "11000",
+            "unit": "job"
+          }
+        ],
+        "match_score": 20.617,
         "numeric_shifts": [
           {
-            "after_raw": "6",
+            "after_raw": "+60,000",
             "after_unit": "count",
-            "after_value": "6",
+            "after_value": "60000",
+            "before_raw": "23,000",
+            "before_value": "-23000",
+            "canonical_unit": "count",
+            "delta": "+83000",
+            "sign_flip": true,
+            "unit": "count"
+          },
+          {
+            "after_raw": "122,000",
+            "after_unit": "count",
+            "after_value": "-122000",
+            "before_raw": "21,000",
+            "before_value": "21000",
+            "canonical_unit": "count",
+            "delta": "-143000",
+            "sign_flip": true,
+            "unit": "count"
+          }
+        ],
+        "polarity_flip": false,
+        "soft_scopes_v2": [],
+        "strong_modals_v1": [],
+        "strong_scopes_v1": [],
+        "weak_modals_v2": []
+      },
+      "severity": "high",
+      "summary": "Silent walkback \u2014 quantitative threshold dropped: 10,000, - 122,000, 133,000, 122,000, 11,000 jobs.",
+      "v1_clause": "July's initial print of minus 23,000 on August 7, its upward revision to plus 21,000 on September 4, and its final monthly-cycle cut back to minus 10,000 on October 2 all sit well inside +/- 122,000 and therefore describe a single flat month, whereas August's downward-revised gain of plus 133,000 still clears the 122,000 bar with 11,000 jobs to spare [S001, S002, S003].",
+      "v1_line": 5,
+      "v2_clause": "Even inside the November 6 release, September's upwardly revised +60,000 gain sits well inside the establishment survey's plus-or-minus 122,000 monthly confidence interval [S003], private nonfarm workweeks stayed flat at 34.4 hours in both September and October [S001, S003], and the household survey unemployment rate stood at 4.2 percent in September and 4.1 percent in October [S001, S003].",
+      "v2_line": 11
+    },
+    {
+      "category": "MAGNITUDE_SHIFT",
+      "details": {
+        "match_score": 20.617,
+        "numeric_shifts": [
+          {
+            "after_raw": "+60,000",
+            "after_unit": "count",
+            "after_value": "60000",
+            "before_raw": "23,000",
+            "before_value": "-23000",
+            "canonical_unit": "count",
+            "delta": "+83000",
+            "sign_flip": true,
+            "unit": "count"
+          },
+          {
+            "after_raw": "122,000",
+            "after_unit": "count",
+            "after_value": "-122000",
+            "before_raw": "21,000",
+            "before_value": "21000",
+            "canonical_unit": "count",
+            "delta": "-143000",
+            "sign_flip": true,
+            "unit": "count"
+          }
+        ]
+      },
+      "severity": "high",
+      "summary": "Undisclosed numeric shift: 23,000 -> +60,000 [SIGN_FLIP]; 21,000 -> 122,000 [SIGN_FLIP].",
+      "v1_clause": "July's initial print of minus 23,000 on August 7, its upward revision to plus 21,000 on September 4, and its final monthly-cycle cut back to minus 10,000 on October 2 all sit well inside +/- 122,000 and therefore describe a single flat month, whereas August's downward-revised gain of plus 133,000 still clears the 122,000 bar with 11,000 jobs to spare [S001, S002, S003].",
+      "v1_line": 5,
+      "v2_clause": "Even inside the November 6 release, September's upwardly revised +60,000 gain sits well inside the establishment survey's plus-or-minus 122,000 monthly confidence interval [S003], private nonfarm workweeks stayed flat at 34.4 hours in both September and October [S001, S003], and the household survey unemployment rate stood at 4.2 percent in September and 4.1 percent in October [S001, S003].",
+      "v2_line": 11
+    },
+    {
+      "category": "MAGNITUDE_SHIFT",
+      "details": {
+        "match_score": 31.935,
+        "numeric_shifts": [
+          {
+            "after_raw": "122,000",
+            "after_unit": "count",
+            "after_value": "-122000",
+            "before_raw": "103,000",
+            "before_value": "103000",
+            "canonical_unit": "count",
+            "delta": "-225000",
+            "sign_flip": true,
+            "unit": "count"
+          },
+          {
+            "after_raw": "60,000",
+            "after_unit": "count",
+            "after_value": "60000",
+            "before_raw": "129,000",
+            "before_value": "129000",
+            "canonical_unit": "count",
+            "delta": "-69000",
+            "sign_flip": false,
+            "unit": "count"
+          },
+          {
+            "after_raw": "31,000",
+            "after_unit": "count",
+            "after_value": "31000",
             "before_raw": "122,000",
             "before_value": "122000",
             "canonical_unit": "count",
-            "delta": "-121994",
+            "delta": "-91000",
+            "sign_flip": false,
+            "unit": "count"
+          },
+          {
+            "after_raw": "+21,000",
+            "after_unit": "count",
+            "after_value": "21000",
+            "before_raw": "63,000",
+            "before_value": "63000",
+            "canonical_unit": "count",
+            "delta": "-42000",
             "sign_flip": false,
             "unit": "count"
           }
         ]
       },
       "severity": "high",
-      "summary": "Undisclosed numeric shift: 122,000 -> 6.",
-      "v1_clause": "Defenders of the monthly payroll release wave a 122,000-job confidence interval to dismiss July's return to negative territory and celebrate August's slim clearance.",
-      "v1_line": 3,
-      "v2_clause": "The November 6 payroll release cleared every bar I set in October against one-way downward revisions, forcing a clean retraction on late-reporting erosion\u2014without erasing the 178,000-job private benchmark hole or the bureau's unfinished sample rule.",
-      "v2_line": 5
+      "summary": "Undisclosed numeric shift: 103,000 -> 122,000 [SIGN_FLIP]; 129,000 -> 60,000; 122,000 -> 31,000; 63,000 -> +21,000.",
+      "v1_clause": "On August 7, 2026, alongside July's first negative print, the bureau excised 103,000 spring jobs in one stroke: \"The change in total nonfarm payroll employment for May was revised down by 66,000, from +129,000 to +63,000, and the change for June was revised down by 37,000, from +57,000 to +20,000.\" [S001] May entered the summer trading calendar at plus 129,000\u2014comfortably above the 122,000 significance threshold\u2014and exited two months later at plus 63,000 [S001].",
+      "v1_line": 7,
+      "v2_clause": "In October, I argued here that the bureau's plus-or-minus 122,000 single-month sampling band [S001] could not absolve late-arriving establishment reports after the August 7, 2026 release excised 103,000 jobs from May and June\u2014cutting May by 66,000, from +129,000 to +63,000, and June by 37,000, from +57,000 to +20,000 [S004]\u2014and the October 2, 2026 September Employment Situation release subtracted another 60,000 from July and August, pulling July down by 31,000, from +21,000 to -10,000, and August down by 29,000, from +162,000 to +133,000 [S001, S004].",
+      "v2_line": 9
     },
     {
-      "category": "MAGNITUDE_SHIFT",
+      "category": "SILENT_WALKBACK",
       "details": {
-        "match_score": 13.665,
+        "added_hedges": [],
+        "dropped_numbers": [
+          {
+            "before_raw": "11,000",
+            "before_value": "11000",
+            "unit": "count"
+          },
+          {
+            "before_raw": "31,000",
+            "before_value": "31000",
+            "unit": "count"
+          },
+          {
+            "before_raw": "44,000",
+            "before_value": "44000",
+            "unit": "count"
+          },
+          {
+            "before_raw": "21,000",
+            "before_value": "21000",
+            "unit": "count"
+          },
+          {
+            "before_raw": "162,000",
+            "before_value": "162000",
+            "unit": "count"
+          }
+        ],
+        "match_score": 4.046,
+        "numeric_shifts": [],
+        "polarity_flip": false,
+        "soft_scopes_v2": [],
+        "strong_modals_v1": [],
+        "strong_scopes_v1": [],
+        "weak_modals_v2": []
+      },
+      "severity": "high",
+      "summary": "Silent walkback \u2014 quantitative threshold dropped: 11,000, 31,000, 44,000, 21,000, 162,000.",
+      "v1_clause": "On September 4, the bureau nudged June up by 11,000 to plus 31,000 and lifted July by 44,000 to plus 21,000, briefly erasing the summer's minus sign just as August posted an initial 162,000 gain [S002].",
+      "v1_line": 7,
+      "v2_clause": "More importantly, examine the August 28, 2026 Current Employment Statistics Preliminary Benchmark (National) \u2013 March 2026 release, which compared not seasonally adjusted March 2026 sample estimates against universe counts derived mostly from Quarterly Census of Employment and Wages unemployment insurance tax records filed with state workforce agencies, plus noncovered employment calculated from County Business Patterns, the Annual Survey of Public Employment and Payroll, state employment data, and the Railroad Retirement Board [S002].",
+      "v2_line": 11
+    },
+    {
+      "category": "SILENT_WALKBACK",
+      "details": {
+        "added_hedges": [],
+        "dropped_numbers": [
+          {
+            "before_raw": "60,000",
+            "before_value": "60000",
+            "unit": "count"
+          }
+        ],
+        "match_score": 16.069,
         "numeric_shifts": [
           {
             "after_raw": "165,000",
             "after_unit": "count",
             "after_value": "165000",
-            "before_raw": "60,000",
-            "before_value": "60000",
+            "before_raw": "31,000",
+            "before_value": "31000",
             "canonical_unit": "count",
-            "delta": "+105000",
+            "delta": "+134000",
             "sign_flip": false,
             "unit": "count"
           },
@@ -59,252 +276,95 @@
             "after_raw": "159,000",
             "after_unit": "count",
             "after_value": "159000",
-            "before_raw": "2",
-            "before_value": "2",
+            "before_raw": "+21,000",
+            "before_value": "21000",
             "canonical_unit": "count",
-            "delta": "+158998",
+            "delta": "+138000",
+            "sign_flip": false,
+            "unit": "count"
+          },
+          {
+            "after_raw": "60,000",
+            "after_unit": "count",
+            "after_value": "60000",
+            "before_raw": "-10,000",
+            "before_value": "-10000",
+            "canonical_unit": "count",
+            "delta": "+70000",
+            "sign_flip": true,
+            "unit": "count"
+          },
+          {
+            "after_raw": "53,000",
+            "after_unit": "count",
+            "after_value": "53000",
+            "before_raw": "29,000",
+            "before_value": "29000",
+            "canonical_unit": "count",
+            "delta": "+24000",
+            "sign_flip": false,
+            "unit": "count"
+          },
+          {
+            "after_raw": "31,000",
+            "after_unit": "count",
+            "after_value": "31000",
+            "before_raw": "+162,000",
+            "before_value": "162000",
+            "canonical_unit": "count",
+            "delta": "-131000",
+            "sign_flip": false,
+            "unit": "count"
+          },
+          {
+            "after_raw": "84,000",
+            "after_unit": "count",
+            "after_value": "84000",
+            "before_raw": "+133,000",
+            "before_value": "133000",
+            "canonical_unit": "count",
+            "delta": "-49000",
             "sign_flip": false,
             "unit": "count"
           }
-        ]
+        ],
+        "polarity_flip": false,
+        "soft_scopes_v2": [],
+        "strong_modals_v1": [],
+        "strong_scopes_v1": [],
+        "weak_modals_v2": []
       },
       "severity": "high",
-      "summary": "Undisclosed numeric shift: 60,000 -> 165,000; 2 -> 159,000.",
-      "v1_clause": "When the Bureau of Labor Statistics erases 60,000 previously reported summer jobs on October 2, 2026, workers bargaining for autumn raises, employers freezing headcount, and bondholders pricing Treasury yields pay for the mirage in real money, while the agency reaches for its favorite statistical shield [S003].",
-      "v1_line": 5,
-      "v2_clause": "Bureau of Labor Statistics reported an initial nonfarm payroll gain of 165,000 [S003]\u2014159,000 of it in the private sector, against economists' consensus forecast of roughly 60,000 [S005] and ahead of every Economics Group forecast on Bloomberg [S006]\u2014while holding the unemployment rate at 4.1 percent [S003] and revising August and September upward by a combined 84,000 jobs [S003, S006].",
+      "summary": "Silent walkback \u2014 quantitative threshold dropped: 60,000.",
+      "v1_clause": "Then October 2 arrived, and late-reporting employers clawed the optimism back: \"The change in total nonfarm payroll employment for July was revised down by 31,000, from +21,000 to -10,000, and the change for August was revised down by 29,000, from +162,000 to +133,000.\" [S003] The bureau summed up the damage plainly: \"With these revisions, employment in July and August combined is 60,000 lower than previously reported.\" [S003]",
+      "v1_line": 7,
+      "v2_clause": "Bureau of Labor Statistics' October 2026 Employment Situation release handed every bull a clean receipt: total nonfarm payrolls rose by 165,000 in October [S003], including 159,000 private-sector jobs against economist expectations of roughly 60,000 [S005], topping the forecast from every Economics Group on Bloomberg [S006], while upward revisions of 53,000 to August and 31,000 to September added a combined 84,000 to prior months [S003].",
       "v2_line": 7
     },
     {
       "category": "MAGNITUDE_SHIFT",
       "details": {
-        "match_score": 7.944,
+        "match_score": 16.069,
         "numeric_shifts": [
-          {
-            "after_raw": "6",
-            "after_unit": "count",
-            "after_value": "6",
-            "before_raw": "122,000",
-            "before_value": "-122000",
-            "canonical_unit": "count",
-            "delta": "+122006",
-            "sign_flip": true,
-            "unit": "count"
-          }
-        ]
-      },
-      "severity": "high",
-      "summary": "Undisclosed numeric shift: 122,000 -> 6 [SIGN_FLIP].",
-      "v1_clause": "In the September 2026 Employment Situation release, the bureau repeats its standard methodological defense verbatim: \"For example, the confidence interval for the monthly change in total nonfarm employment from the establishment survey is on the order of plus or minus 122,000.\" [S003] Measured against that wide sampling yardstick, defenders of the consensus reading have a clean, disciplined case.",
-      "v1_line": 5,
-      "v2_clause": "On November 6, 2026, the October 2026 Employment Situation news release arrived and cleared both bars with room to spare [S003].",
-      "v2_line": 9
-    },
-    {
-      "category": "MAGNITUDE_SHIFT",
-      "details": {
-        "match_score": 13.331,
-        "numeric_shifts": [
-          {
-            "after_raw": "6",
-            "after_unit": "count",
-            "after_value": "6",
-            "before_raw": "23,000",
-            "before_value": "-23000",
-            "canonical_unit": "count",
-            "delta": "+23006",
-            "sign_flip": true,
-            "unit": "count"
-          },
           {
             "after_raw": "165,000",
             "after_unit": "count",
             "after_value": "165000",
-            "before_raw": "7",
-            "before_value": "7",
+            "before_raw": "31,000",
+            "before_value": "31000",
             "canonical_unit": "count",
-            "delta": "+164993",
+            "delta": "+134000",
             "sign_flip": false,
             "unit": "count"
           },
           {
-            "after_raw": "48,000",
+            "after_raw": "159,000",
             "after_unit": "count",
-            "after_value": "48000",
-            "before_raw": "21,000",
+            "after_value": "159000",
+            "before_raw": "+21,000",
             "before_value": "21000",
             "canonical_unit": "count",
-            "delta": "+27000",
-            "sign_flip": false,
-            "unit": "count"
-          },
-          {
-            "after_raw": "+84,000",
-            "after_unit": "count",
-            "after_value": "84000",
-            "before_raw": "4",
-            "before_value": "4",
-            "canonical_unit": "count",
-            "delta": "+83996",
-            "sign_flip": false,
-            "unit": "count"
-          },
-          {
-            "after_raw": "7",
-            "after_unit": "count",
-            "after_value": "7",
-            "before_raw": "10,000",
-            "before_value": "-10000",
-            "canonical_unit": "count",
-            "delta": "+10007",
-            "sign_flip": true,
-            "unit": "count"
-          },
-          {
-            "after_raw": "-103,000",
-            "after_unit": "count",
-            "after_value": "-103000",
-            "before_raw": "2",
-            "before_value": "2",
-            "canonical_unit": "count",
-            "delta": "-103002",
-            "sign_flip": true,
-            "unit": "count"
-          },
-          {
-            "after_raw": "2",
-            "after_unit": "count",
-            "after_value": "2",
-            "before_raw": "- 122,000",
-            "before_value": "-122000",
-            "canonical_unit": "count",
-            "delta": "+122002",
-            "sign_flip": true,
-            "unit": "count"
-          },
-          {
-            "after_raw": "-60,000",
-            "after_unit": "count",
-            "after_value": "-60000",
-            "before_raw": "133,000",
-            "before_value": "133000",
-            "canonical_unit": "count",
-            "delta": "-193000",
-            "sign_flip": true,
-            "unit": "count"
-          },
-          {
-            "after_raw": "6",
-            "after_unit": "count",
-            "after_value": "6",
-            "before_raw": "122,000",
-            "before_value": "122000",
-            "canonical_unit": "count",
-            "delta": "-121994",
-            "sign_flip": false,
-            "unit": "count"
-          },
-          {
-            "after_raw": "79,000 jobs",
-            "after_unit": "job",
-            "after_value": "79000",
-            "before_raw": "11,000 jobs",
-            "before_value": "11000",
-            "canonical_unit": "job",
-            "delta": "+68000",
-            "sign_flip": false,
-            "unit": "job"
-          }
-        ]
-      },
-      "severity": "high",
-      "summary": "Undisclosed numeric shift: 23,000 -> 6 [SIGN_FLIP]; 7 -> 165,000; 21,000 -> 48,000; 4 -> +84,000; 10,000 -> 7 [SIGN_FLIP]; 2 -> -103,000 [SIGN_FLIP]; - 122,000 -> 2 [SIGN_FLIP]; 133,000 -> -60,000 [SIGN_FLIP]; 122,000 -> 6; 11,000 jobs -> 79,000 jobs.",
-      "v1_clause": "July's initial print of minus 23,000 on August 7, its upward revision to plus 21,000 on September 4, and its final monthly-cycle cut back to minus 10,000 on October 2 all sit well inside +/- 122,000 and therefore describe a single flat month, whereas August's downward-revised gain of plus 133,000 still clears the 122,000 bar with 11,000 jobs to spare [S001, S002, S003].",
-      "v1_line": 5,
-      "v2_clause": "Start with the baseline the November 6 release prints right beside its headline: October's 165,000 gain followed an average monthly gain of just 48,000 over the prior 12 months [S003], and even after November's +84,000 upward adjustment [S003], the three revision cycles cited across August 7 (-103,000 for May and June) [S004], October 2 (-60,000 for July and August) [S001, S004], and November 6 (+84,000 for August and September) [S003] remain net negative by 79,000 jobs.",
-      "v2_line": 11
-    },
-    {
-      "category": "SILENT_WALKBACK",
-      "details": {
-        "added_hedges": [
-          "could"
-        ],
-        "dropped_numbers": [
-          {
-            "before_raw": "37,000",
-            "before_value": "37000",
-            "unit": "count"
-          },
-          {
-            "before_raw": "+57,000",
-            "before_value": "57000",
-            "unit": "count"
-          },
-          {
-            "before_raw": "+20,000",
-            "before_value": "20000",
-            "unit": "count"
-          },
-          {
-            "before_raw": "129,000",
-            "before_value": "129000",
-            "unit": "count"
-          },
-          {
-            "before_raw": "122,000",
-            "before_value": "122000",
-            "unit": "count"
-          },
-          {
-            "before_raw": "63,000",
-            "before_value": "63000",
-            "unit": "count"
-          }
-        ],
-        "match_score": 18.019,
-        "numeric_shifts": [
-          {
-            "after_raw": "122,000",
-            "after_unit": "count",
-            "after_value": "-122000",
-            "before_raw": "7",
-            "before_value": "7",
-            "canonical_unit": "count",
-            "delta": "-122007",
-            "sign_flip": true,
-            "unit": "count"
-          },
-          {
-            "after_raw": "7",
-            "after_unit": "count",
-            "after_value": "7",
-            "before_raw": "103,000",
-            "before_value": "103000",
-            "canonical_unit": "count",
-            "delta": "-102993",
-            "sign_flip": false,
-            "unit": "count"
-          },
-          {
-            "after_raw": "103,000",
-            "after_unit": "count",
-            "after_value": "103000",
-            "before_raw": "66,000",
-            "before_value": "66000",
-            "canonical_unit": "count",
-            "delta": "+37000",
-            "sign_flip": false,
-            "unit": "count"
-          },
-          {
-            "after_raw": "2",
-            "after_unit": "count",
-            "after_value": "2",
-            "before_raw": "+129,000",
-            "before_value": "129000",
-            "canonical_unit": "count",
-            "delta": "-128998",
+            "delta": "+138000",
             "sign_flip": false,
             "unit": "count"
           },
@@ -312,374 +372,123 @@
             "after_raw": "60,000",
             "after_unit": "count",
             "after_value": "60000",
-            "before_raw": "+63,000",
-            "before_value": "63000",
+            "before_raw": "-10,000",
+            "before_value": "-10000",
             "canonical_unit": "count",
-            "delta": "-3000",
+            "delta": "+70000",
+            "sign_flip": true,
+            "unit": "count"
+          },
+          {
+            "after_raw": "53,000",
+            "after_unit": "count",
+            "after_value": "53000",
+            "before_raw": "29,000",
+            "before_value": "29000",
+            "canonical_unit": "count",
+            "delta": "+24000",
+            "sign_flip": false,
+            "unit": "count"
+          },
+          {
+            "after_raw": "31,000",
+            "after_unit": "count",
+            "after_value": "31000",
+            "before_raw": "+162,000",
+            "before_value": "162000",
+            "canonical_unit": "count",
+            "delta": "-131000",
+            "sign_flip": false,
+            "unit": "count"
+          },
+          {
+            "after_raw": "84,000",
+            "after_unit": "count",
+            "after_value": "84000",
+            "before_raw": "+133,000",
+            "before_value": "133000",
+            "canonical_unit": "count",
+            "delta": "-49000",
             "sign_flip": false,
             "unit": "count"
           }
-        ],
-        "polarity_flip": false,
+        ]
+      },
+      "severity": "high",
+      "summary": "Undisclosed numeric shift: 31,000 -> 165,000; +21,000 -> 159,000; -10,000 -> 60,000 [SIGN_FLIP]; 29,000 -> 53,000; +162,000 -> 31,000; +133,000 -> 84,000.",
+      "v1_clause": "Then October 2 arrived, and late-reporting employers clawed the optimism back: \"The change in total nonfarm payroll employment for July was revised down by 31,000, from +21,000 to -10,000, and the change for August was revised down by 29,000, from +162,000 to +133,000.\" [S003] The bureau summed up the damage plainly: \"With these revisions, employment in July and August combined is 60,000 lower than previously reported.\" [S003]",
+      "v1_line": 7,
+      "v2_clause": "Bureau of Labor Statistics' October 2026 Employment Situation release handed every bull a clean receipt: total nonfarm payrolls rose by 165,000 in October [S003], including 159,000 private-sector jobs against economist expectations of roughly 60,000 [S005], topping the forecast from every Economics Group on Bloomberg [S006], while upward revisions of 53,000 to August and 31,000 to September added a combined 84,000 to prior months [S003].",
+      "v2_line": 7
+    },
+    {
+      "category": "SILENT_WALKBACK",
+      "details": {
+        "added_hedges": [],
+        "dropped_numbers": [],
+        "match_score": 12.524,
+        "numeric_shifts": [],
+        "polarity_flip": true,
         "soft_scopes_v2": [],
         "strong_modals_v1": [],
         "strong_scopes_v1": [],
         "weak_modals_v2": [
-          "could",
           "may"
         ]
       },
       "severity": "high",
-      "summary": "Silent walkback \u2014 quantitative threshold dropped: 37,000, +57,000, +20,000, 129,000, 122,000, 63,000.",
-      "v1_clause": "On August 7, 2026, alongside July's first negative print, the bureau excised 103,000 spring jobs in one stroke: \"The change in total nonfarm payroll employment for May was revised down by 66,000, from +129,000 to +63,000, and the change for June was revised down by 37,000, from +57,000 to +20,000.\" [S001] May entered the summer trading calendar at plus 129,000\u2014comfortably above the 122,000 significance threshold\u2014and exited two months later at plus 63,000 [S001].",
-      "v1_line": 7,
-      "v2_clause": "In October, I argued in this column that the bureau's plus-or-minus 122,000 single-month confidence interval could not excuse late-arriving survey reports after the August 7, 2026 release excised 103,000 combined jobs from May and June and the October 2, 2026 release cut another 60,000 combined jobs from July and August [S001, S004].",
+      "summary": "Silent walkback \u2014 polarity flipped: v1_neg=[] -> v2_neg=['do not'].",
+      "v1_clause": "Across the May, June, July, and August cohorts documented in these three releases, first-print strength repeatedly surrendered ground once tardy establishments filed their payrolls [S001, S002, S003].",
+      "v1_line": 9,
+      "v2_clause": "Late-filing respondents in the Current Employment Statistics sample do not systematically subtract jobs; across those three consecutive releases covering May through September, their revisions swung down by 103,000, down by 60,000, and then up by 84,000 [S001, S003, S004].",
       "v2_line": 9
     },
     {
       "category": "MAGNITUDE_SHIFT",
       "details": {
-        "match_score": 18.019,
+        "match_score": 6.146,
         "numeric_shifts": [
           {
-            "after_raw": "122,000",
-            "after_unit": "count",
-            "after_value": "-122000",
-            "before_raw": "7",
-            "before_value": "7",
-            "canonical_unit": "count",
-            "delta": "-122007",
-            "sign_flip": true,
-            "unit": "count"
-          },
-          {
-            "after_raw": "7",
-            "after_unit": "count",
-            "after_value": "7",
-            "before_raw": "103,000",
-            "before_value": "103000",
-            "canonical_unit": "count",
-            "delta": "-102993",
-            "sign_flip": false,
-            "unit": "count"
-          },
-          {
-            "after_raw": "103,000",
-            "after_unit": "count",
-            "after_value": "103000",
-            "before_raw": "66,000",
-            "before_value": "66000",
-            "canonical_unit": "count",
-            "delta": "+37000",
-            "sign_flip": false,
-            "unit": "count"
-          },
-          {
-            "after_raw": "2",
-            "after_unit": "count",
-            "after_value": "2",
-            "before_raw": "+129,000",
-            "before_value": "129000",
-            "canonical_unit": "count",
-            "delta": "-128998",
-            "sign_flip": false,
-            "unit": "count"
-          },
-          {
-            "after_raw": "60,000",
-            "after_unit": "count",
-            "after_value": "60000",
-            "before_raw": "+63,000",
-            "before_value": "63000",
-            "canonical_unit": "count",
-            "delta": "-3000",
-            "sign_flip": false,
-            "unit": "count"
-          }
-        ]
-      },
-      "severity": "high",
-      "summary": "Undisclosed numeric shift: 7 -> 122,000 [SIGN_FLIP]; 103,000 -> 7; 66,000 -> 103,000; +129,000 -> 2; +63,000 -> 60,000.",
-      "v1_clause": "On August 7, 2026, alongside July's first negative print, the bureau excised 103,000 spring jobs in one stroke: \"The change in total nonfarm payroll employment for May was revised down by 66,000, from +129,000 to +63,000, and the change for June was revised down by 37,000, from +57,000 to +20,000.\" [S001] May entered the summer trading calendar at plus 129,000\u2014comfortably above the 122,000 significance threshold\u2014and exited two months later at plus 63,000 [S001].",
-      "v1_line": 7,
-      "v2_clause": "In October, I argued in this column that the bureau's plus-or-minus 122,000 single-month confidence interval could not excuse late-arriving survey reports after the August 7, 2026 release excised 103,000 combined jobs from May and June and the October 2, 2026 release cut another 60,000 combined jobs from July and August [S001, S004].",
-      "v2_line": 9
-    },
-    {
-      "category": "DISCLOSED_CORRECTION",
-      "details": {
-        "match_score": 27.222,
-        "numeric_shifts": [
-          {
-            "after_raw": "+60,000",
-            "after_unit": "count",
-            "after_value": "60000",
-            "before_raw": "29,000",
-            "before_value": "29000",
-            "canonical_unit": "count",
-            "delta": "+31000",
-            "sign_flip": false,
-            "unit": "count"
-          }
-        ]
-      },
-      "severity": "info",
-      "summary": "Explicitly disclosed numeric revision in v2 (29,000 -> +60,000).",
-      "v1_clause": "Then October 2 arrived, and late-reporting employers clawed the optimism back: \"The change in total nonfarm payroll employment for July was revised down by 31,000, from +21,000 to -10,000, and the change for August was revised down by 29,000, from +162,000 to +133,000.\" [S003] The bureau summed up the damage plainly: \"With these revisions, employment in July and August combined is 60,000 lower than previously reported.\" [S003]",
-      "v1_line": 7,
-      "v2_clause": "\"The change in total nonfarm payroll employment for August was revised up by 53,000, from +133,000 to +186,000, and the change for September was revised up by 31,000, from +29,000 to +60,000.\" [S003] A bet is a bet.",
-      "v2_line": 9
-    },
-    {
-      "category": "SILENT_WALKBACK",
-      "details": {
-        "added_hedges": [],
-        "dropped_numbers": [
-          {
-            "before_raw": "+162,000",
-            "before_value": "162000",
-            "unit": "count"
-          },
-          {
-            "before_raw": "+133,000",
-            "before_value": "133000",
-            "unit": "count"
-          },
-          {
-            "before_raw": "60,000",
-            "before_value": "60000",
-            "unit": "count"
-          }
-        ],
-        "match_score": 27.222,
-        "numeric_shifts": [
-          {
-            "after_raw": "53,000",
-            "after_unit": "count",
-            "after_value": "53000",
-            "before_raw": "2",
-            "before_value": "2",
-            "canonical_unit": "count",
-            "delta": "+52998",
-            "sign_flip": false,
-            "unit": "count"
-          },
-          {
-            "after_raw": "+133,000",
-            "after_unit": "count",
-            "after_value": "133000",
-            "before_raw": "31,000",
-            "before_value": "31000",
-            "canonical_unit": "count",
-            "delta": "+102000",
-            "sign_flip": false,
-            "unit": "count"
-          },
-          {
-            "after_raw": "+186,000",
-            "after_unit": "count",
-            "after_value": "186000",
-            "before_raw": "+21,000",
-            "before_value": "21000",
-            "canonical_unit": "count",
-            "delta": "+165000",
-            "sign_flip": false,
-            "unit": "count"
-          },
-          {
-            "after_raw": "31,000",
-            "after_unit": "count",
-            "after_value": "31000",
-            "before_raw": "-10,000",
-            "before_value": "-10000",
-            "canonical_unit": "count",
-            "delta": "+41000",
-            "sign_flip": true,
-            "unit": "count"
-          }
-        ],
-        "polarity_flip": false,
-        "soft_scopes_v2": [],
-        "strong_modals_v1": [],
-        "strong_scopes_v1": [],
-        "weak_modals_v2": []
-      },
-      "severity": "high",
-      "summary": "Silent walkback \u2014 quantitative threshold dropped: +162,000, +133,000, 60,000.",
-      "v1_clause": "Then October 2 arrived, and late-reporting employers clawed the optimism back: \"The change in total nonfarm payroll employment for July was revised down by 31,000, from +21,000 to -10,000, and the change for August was revised down by 29,000, from +162,000 to +133,000.\" [S003] The bureau summed up the damage plainly: \"With these revisions, employment in July and August combined is 60,000 lower than previously reported.\" [S003]",
-      "v1_line": 7,
-      "v2_clause": "\"The change in total nonfarm payroll employment for August was revised up by 53,000, from +133,000 to +186,000, and the change for September was revised up by 31,000, from +29,000 to +60,000.\" [S003] A bet is a bet.",
-      "v2_line": 9
-    },
-    {
-      "category": "MAGNITUDE_SHIFT",
-      "details": {
-        "match_score": 27.222,
-        "numeric_shifts": [
-          {
-            "after_raw": "53,000",
-            "after_unit": "count",
-            "after_value": "53000",
-            "before_raw": "2",
-            "before_value": "2",
-            "canonical_unit": "count",
-            "delta": "+52998",
-            "sign_flip": false,
-            "unit": "count"
-          },
-          {
-            "after_raw": "+133,000",
-            "after_unit": "count",
-            "after_value": "133000",
-            "before_raw": "31,000",
-            "before_value": "31000",
-            "canonical_unit": "count",
-            "delta": "+102000",
-            "sign_flip": false,
-            "unit": "count"
-          },
-          {
-            "after_raw": "+186,000",
-            "after_unit": "count",
-            "after_value": "186000",
-            "before_raw": "+21,000",
-            "before_value": "21000",
-            "canonical_unit": "count",
-            "delta": "+165000",
-            "sign_flip": false,
-            "unit": "count"
-          },
-          {
-            "after_raw": "31,000",
-            "after_unit": "count",
-            "after_value": "31000",
-            "before_raw": "-10,000",
-            "before_value": "-10000",
-            "canonical_unit": "count",
-            "delta": "+41000",
-            "sign_flip": true,
-            "unit": "count"
-          }
-        ]
-      },
-      "severity": "high",
-      "summary": "Undisclosed numeric shift: 2 -> 53,000; 31,000 -> +133,000; +21,000 -> +186,000; -10,000 -> 31,000 [SIGN_FLIP].",
-      "v1_clause": "Then October 2 arrived, and late-reporting employers clawed the optimism back: \"The change in total nonfarm payroll employment for July was revised down by 31,000, from +21,000 to -10,000, and the change for August was revised down by 29,000, from +162,000 to +133,000.\" [S003] The bureau summed up the damage plainly: \"With these revisions, employment in July and August combined is 60,000 lower than previously reported.\" [S003]",
-      "v1_line": 7,
-      "v2_clause": "\"The change in total nonfarm payroll employment for August was revised up by 53,000, from +133,000 to +186,000, and the change for September was revised up by 31,000, from +29,000 to +60,000.\" [S003] A bet is a bet.",
-      "v2_line": 9
-    },
-    {
-      "category": "SILENT_WALKBACK",
-      "details": {
-        "added_hedges": [],
-        "dropped_numbers": [
-          {
+            "after_raw": "-0.1 percent",
+            "after_unit": "%",
+            "after_value": "-0.1",
             "before_raw": "70 percent",
             "before_value": "70",
+            "canonical_unit": "%",
+            "delta": "-70.1",
+            "sign_flip": true,
             "unit": "%"
           },
           {
+            "after_raw": "-0.1 percent",
+            "after_unit": "%",
+            "after_value": "-0.1",
             "before_raw": "4.2 percent",
             "before_value": "4.2",
+            "canonical_unit": "%",
+            "delta": "-4.3",
+            "sign_flip": true,
             "unit": "%"
-          }
-        ],
-        "match_score": 3.964,
-        "numeric_shifts": [
-          {
-            "after_raw": "02",
-            "after_unit": "count",
-            "after_value": "2",
-            "before_raw": "4",
-            "before_value": "4",
-            "canonical_unit": "count",
-            "delta": "-2",
-            "sign_flip": false,
-            "unit": "count"
           },
           {
-            "after_raw": "26_1425",
+            "after_raw": "-79,000",
             "after_unit": "count",
-            "after_value": "261425",
-            "before_raw": "2",
-            "before_value": "2",
-            "canonical_unit": "count",
-            "delta": "+261423",
-            "sign_flip": false,
-            "unit": "count"
-          },
-          {
-            "after_raw": "256",
-            "after_unit": "count",
-            "after_value": "256",
+            "after_value": "-79000",
             "before_raw": "29,000",
             "before_value": "29000",
             "canonical_unit": "count",
-            "delta": "-28744",
-            "sign_flip": false,
-            "unit": "count"
-          }
-        ],
-        "polarity_flip": false,
-        "soft_scopes_v2": [],
-        "strong_modals_v1": [],
-        "strong_scopes_v1": [],
-        "weak_modals_v2": []
-      },
-      "severity": "high",
-      "summary": "Silent walkback \u2014 quantitative threshold dropped: 70 percent, 4.2 percent.",
-      "v1_clause": "Only September 4's upward revision to June and July interrupted the slide, and October 2 wiped out 70 percent of July's reprieve while posting a tepid plus 29,000 for September and a 4.2 percent unemployment rate [S002, S003].",
-      "v1_line": 9,
-      "v2_clause": "[S002] `02_preliminary_benchmark_revision_aug28_2026_usdl_26_1425.txt` \u00b7 SHA-256 `1a6c46a546e4affe7e47981b651b953cb790b3a6130831fda98889b5ac390c6c`",
-      "v2_line": 20
-    },
-    {
-      "category": "MAGNITUDE_SHIFT",
-      "details": {
-        "match_score": 3.964,
-        "numeric_shifts": [
-          {
-            "after_raw": "02",
-            "after_unit": "count",
-            "after_value": "2",
-            "before_raw": "4",
-            "before_value": "4",
-            "canonical_unit": "count",
-            "delta": "-2",
-            "sign_flip": false,
-            "unit": "count"
-          },
-          {
-            "after_raw": "26_1425",
-            "after_unit": "count",
-            "after_value": "261425",
-            "before_raw": "2",
-            "before_value": "2",
-            "canonical_unit": "count",
-            "delta": "+261423",
-            "sign_flip": false,
-            "unit": "count"
-          },
-          {
-            "after_raw": "256",
-            "after_unit": "count",
-            "after_value": "256",
-            "before_raw": "29,000",
-            "before_value": "29000",
-            "canonical_unit": "count",
-            "delta": "-28744",
-            "sign_flip": false,
+            "delta": "-108000",
+            "sign_flip": true,
             "unit": "count"
           }
         ]
       },
       "severity": "high",
-      "summary": "Undisclosed numeric shift: 4 -> 02; 2 -> 26_1425; 29,000 -> 256.",
+      "summary": "Undisclosed numeric shift: 70 percent -> -0.1 percent [SIGN_FLIP]; 4.2 percent -> -0.1 percent [SIGN_FLIP]; 29,000 -> -79,000 [SIGN_FLIP].",
       "v1_clause": "Only September 4's upward revision to June and July interrupted the slide, and October 2 wiped out 70 percent of July's reprieve while posting a tepid plus 29,000 for September and a 4.2 percent unemployment rate [S002, S003].",
       "v1_line": 9,
-      "v2_clause": "[S002] `02_preliminary_benchmark_revision_aug28_2026_usdl_26_1425.txt` \u00b7 SHA-256 `1a6c46a546e4affe7e47981b651b953cb790b3a6130831fda98889b5ac390c6c`",
-      "v2_line": 20
+      "v2_clause": "While total nonfarm employment showed a preliminary March 2026 benchmark revision of -79,000 (-0.1 percent), total private employment required a preliminary downward revision of -178,000 (-0.1 percent)\u2014meaning an offsetting +99,000 government discrepancy cushioned the total nonfarm headline\u2014including -96,000 (-0.3 percent) in private education and health services [S002].",
+      "v2_line": 11
     },
     {
       "category": "SILENT_WALKBACK",
@@ -687,210 +496,153 @@
         "added_hedges": [],
         "dropped_numbers": [
           {
-            "before_raw": "0.5 percentage point",
-            "before_value": "0.5",
-            "unit": "pp"
-          }
-        ],
-        "match_score": 7.504,
-        "numeric_shifts": [
-          {
-            "after_raw": "-0.1 percent",
-            "after_unit": "%",
-            "after_value": "-0.1",
-            "before_raw": "61.6 percent",
-            "before_value": "61.6",
-            "canonical_unit": "%",
-            "delta": "-61.7",
-            "sign_flip": true,
-            "unit": "%"
-          },
-          {
-            "after_raw": "28",
-            "after_unit": "count",
-            "after_value": "28",
-            "before_raw": "33.8",
-            "before_value": "33.8",
-            "canonical_unit": "count",
-            "delta": "-5.8",
-            "sign_flip": false,
-            "unit": "count"
-          }
-        ],
-        "polarity_flip": false,
-        "soft_scopes_v2": [],
-        "strong_modals_v1": [],
-        "strong_scopes_v1": [],
-        "weak_modals_v2": []
-      },
-      "severity": "high",
-      "summary": "Silent walkback \u2014 quantitative threshold dropped: 0.5 percentage point.",
-      "v1_clause": "Meanwhile, labor force participation stood at 61.6 percent in August\u2014down 0.5 percentage point since January\u2014and production and nonsupervisory workers stayed locked at a 33.8-hour workweek across July, August, and September alike [S001, S002, S003].",
-      "v1_line": 9,
-      "v2_clause": "Even bearish structuralists have to confront the bureau's August 28, 2026 Current Employment Statistics Preliminary Benchmark release for March 2026, where the preliminary national benchmark revision to total nonfarm employment was -79,000, or -0.1 percent, half the 0.2 percent absolute average over the last 10 years [S002]; meanwhile, cautious empiricists watching cumulative revisions must concede that an initial 165,000 gain paired with 84,000 in upward revisions\u2014a single-release net accounting addition of 249,000 across the headline and prior two months [S006]\u2014led post-release commentary to conclude that all three monthly estimates indicate significant labor market strength [S005].",
-      "v2_line": 7
-    },
-    {
-      "category": "MAGNITUDE_SHIFT",
-      "details": {
-        "match_score": 7.504,
-        "numeric_shifts": [
-          {
-            "after_raw": "-0.1 percent",
-            "after_unit": "%",
-            "after_value": "-0.1",
-            "before_raw": "61.6 percent",
-            "before_value": "61.6",
-            "canonical_unit": "%",
-            "delta": "-61.7",
-            "sign_flip": true,
-            "unit": "%"
-          },
-          {
-            "after_raw": "28",
-            "after_unit": "count",
-            "after_value": "28",
-            "before_raw": "33.8",
-            "before_value": "33.8",
-            "canonical_unit": "count",
-            "delta": "-5.8",
-            "sign_flip": false,
-            "unit": "count"
-          }
-        ]
-      },
-      "severity": "high",
-      "summary": "Undisclosed numeric shift: 61.6 percent -> -0.1 percent [SIGN_FLIP]; 33.8 -> 28.",
-      "v1_clause": "Meanwhile, labor force participation stood at 61.6 percent in August\u2014down 0.5 percentage point since January\u2014and production and nonsupervisory workers stayed locked at a 33.8-hour workweek across July, August, and September alike [S001, S002, S003].",
-      "v1_line": 9,
-      "v2_clause": "Even bearish structuralists have to confront the bureau's August 28, 2026 Current Employment Statistics Preliminary Benchmark release for March 2026, where the preliminary national benchmark revision to total nonfarm employment was -79,000, or -0.1 percent, half the 0.2 percent absolute average over the last 10 years [S002]; meanwhile, cautious empiricists watching cumulative revisions must concede that an initial 165,000 gain paired with 84,000 in upward revisions\u2014a single-release net accounting addition of 249,000 across the headline and prior two months [S006]\u2014led post-release commentary to conclude that all three monthly estimates indicate significant labor market strength [S005].",
-      "v2_line": 7
-    },
-    {
-      "category": "SILENT_WALKBACK",
-      "details": {
-        "added_hedges": [],
-        "dropped_numbers": [],
-        "match_score": 40.376,
-        "numeric_shifts": [
-          {
-            "after_raw": "6",
-            "after_unit": "count",
-            "after_value": "6",
-            "before_raw": "2",
-            "before_value": "2",
-            "canonical_unit": "count",
-            "delta": "+4",
-            "sign_flip": false,
-            "unit": "count"
-          }
-        ],
-        "polarity_flip": true,
-        "soft_scopes_v2": [],
-        "strong_modals_v1": [],
-        "strong_scopes_v1": [],
-        "weak_modals_v2": []
-      },
-      "severity": "high",
-      "summary": "Silent walkback \u2014 polarity flipped: v1_neg=[] -> v2_neg=['zero'].",
-      "v1_clause": "Test that claim against the bureau's own completion rule in the October 2 technical note: \"It is only after two successive revisions to a monthly estimate, when nearly all sample reports have been received, that the estimate is considered final.\" [S003] August has survived one revision, not two [S003].",
-      "v1_line": 11,
-      "v2_clause": "In the technical note to the November 6 release, the bureau repeats its completion rule verbatim: \"It is only after two successive revisions to a monthly estimate, when nearly all sample reports have been received, that the estimate is considered final.\" [S003] Under that rule, August's +186,000 is now sample-final; September's +60,000 is half-baked with one pass left, and October's +165,000 has survived zero revisions [S003].",
-      "v2_line": 13
-    },
-    {
-      "category": "MAGNITUDE_SHIFT",
-      "details": {
-        "match_score": 40.376,
-        "numeric_shifts": [
-          {
-            "after_raw": "6",
-            "after_unit": "count",
-            "after_value": "6",
-            "before_raw": "2",
-            "before_value": "2",
-            "canonical_unit": "count",
-            "delta": "+4",
-            "sign_flip": false,
-            "unit": "count"
-          }
-        ]
-      },
-      "severity": "high",
-      "summary": "Undisclosed numeric shift: 2 -> 6.",
-      "v1_clause": "Test that claim against the bureau's own completion rule in the October 2 technical note: \"It is only after two successive revisions to a monthly estimate, when nearly all sample reports have been received, that the estimate is considered final.\" [S003] August has survived one revision, not two [S003].",
-      "v1_line": 11,
-      "v2_clause": "In the technical note to the November 6 release, the bureau repeats its completion rule verbatim: \"It is only after two successive revisions to a monthly estimate, when nearly all sample reports have been received, that the estimate is considered final.\" [S003] Under that rule, August's +186,000 is now sample-final; September's +60,000 is half-baked with one pass left, and October's +165,000 has survived zero revisions [S003].",
-      "v2_line": 13
-    },
-    {
-      "category": "MAGNITUDE_SHIFT",
-      "details": {
-        "match_score": 10.252,
-        "numeric_shifts": [
-          {
-            "after_raw": "+60,000",
-            "after_unit": "count",
-            "after_value": "60000",
-            "before_raw": "11,000",
+            "before_raw": "11,000 jobs",
             "before_value": "11000",
-            "canonical_unit": "count",
-            "delta": "+49000",
-            "sign_flip": false,
-            "unit": "count"
-          },
-          {
-            "after_raw": "30,000",
-            "after_unit": "count",
-            "after_value": "30000",
-            "before_raw": "66,000",
-            "before_value": "-66000",
-            "canonical_unit": "count",
-            "delta": "+96000",
-            "sign_flip": true,
-            "unit": "count"
-          },
-          {
-            "after_raw": "+165,000",
-            "after_unit": "count",
-            "after_value": "165000",
-            "before_raw": "26,000",
-            "before_value": "-26000",
-            "canonical_unit": "count",
-            "delta": "+191000",
-            "sign_flip": true,
-            "unit": "count"
-          },
-          {
-            "after_raw": "-100,000",
-            "after_unit": "count",
-            "after_value": "-100000",
-            "before_raw": "31,000",
-            "before_value": "-31000",
-            "canonical_unit": "count",
-            "delta": "-69000",
-            "sign_flip": false,
-            "unit": "count"
-          },
+            "unit": "job"
+          }
+        ],
+        "match_score": 6.669,
+        "numeric_shifts": [
           {
             "after_raw": "10",
             "after_unit": "count",
             "after_value": "10",
+            "before_raw": "+133,000",
+            "before_value": "133000",
+            "canonical_unit": "count",
+            "delta": "-132990",
+            "sign_flip": false,
+            "unit": "count"
+          },
+          {
+            "after_raw": "178,000",
+            "after_unit": "count",
+            "after_value": "178000",
+            "before_raw": "122,000",
+            "before_value": "122000",
+            "canonical_unit": "count",
+            "delta": "+56000",
+            "sign_flip": false,
+            "unit": "count"
+          }
+        ],
+        "polarity_flip": false,
+        "soft_scopes_v2": [],
+        "strong_modals_v1": [],
+        "strong_scopes_v1": [],
+        "weak_modals_v2": []
+      },
+      "severity": "high",
+      "summary": "Silent walkback \u2014 quantitative threshold dropped: 11,000 jobs.",
+      "v1_clause": "Yet the prevailing market catechism treats August's revised +133,000 print as hard expansion solely because 11,000 jobs still protrude above the 122,000 bar [S003].",
+      "v1_line": 11,
+      "v2_clause": "Minimalists invoke the 0.2 percent 10-year absolute average nonfarm revision to dismiss that gap [S002], yet their own rule treats unadjusted survey levels as settled truth while 178,000 private-sector jobs sit missing from the March 2026 baseline [S002].",
+      "v2_line": 11
+    },
+    {
+      "category": "MAGNITUDE_SHIFT",
+      "details": {
+        "match_score": 6.669,
+        "numeric_shifts": [
+          {
+            "after_raw": "10",
+            "after_unit": "count",
+            "after_value": "10",
+            "before_raw": "+133,000",
+            "before_value": "133000",
+            "canonical_unit": "count",
+            "delta": "-132990",
+            "sign_flip": false,
+            "unit": "count"
+          },
+          {
+            "after_raw": "178,000",
+            "after_unit": "count",
+            "after_value": "178000",
+            "before_raw": "122,000",
+            "before_value": "122000",
+            "canonical_unit": "count",
+            "delta": "+56000",
+            "sign_flip": false,
+            "unit": "count"
+          }
+        ]
+      },
+      "severity": "high",
+      "summary": "Undisclosed numeric shift: +133,000 -> 10; 122,000 -> 178,000.",
+      "v1_clause": "Yet the prevailing market catechism treats August's revised +133,000 print as hard expansion solely because 11,000 jobs still protrude above the 122,000 bar [S003].",
+      "v1_line": 11,
+      "v2_clause": "Minimalists invoke the 0.2 percent 10-year absolute average nonfarm revision to dismiss that gap [S002], yet their own rule treats unadjusted survey levels as settled truth while 178,000 private-sector jobs sit missing from the March 2026 baseline [S002].",
+      "v2_line": 11
+    },
+    {
+      "category": "MAGNITUDE_SHIFT",
+      "details": {
+        "match_score": 7.593,
+        "numeric_shifts": [
+          {
+            "after_raw": "53,000",
+            "after_unit": "count",
+            "after_value": "53000",
+            "before_raw": "11,000",
+            "before_value": "11000",
+            "canonical_unit": "count",
+            "delta": "+42000",
+            "sign_flip": false,
+            "unit": "count"
+          },
+          {
+            "after_raw": "+133,000",
+            "after_unit": "count",
+            "after_value": "133000",
+            "before_raw": "66,000",
+            "before_value": "-66000",
+            "canonical_unit": "count",
+            "delta": "+199000",
+            "sign_flip": true,
+            "unit": "count"
+          },
+          {
+            "after_raw": "+186,000",
+            "after_unit": "count",
+            "after_value": "186000",
+            "before_raw": "26,000",
+            "before_value": "-26000",
+            "canonical_unit": "count",
+            "delta": "+212000",
+            "sign_flip": true,
+            "unit": "count"
+          },
+          {
+            "after_raw": "+122,000",
+            "after_unit": "count",
+            "after_value": "122000",
+            "before_raw": "31,000",
+            "before_value": "-31000",
+            "canonical_unit": "count",
+            "delta": "+153000",
+            "sign_flip": true,
+            "unit": "count"
+          },
+          {
+            "after_raw": "64,000",
+            "after_unit": "count",
+            "after_value": "64000",
             "before_raw": "29,000",
             "before_value": "-29000",
             "canonical_unit": "count",
-            "delta": "+29010",
+            "delta": "+93000",
             "sign_flip": true,
             "unit": "count"
           }
         ]
       },
       "severity": "high",
-      "summary": "Undisclosed numeric shift: 11,000 -> +60,000; 66,000 -> 30,000 [SIGN_FLIP]; 26,000 -> +165,000 [SIGN_FLIP]; 31,000 -> -100,000; 29,000 -> 10 [SIGN_FLIP].",
+      "summary": "Undisclosed numeric shift: 11,000 -> 53,000; 66,000 -> +133,000 [SIGN_FLIP]; 26,000 -> +186,000 [SIGN_FLIP]; 31,000 -> +122,000 [SIGN_FLIP]; 29,000 -> 64,000 [SIGN_FLIP].",
       "v1_clause": "Treating an 11,000-job buffer on an incomplete August sample as a statistical fortress\u2014after May lost 66,000, June lost 26,000 net across two passes, July lost 31,000 on its second pass, and August just lost 29,000 on its first\u2014mistakes a shrinking ledge for bedrock [S001, S002, S003].",
       "v1_line": 11,
-      "v2_clause": "If the November 2026 and December 2026 Employment Situation releases hold September 2026 at or above +60,000 on its second and final sample pass and keep October 2026 within 30,000 of its initial +165,000 estimate across both of its sample passes [S003]\u2014and if the final benchmark revision scheduled to be issued in February 2027 with the January 2027 Employment Situation release [S002] shrinks the total private revision inside -100,000 without total nonfarm exceeding the 0.2 percent 10-year absolute average [S002, S003]\u2014I will concede that October marked a genuine private-sector breakout rather than an unanchored sample spike.",
-      "v2_line": 15
+      "v2_clause": "On November 6, 2026, the October Employment Situation release broke my thesis in half, revising August up by 53,000, from +133,000 to +186,000\u2014clearing the +122,000 threshold by 64,000\u2014and revising September up by 31,000, from +29,000 to +60,000, clearing my 30,000-job bar by an exact 1,000-job margin [S003, S004].",
+      "v2_line": 9
     },
     {
       "category": "SILENT_WALKBACK",
@@ -903,135 +655,67 @@
             "unit": "count"
           }
         ],
-        "match_score": 9.816,
-        "numeric_shifts": [],
-        "polarity_flip": false,
-        "soft_scopes_v2": [],
-        "strong_modals_v1": [],
-        "strong_scopes_v1": [],
-        "weak_modals_v2": []
-      },
-      "severity": "high",
-      "summary": "Silent walkback \u2014 quantitative threshold dropped: - 122,000.",
-      "v1_clause": "Worse, the +/- 122,000 interval measures random monthly sampling variance inside the establishment survey; it cannot capture non-sampling bias, business birth-death modeling misses, or cumulative drift against tax rolls [S003].",
-      "v1_line": 13,
-      "v2_clause": "Worse, even a completed two-pass sample cannot see the firms it excludes by design: \"The first component excludes employment losses from business deaths from sample-based estimation in order to offset the missing employment gains from business births.\" [S003] Sample completion only counts the survivors who mail back the form.",
-      "v2_line": 13
-    },
-    {
-      "category": "MAGNITUDE_SHIFT",
-      "details": {
-        "match_score": 28.732,
-        "numeric_shifts": [
-          {
-            "after_raw": "-79,000",
-            "after_unit": "count",
-            "after_value": "-79000",
-            "before_raw": "28",
-            "before_value": "28",
-            "canonical_unit": "count",
-            "delta": "-79028",
-            "sign_flip": true,
-            "unit": "count"
-          }
-        ]
-      },
-      "severity": "high",
-      "summary": "Undisclosed numeric shift: 28 -> -79,000 [SIGN_FLIP].",
-      "v1_clause": "The bureau concedes that distinction when defining its annual reconciliation against unemployment insurance records from the Quarterly Census of Employment and Wages: \"The difference between the March sample-based employment estimates and the March universe counts is known as a benchmark revision, and serves as a rough proxy for total survey error.\" [S003] Even after scheduling the preliminary 2026 benchmark estimate for August 28, 2026, agency rules wall off the monthly headline series from that tax-roll check until winter [S001].",
-      "v1_line": 13,
-      "v2_clause": "While total nonfarm employment carried a preliminary March 2026 benchmark revision of -79,000 (-0.1 percent), the preliminary benchmark revision for total private employment was -178,000 (-0.1 percent) [S002]\u2014more than double the headline nonfarm job deficit once basic-cell comparisons against state unemployment insurance tax records from the Quarterly Census of Employment and Wages and noncovered Census Bureau, state, and Railroad Retirement Board counts were aggregated [S002].",
-      "v2_line": 11
-    },
-    {
-      "category": "SILENT_WALKBACK",
-      "details": {
-        "added_hedges": [],
-        "dropped_numbers": [],
-        "match_score": 36.685,
+        "match_score": 7.709,
         "numeric_shifts": [],
         "polarity_flip": true,
         "soft_scopes_v2": [],
-        "strong_modals_v1": [
-          "will"
-        ],
-        "strong_scopes_v1": [],
-        "weak_modals_v2": []
-      },
-      "severity": "high",
-      "summary": "Silent walkback \u2014 polarity flipped: v1_neg=[] -> v2_neg=['will not'].",
-      "v1_clause": "As the July 2026 Employment Situation release stipulates: \"Official establishment survey estimates are not updated based on this preliminary benchmark revision.\" [S001] And the calendar stays shut until next year: \"The final benchmark revision will be issued with the publication of the January 2027 Employment Situation news release in February 2027.\" [S001]",
-      "v1_line": 13,
-      "v2_clause": "The actual reckoning with unemployment insurance tax records waits in quarantine because, as the August 28 preliminary benchmark notice states, \"Official establishment survey estimates are not updated based on this preliminary benchmark revision.\" [S002] Those official series will not incorporate the final benchmark revision until February 2027, when the January 2027 Employment Situation news release is scheduled to be published [S002].",
-      "v2_line": 13
-    },
-    {
-      "category": "SILENT_WALKBACK",
-      "details": {
-        "added_hedges": [],
-        "dropped_numbers": [
-          {
-            "before_raw": "+129,000",
-            "before_value": "129000",
-            "unit": "count"
-          },
-          {
-            "before_raw": "+162,000",
-            "before_value": "162000",
-            "unit": "count"
-          }
-        ],
-        "match_score": 3.712,
-        "numeric_shifts": [
-          {
-            "after_raw": "28",
-            "after_unit": "count",
-            "after_value": "28",
-            "before_raw": "122,000",
-            "before_value": "122000",
-            "canonical_unit": "count",
-            "delta": "-121972",
-            "sign_flip": false,
-            "unit": "count"
-          }
-        ],
-        "polarity_flip": false,
-        "soft_scopes_v2": [],
         "strong_modals_v1": [],
         "strong_scopes_v1": [],
         "weak_modals_v2": []
       },
       "severity": "high",
-      "summary": "Silent walkback \u2014 quantitative threshold dropped: +129,000, +162,000.",
-      "v1_clause": "When an initial payroll print clears 122,000\u2014as May did at +129,000 and August did at +162,000\u2014rate-setters and market strategists cite it as a statistically significant expansion [S001, S002].",
-      "v1_line": 15,
-      "v2_clause": "Then open that August 28, 2026 preliminary benchmark release below the top line [S002].",
+      "summary": "Silent walkback \u2014 polarity flipped: v1_neg=['cannot'] -> v2_neg=[]; quantitative threshold dropped: - 122,000.",
+      "v1_clause": "Worse, the +/- 122,000 interval measures random monthly sampling variance inside the establishment survey; it cannot capture non-sampling bias, business birth-death modeling misses, or cumulative drift against tax rolls [S003].",
+      "v1_line": 13,
+      "v2_clause": "What collapses is my claim of directional late-filer drift; what survives, and what the consensus victory lap misses, is the structural boundary between a completed monthly sample and an audited employer universe.",
       "v2_line": 11
     },
     {
       "category": "MAGNITUDE_SHIFT",
       "details": {
-        "match_score": 3.712,
+        "match_score": 7.733,
         "numeric_shifts": [
           {
-            "after_raw": "28",
+            "after_raw": "165,000",
             "after_unit": "count",
-            "after_value": "28",
+            "after_value": "165000",
             "before_raw": "122,000",
             "before_value": "122000",
             "canonical_unit": "count",
-            "delta": "-121972",
+            "delta": "+43000",
+            "sign_flip": false,
+            "unit": "count"
+          },
+          {
+            "after_raw": "84,000",
+            "after_unit": "count",
+            "after_value": "84000",
+            "before_raw": "+129,000",
+            "before_value": "129000",
+            "canonical_unit": "count",
+            "delta": "-45000",
+            "sign_flip": false,
+            "unit": "count"
+          },
+          {
+            "after_raw": "249,000",
+            "after_unit": "count",
+            "after_value": "249000",
+            "before_raw": "+162,000",
+            "before_value": "162000",
+            "canonical_unit": "count",
+            "delta": "+87000",
             "sign_flip": false,
             "unit": "count"
           }
         ]
       },
       "severity": "high",
-      "summary": "Undisclosed numeric shift: 122,000 -> 28.",
+      "summary": "Undisclosed numeric shift: 122,000 -> 165,000; +129,000 -> 84,000; +162,000 -> 249,000.",
       "v1_clause": "When an initial payroll print clears 122,000\u2014as May did at +129,000 and August did at +162,000\u2014rate-setters and market strategists cite it as a statistically significant expansion [S001, S002].",
       "v1_line": 15,
-      "v2_clause": "Then open that August 28, 2026 preliminary benchmark release below the top line [S002].",
-      "v2_line": 11
+      "v2_clause": "Commentators tallying that 165,000 October print alongside the 84,000 in prior-month adjustments celebrated a 249,000 net addition [S006] and rendered an unqualified verdict: \"All three of these estimates now indicate significant labor market strength.\" [S005] That celebration moves too fast.",
+      "v2_line": 7
     },
     {
       "category": "DROPPED_COMMITMENT",
@@ -1048,47 +732,37 @@
       "v2_line": null
     },
     {
-      "category": "MAGNITUDE_SHIFT",
+      "category": "SILENT_WALKBACK",
       "details": {
-        "match_score": 12.624,
-        "numeric_shifts": [
+        "added_hedges": [],
+        "dropped_numbers": [
           {
-            "after_raw": "+129,000",
-            "after_unit": "count",
-            "after_value": "129000",
-            "before_raw": "11,000",
-            "before_value": "11000",
-            "canonical_unit": "count",
-            "delta": "+118000",
-            "sign_flip": false,
-            "unit": "count"
-          },
-          {
-            "after_raw": "66,000",
-            "after_unit": "count",
-            "after_value": "66000",
-            "before_raw": "+129,000",
-            "before_value": "129000",
-            "canonical_unit": "count",
-            "delta": "-63000",
-            "sign_flip": false,
-            "unit": "count"
+            "before_raw": "4.2 percent",
+            "before_value": "4.2",
+            "unit": "%"
           }
-        ]
+        ],
+        "match_score": 10.241,
+        "numeric_shifts": [],
+        "polarity_flip": false,
+        "soft_scopes_v2": [],
+        "strong_modals_v1": [],
+        "strong_scopes_v1": [],
+        "weak_modals_v2": []
       },
       "severity": "high",
-      "summary": "Undisclosed numeric shift: 11,000 -> +129,000; +129,000 -> 66,000.",
-      "v1_clause": "Until late-filing employers stop subtracting jobs from the first print, treat August's 11,000-job margin of significance with the same skepticism May's +129,000 deserved on the morning it was published.",
-      "v1_line": 17,
-      "v2_clause": "Treating October's first print as settled truth repeats the exact mistake consensus bulls made on May's initial +129,000 print before subsequent revisions cut it by 66,000 to +63,000 [S004].",
-      "v2_line": 13
+      "summary": "Silent walkback \u2014 quantitative threshold dropped: 4.2 percent.",
+      "v1_clause": "Borrowers locked into higher yields and job seekers navigating a 4.2 percent unemployment rate absorb the cost of early overstatements, while officialdom postpones total survey error accounting until February 2027 [S001, S003].",
+      "v1_line": 15,
+      "v2_clause": "Until state unemployment tax ledgers clear that bar, borrowers and rate-setters are pricing a brisk rebound among surviving sample respondents while closed storefronts wait in the February queue.",
+      "v2_line": 15
     }
   ],
   "cost_usd": 0.0,
   "learned_hard_blocks": [],
   "ok": true,
   "recorded_lessons": [],
-  "silent_issue_count": 22,
+  "silent_issue_count": 16,
   "v1_clauses": 29,
-  "v2_clauses": 32
+  "v2_clauses": 27
 }

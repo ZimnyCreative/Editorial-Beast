@@ -307,6 +307,28 @@ def _ingest_single_doc(path: Path, label: str) -> tuple[Path, str, str, str, lis
     return resolved, digest, effective, inspection.status, findings
 
 
+_INLINE_CITE_STRIP_RE = re.compile(r"\[S\d{3,4}(?:\s*,\s*S\d{3,4})*\]")
+_MONTH_DATE_STRIP_RE = re.compile(
+    r"\b(?:January|February|March|April|May|June|July|August|September|October|November|December)"
+    r"\s+\d{1,2}(?:st|nd|rd|th)?(?:,\s*(?:19|20)\d{2})?\b"
+    r"|\b(?:January|February|March|April|May|June|July|August|September|October|November|December)"
+    r"\s+(?:19|20)\d{2}\b",
+    re.I,
+)
+_DOC_CODE_STRIP_RE = re.compile(
+    r"\bUSDL-\d{2}-\d{4}\b|`[^`]+`|\b\d{2,4}_[a-z0-9_]+\.[a-z]{2,4}\b|\b[0-9a-f]{32,64}\b",
+    re.I,
+)
+
+
+def _scrub_non_claim_numbers(text: str) -> str:
+    """Strip citations, calendar dates, filenames, release IDs, and hashes before claim-diff numeric comparison."""
+    s = _INLINE_CITE_STRIP_RE.sub(" ", text)
+    s = _DOC_CODE_STRIP_RE.sub(" ", s)
+    s = _MONTH_DATE_STRIP_RE.sub(" ", s)
+    return s
+
+
 def _extract_clauses(raw_text: str, label: str) -> list[Clause]:
     # Single unified pass strips both fenced code blocks (checking unclosed fences) and HTML comments while preserving lines.
     cleaned_doc = _strip_html_comments_preserve_lines(raw_text, label)
@@ -335,8 +357,19 @@ def _extract_clauses(raw_text: str, label: str) -> list[Clause]:
             paragraphs.append((" ".join(parts), starts, lns))
         buf.clear()
 
+    in_provenance = False
     for line_no, raw_line in enumerate(lines, start=1):
         stripped = raw_line.strip()
+        if re.match(r"^##\s+Sources\s*&\s*Provenance\b", stripped, re.I):
+            _flush()
+            in_provenance = True
+            continue
+        if in_provenance:
+            if not stripped:
+                continue
+            if re.match(r"^[-+*]\s+\[S\d{3,4}\]", stripped) or "SHA-256" in stripped:
+                continue
+            in_provenance = False
         if not stripped or stripped.startswith("#"):
             _flush()
             continue
@@ -410,7 +443,7 @@ def _extract_clauses(raw_text: str, label: str) -> list[Clause]:
                     verb_polarities=verb_pols,
                     strong_scopes=tuple(m.group(1).casefold() for m in _STRONG_SCOPE_RE.finditer(norm)),
                     soft_scopes=tuple(m.group(1).casefold() for m in _SOFT_SCOPE_RE.finditer(norm)),
-                    numbers=tuple(extract_numbers(norm)),
+                    numbers=tuple(extract_numbers(_scrub_non_claim_numbers(norm))),
                     has_explicit_disclosure_prefix=bool(_EXPLICIT_DISCLOSURE_PREFIX_RE.search(norm)),
                     revision_from_pairs=tuple(dict.fromkeys(rev_pairs)),
                 )

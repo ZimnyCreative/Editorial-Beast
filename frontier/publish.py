@@ -646,7 +646,10 @@ def _classify_sentence_epistemic(
         return "unsourced-assertion", f"Unsourced Assertion ({detail})" if detail else "Unsourced Assertion"
 
     # 4) Non-exact lexical overlap against locked non-private quotes -> Inference / Standpoint
+    #    Prefer inline-cited sources when the sentence cites [S00x] explicitly.
+    s_cited_ids = set(_INLINE_CITE_RE.findall(sentence))
     best_quote: tuple[float, dict] | None = None
+    best_cited_quote: tuple[float, dict] | None = None
     for q in quotes:
         if not isinstance(q, dict) or _is_private_non_quotable(q):
             continue
@@ -657,8 +660,15 @@ def _classify_sentence_epistemic(
         if len(shared) < 4:
             continue
         overlap = len(shared) / len(q_tokens)
-        if overlap >= 0.45 and (best_quote is None or overlap > best_quote[0]):
-            best_quote = (overlap, q)
+        if overlap >= 0.45:
+            q_sid = str(q.get("source_id") or "").strip()
+            if s_cited_ids and q_sid in s_cited_ids:
+                if best_cited_quote is None or overlap > best_cited_quote[0]:
+                    best_cited_quote = (overlap, q)
+            if best_quote is None or overlap > best_quote[0]:
+                best_quote = (overlap, q)
+    if best_cited_quote is not None:
+        best_quote = best_cited_quote
 
     if best_quote is not None:
         q = best_quote[1]
@@ -822,8 +832,9 @@ def _classify_paragraph_epistemic(
                 return "inference", f"Explicit Inference · disputes [{ref}]"
             return "evidence", f"Evidence [{ref}]"
 
-    # 2) Non-exact lexical overlap against locked non-private quotes -> Explicit Inference
+    # 2) Non-exact lexical overlap against locked non-private quotes -> Explicit Inference (prefer inline-cited)
     best_quote: tuple[float, dict] | None = None
+    best_cited_quote: tuple[float, dict] | None = None
     for q in quotes:
         if not isinstance(q, dict) or _is_private_non_quotable(q):
             continue
@@ -834,8 +845,15 @@ def _classify_paragraph_epistemic(
         if len(shared) < 4:
             continue
         overlap = len(shared) / len(q_tokens)
-        if overlap >= 0.45 and (best_quote is None or overlap > best_quote[0]):
-            best_quote = (overlap, q)
+        if overlap >= 0.45:
+            q_sid = str(q.get("source_id") or "").strip()
+            if p_cited_ids and q_sid in p_cited_ids:
+                if best_cited_quote is None or overlap > best_cited_quote[0]:
+                    best_cited_quote = (overlap, q)
+            if best_quote is None or overlap > best_quote[0]:
+                best_quote = (overlap, q)
+    if best_cited_quote is not None:
+        best_quote = best_cited_quote
 
     if best_quote is not None:
         q = best_quote[1]
@@ -1234,9 +1252,10 @@ def _render_packet_article_html(
     if freshness and isinstance(freshness.get("summary"), dict):
         s = freshness["summary"]
         pill_cls = "pill-warn" if s.get("stale", 0) > 0 else "pill"
+        unv_part = f' · {s.get("unverifiable", 0)} Unverifiable' if s.get("unverifiable", 0) > 0 else ""
         fresh_badge = (
             f' <span class="{pill_cls}">Freshness: {s.get("current", 0)} Current · '
-            f'{s.get("stale", 0)} Stale · {s.get("missing", 0)} Missing</span>'
+            f'{s.get("stale", 0)} Stale · {s.get("missing", 0)} Missing{unv_part}</span>'
         )
     dateline = f" · As of {esc(as_of_str)}" if as_of_str else ""
     socratic_items = []
@@ -1431,6 +1450,7 @@ def publish_packets(
     claims_lock: dict | Path | None = None,
     as_of_utc: str | None = None,
     workspace_root: Path | None = None,
+    source_root: Path | None = None,
 ) -> dict:
     """Render completed editorial packets from output_dir into a confined static site_dir."""
     out_root = resolve_trusted_root(output_dir)
@@ -1501,6 +1521,7 @@ def publish_packets(
                     run_dir,
                     as_of_utc=eff_as_of,
                     workspace_root=workspace_root,
+                    source_root=source_root,
                 )
             except (OSError, ValueError):
                 freshness_report = None

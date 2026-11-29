@@ -131,6 +131,7 @@ class Milestone14BFlagship6Tests(unittest.TestCase):
             # Without source_root: privacy-redacted external path is hash_unverifiable, NOT falsely Missing.
             rep_no_root = check_packet_freshness(Path(out.output_dir), as_of_utc="2026-11-06T18:00:00Z", workspace_root=ws)
             self.assertEqual(rep_no_root["sources"][0]["freshness_status"], "Current")
+            self.assertEqual(rep_no_root["summary"]["unverifiable"], 1)
             self.assertTrue(rep_no_root["sources"][0]["hash_unverifiable"])
             self.assertFalse(rep_no_root["sources"][0]["source_missing"])
 
@@ -139,6 +140,7 @@ class Milestone14BFlagship6Tests(unittest.TestCase):
                 Path(out.output_dir), as_of_utc="2026-11-06T18:00:00Z", workspace_root=ws, source_root=ext_corpus
             )
             self.assertEqual(rep_with_root["sources"][0]["freshness_status"], "Current")
+            self.assertEqual(rep_with_root["summary"]["unverifiable"], 0)
             self.assertFalse(rep_with_root["sources"][0]["hash_unverifiable"])
             self.assertFalse(rep_with_root["sources"][0]["hash_drifted"])
 
@@ -148,6 +150,25 @@ class Milestone14BFlagship6Tests(unittest.TestCase):
             )
             self.assertEqual(rep_drifted["sources"][0]["freshness_status"], "Stale")
             self.assertTrue(rep_drifted["sources"][0]["hash_drifted"])
+
+            # With source_root supplied: deleted file or symlink replacement must turn Current -> Missing (NOT unverifiable).
+            doc.unlink()
+            rep_deleted = check_packet_freshness(
+                Path(out.output_dir), as_of_utc="2026-11-06T18:00:00Z", workspace_root=ws, source_root=ext_corpus
+            )
+            self.assertEqual(rep_deleted["sources"][0]["freshness_status"], "Missing")
+            self.assertTrue(rep_deleted["sources"][0]["source_missing"])
+            self.assertFalse(rep_deleted["sources"][0]["hash_unverifiable"])
+
+            outside = ws / "outside.md"
+            outside.write_text("Published: 2026-11-05\n\nSymlink target.\n", encoding="utf-8")
+            doc.symlink_to(outside)
+            rep_symlink = check_packet_freshness(
+                Path(out.output_dir), as_of_utc="2026-11-06T18:00:00Z", workspace_root=ws, source_root=ext_corpus
+            )
+            self.assertEqual(rep_symlink["sources"][0]["freshness_status"], "Missing")
+            self.assertTrue(rep_symlink["sources"][0]["source_missing"])
+            self.assertFalse(rep_symlink["sources"][0]["hash_unverifiable"])
 
     def test_trace_manifest_portable_and_all_digests_match_disk(self):
         manifest_path = REPO_ROOT / "examples" / "showcase" / "TRACE_MANIFEST.json"
@@ -336,20 +357,49 @@ class Milestone14BFlagship6Tests(unittest.TestCase):
             self.assertEqual(excl_rels, ["01_future.md"])
             self.assertNotIn("01_future.md", (Path(out.output_dir) / "editorial_memo.md").read_text(encoding="utf-8"))
 
-    def test_corpus_dot_leader_table_rows_do_not_bleed_across_adjacent_sectors(self):
+    def test_corpus_dot_leader_table_rows_keep_label_and_values_together(self):
         from frontier.corpus import _quotes, VisibleLine
 
         raw = (
             "Financial activities.................................................... 85 0.9\n"
             "Professional and business services..................................... -76 -0.3\n"
+            "Government.............................................................. 99 0.4\n"
         )
         lines = [VisibleLine(line, i, i) for i, line in enumerate(raw.splitlines(), 1)]
         quotes = _quotes("S002", "0" * 64, raw, raw, ".txt", lines)
-        for q in quotes:
-            self.assertFalse(
-                "85" in q.text and "Professional and business services" in q.text,
-                f"Dot-leader table row bled across adjacent sectors: {q.text!r}",
+        self.assertEqual(len(quotes), 3)
+        self.assertIn("Financial activities", quotes[0].text)
+        self.assertIn("85", quotes[0].text)
+        self.assertIn("0.9", quotes[0].text)
+        self.assertNotIn("Professional", quotes[0].text)
+        self.assertIn("Professional and business services", quotes[1].text)
+        self.assertIn("-76", quotes[1].text)
+        self.assertIn("-0.3", quotes[1].text)
+        self.assertNotIn("85", quotes[1].text)
+        self.assertIn("Government", quotes[2].text)
+        self.assertIn("99", quotes[2].text)
+        self.assertIn("0.4", quotes[2].text)
+
+    def test_claim_diff_ignores_dates_citations_and_provenance_footer(self):
+        from frontier.claim_diff import run_claim_diff
+
+        with tempfile.TemporaryDirectory(prefix="eb-cdiff-clean-") as tmp:
+            t = Path(tmp).resolve()
+            v1 = t / "v1.md"
+            v2 = t / "v2.md"
+            v1.write_text(
+                "On October 2, 2026, the threshold stayed at 122,000 jobs [S001].\n\n"
+                "## Sources & Provenance\n\n- [S001] `01_report_26_1549.txt` · SHA-256 `abcdef0123456789abcdef0123456789`\n",
+                encoding="utf-8",
             )
+            v2.write_text(
+                "On November 6, 2026, the threshold stayed at 122,000 jobs [S003].\n\n"
+                "## Sources & Provenance\n\n- [S002] `02_bench_26_1425.txt` · SHA-256 `1234567890abcdef1234567890abcdef`\n",
+                encoding="utf-8",
+            )
+            diff = run_claim_diff(v1, v2)
+            mag_shifts = [c for c in diff["changes"] if c.get("category") == "MAGNITUDE_SHIFT"]
+            self.assertEqual(len(mag_shifts), 0, f"Spurious magnitude shifts: {mag_shifts}")
 
 
 if __name__ == "__main__":

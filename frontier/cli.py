@@ -111,6 +111,7 @@ def _parser():
     packet.add_argument("--check-freshness", action="store_true", help="Audit source citation freshness & disk drift")
     packet.add_argument("--stale-days", type=int, default=30, help="Staleness threshold in days (default: 30)")
     packet.add_argument("--as-of", dest="as_of_utc", default=None, help="Override UTC reference clock for freshness")
+    packet.add_argument("--source-root", type=Path, default=None, help="Optional root directory for verifying <external>/ corpus hashes")
     packet.add_argument("--json", action="store_true")
     budget = subcommands.add_parser("budget", help="Manage the local paid spend ledger")
     budget_subcommands = budget.add_subparsers(dest="budget_command", required=True)
@@ -121,6 +122,7 @@ def _parser():
     pub = subcommands.add_parser("publish", help="Render completed packets to a static offline HTML broadsheet")
     pub.add_argument("--output-dir", type=Path, default=Path("output"))
     pub.add_argument("--site-dir", type=Path, default=Path("site"))
+    pub.add_argument("--source-root", type=Path, default=None, help="Optional root directory for verifying <external>/ corpus hashes")
     pub.add_argument("--json", action="store_true")
 
     doc = subcommands.add_parser("doctor", help="Check local Python, OSS backends, replay fixture, and key presence")
@@ -790,6 +792,7 @@ def main(argv=None) -> int:
                     stale_days=args.stale_days,
                     as_of_utc=args.as_of_utc,
                     workspace_root=Path.cwd().resolve(),
+                    source_root=args.source_root,
                 )
             if args.json:
                 payload = {"verified": True, "output_run_dir": str(args.output_run_dir.absolute())}
@@ -811,7 +814,12 @@ def main(argv=None) -> int:
             print(f"Settled {count} orphaned paid reservation(s)")
             return 0
         if args.command == "publish":
-            summary = publish_packets(args.output_dir, args.site_dir, workspace_root=Path.cwd().resolve())
+            summary = publish_packets(
+                args.output_dir,
+                args.site_dir,
+                workspace_root=Path.cwd().resolve(),
+                source_root=args.source_root,
+            )
             if args.json:
                 _print_json(summary)
             else:

@@ -178,7 +178,7 @@ def check_packet_freshness(
     inferred_root = _infer_project_root(run_dir)
     resolved_source_root = resolve_trusted_root(Path(source_root)) if source_root is not None else None
     sources_report: list[dict] = []
-    counts = {"current": 0, "stale": 0, "missing": 0}
+    counts = {"current": 0, "stale": 0, "missing": 0, "unverifiable": 0}
 
     for src in packet.get("clean_sources", []):
         if not isinstance(src, dict):
@@ -196,7 +196,11 @@ def check_packet_freshness(
             is_external_placeholder = source_path_str.startswith("<external>/")
             disk_path: Path | None = None
             if is_external_placeholder:
-                if resolved_source_root is not None:
+                if resolved_source_root is None:
+                    # Privacy-redacted external path without a caller-supplied source_root:
+                    # report hash_unverifiable rather than falsely downgrading a Current date to Missing.
+                    hash_unverifiable = True
+                else:
                     ext_name = source_path_str.removeprefix("<external>/")
                     for cand_rel in (Path(rel_path_str) if rel_path_str else None, Path(ext_name) if ext_name else None):
                         if cand_rel is not None:
@@ -204,10 +208,8 @@ def check_packet_freshness(
                             if matched is not None:
                                 disk_path = matched
                                 break
-                if disk_path is None:
-                    # Privacy-redacted external path without a matching caller-supplied source_root:
-                    # report hash_unverifiable rather than falsely downgrading a Current date to Missing.
-                    hash_unverifiable = True
+                    # When source_root IS supplied, a deleted or symlink-escaped file must fall through
+                    # to source_missing = True (downgrading Current -> Missing), never hash_unverifiable.
             else:
                 raw_disk = Path(source_path_str)
                 if raw_disk.is_absolute():
@@ -249,6 +251,8 @@ def check_packet_freshness(
                         status = "Missing"
 
         counts[status.lower()] += 1
+        if hash_unverifiable:
+            counts["unverifiable"] += 1
         sources_report.append({
             "source_id": str(src.get("source_id") or ""),
             "rel_path": rel_path_str,

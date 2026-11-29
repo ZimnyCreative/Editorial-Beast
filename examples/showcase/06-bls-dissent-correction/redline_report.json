@@ -5,49 +5,12 @@
   "draft_guardrail_findings": [],
   "draft_guardrail_status": "CLEAN",
   "draft_name": "draft.md",
-  "draft_sha256": "ba59b6707134088a76395df876f10e3d86ba05a330af20e76efb4bccb6320c61",
+  "draft_sha256": "5eb8696a3e9c761ddada6608f6a9b32ac4ce720fd366b30659a4fb385c903326",
   "finding_counts": {
-    "NUMERIC_DRIFT": 34,
-    "RHYTHM_MONOTONY": 1,
-    "SCOPE_HINGE": 3
+    "NUMERIC_DRIFT": 37,
+    "RHYTHM_MONOTONY": 2
   },
   "findings": [
-    {
-      "details": {
-        "draft_value": "6",
-        "line_end": 11,
-        "line_start": 11,
-        "sign_flip": false,
-        "source_id": "S004",
-        "source_sha256": "b006737e25d43dcc3aa8be24b8e9d17660f995716b385f83c75e0b62deac7237",
-        "source_value": "2",
-        "unit": "count"
-      },
-      "excerpt": "The November 6 payroll release cleared every bar I set in October against one-way downward revisions, forcing a clean retraction on late-reporting erosion\u2014without erasing the 178,000-job private benchmark hole or the bureau's unfinished sample rule.",
-      "kind": "NUMERIC_DRIFT",
-      "line_no": 5,
-      "message": "Same-unit numeric drift (draft '6' [6 count] vs [S004:L11] '2' [2 count]).",
-      "severity": "high",
-      "suggestion": "Reconcile figure with [S004:L11]: \"Test that claim against the bureau's own completion rule in the October 2 technical note: \"It is only after two successive revisions to a monthly estimate, when nearly all sample reports have been received, that the estimate is considered final.\"\""
-    },
-    {
-      "details": {
-        "draft_value": "178000",
-        "line_end": 11,
-        "line_start": 11,
-        "sign_flip": false,
-        "source_id": "S004",
-        "source_sha256": "b006737e25d43dcc3aa8be24b8e9d17660f995716b385f83c75e0b62deac7237",
-        "source_value": "2",
-        "unit": "count"
-      },
-      "excerpt": "The November 6 payroll release cleared every bar I set in October against one-way downward revisions, forcing a clean retraction on late-reporting erosion\u2014without erasing the 178,000-job private benchmark hole or the bureau's unfinished sample rule.",
-      "kind": "NUMERIC_DRIFT",
-      "line_no": 5,
-      "message": "Same-unit numeric drift (draft '178,000' [178000 count] vs [S004:L11] '2' [2 count]).",
-      "severity": "high",
-      "suggestion": "Reconcile figure with [S004:L11]: \"Test that claim against the bureau's own completion rule in the October 2 technical note: \"It is only after two successive revisions to a monthly estimate, when nearly all sample reports have been received, that the estimate is considered final.\"\""
-    },
     {
       "details": {
         "draft_value": "6",
@@ -59,7 +22,7 @@
         "source_value": "165000",
         "unit": "count"
       },
-      "excerpt": "The market's victory lap on Friday, November 6, writes its own brief: in the October 2026 Employment Situation news release, the U.S. Bureau of Labor Statistics reported an initial nonfarm payroll gain of 165,000 [S003]\u2014159,000 of it in the private sector, against economists' consensus forecast of roughly 60,000 [S005] and ahead of every Economics Group forecast on Bloomberg [S006]\u2014while holding the unemployment rate at 4.1 percent [S003] and revising August and September upward by a combined 84,000 jobs [S003, S006].",
+      "excerpt": "Families budgeting paychecks and credit desks pricing wage durability watched post-report market consensus write its victory lap on November 6, 2026, after the U.S. Bureau of Labor Statistics' October 2026 Employment Situation release handed every bull a clean receipt: total nonfarm payrolls rose by 165,000 in October [S003], including 159,000 private-sector jobs against economist expectations of roughly 60,000 [S005], topping the forecast from every Economics Group on Bloomberg [S006], while upward revisions of 53,000 to August and 31,000 to September added a combined 84,000 to prior months [S003].",
       "kind": "NUMERIC_DRIFT",
       "line_no": 7,
       "message": "Same-unit numeric drift (draft '6' [6 count] vs [S006:L11] '165,000' [165000 count]).",
@@ -77,7 +40,7 @@
         "source_value": "165000",
         "unit": "count"
       },
-      "excerpt": "The market's victory lap on Friday, November 6, writes its own brief: in the October 2026 Employment Situation news release, the U.S. Bureau of Labor Statistics reported an initial nonfarm payroll gain of 165,000 [S003]\u2014159,000 of it in the private sector, against economists' consensus forecast of roughly 60,000 [S005] and ahead of every Economics Group forecast on Bloomberg [S006]\u2014while holding the unemployment rate at 4.1 percent [S003] and revising August and September upward by a combined 84,000 jobs [S003, S006].",
+      "excerpt": "Families budgeting paychecks and credit desks pricing wage durability watched post-report market consensus write its victory lap on November 6, 2026, after the U.S. Bureau of Labor Statistics' October 2026 Employment Situation release handed every bull a clean receipt: total nonfarm payrolls rose by 165,000 in October [S003], including 159,000 private-sector jobs against economist expectations of roughly 60,000 [S005], topping the forecast from every Economics Group on Bloomberg [S006], while upward revisions of 53,000 to August and 31,000 to September added a combined 84,000 to prior months [S003].",
       "kind": "NUMERIC_DRIFT",
       "line_no": 7,
       "message": "Same-unit numeric drift (draft '159,000' [159000 count] vs [S006:L11] '165,000' [165000 count]).",
@@ -95,7 +58,7 @@
         "source_value": "165000",
         "unit": "count"
       },
-      "excerpt": "The market's victory lap on Friday, November 6, writes its own brief: in the October 2026 Employment Situation news release, the U.S. Bureau of Labor Statistics reported an initial nonfarm payroll gain of 165,000 [S003]\u2014159,000 of it in the private sector, against economists' consensus forecast of roughly 60,000 [S005] and ahead of every Economics Group forecast on Bloomberg [S006]\u2014while holding the unemployment rate at 4.1 percent [S003] and revising August and September upward by a combined 84,000 jobs [S003, S006].",
+      "excerpt": "Families budgeting paychecks and credit desks pricing wage durability watched post-report market consensus write its victory lap on November 6, 2026, after the U.S. Bureau of Labor Statistics' October 2026 Employment Situation release handed every bull a clean receipt: total nonfarm payrolls rose by 165,000 in October [S003], including 159,000 private-sector jobs against economist expectations of roughly 60,000 [S005], topping the forecast from every Economics Group on Bloomberg [S006], while upward revisions of 53,000 to August and 31,000 to September added a combined 84,000 to prior months [S003].",
       "kind": "NUMERIC_DRIFT",
       "line_no": 7,
       "message": "Same-unit numeric drift (draft '60,000' [60000 count] vs [S006:L11] '165,000' [165000 count]).",
@@ -104,57 +67,57 @@
     },
     {
       "details": {
-        "draft_value": "28",
+        "draft_value": "53000",
         "line_end": 11,
         "line_start": 11,
         "sign_flip": false,
         "source_id": "S006",
         "source_sha256": "b3467dd44428e3abe390cd3513e445855ad0c39f74f57e35b105f25791fa0a16",
-        "source_value": "84000",
+        "source_value": "165000",
         "unit": "count"
       },
-      "excerpt": "Even bearish structuralists have to confront the bureau's August 28, 2026 Current Employment Statistics Preliminary Benchmark release for March 2026, where the preliminary national benchmark revision to total nonfarm employment was -79,000, or -0.1 percent, half the 0.2 percent absolute average over the last 10 years [S002]; meanwhile, cautious empiricists watching cumulative revisions must concede that an initial 165,000 gain paired with 84,000 in upward revisions\u2014a single-release net accounting addition of 249,000 across the headline and prior two months [S006]\u2014led post-release commentary to conclude that all three monthly estimates indicate significant labor market strength [S005].",
+      "excerpt": "Families budgeting paychecks and credit desks pricing wage durability watched post-report market consensus write its victory lap on November 6, 2026, after the U.S. Bureau of Labor Statistics' October 2026 Employment Situation release handed every bull a clean receipt: total nonfarm payrolls rose by 165,000 in October [S003], including 159,000 private-sector jobs against economist expectations of roughly 60,000 [S005], topping the forecast from every Economics Group on Bloomberg [S006], while upward revisions of 53,000 to August and 31,000 to September added a combined 84,000 to prior months [S003].",
       "kind": "NUMERIC_DRIFT",
       "line_no": 7,
-      "message": "Same-unit numeric drift (draft '28' [28 count] vs [S006:L11] '84,000' [84000 count]).",
+      "message": "Same-unit numeric drift (draft '53,000' [53000 count] vs [S006:L11] '165,000' [165000 count]).",
       "severity": "high",
-      "suggestion": "Reconcile figure with [S006:L11]: \"In addition, payrolls were revised up by 84,000 for prior months, bringing the net gain to 249,000.\""
+      "suggestion": "Reconcile figure with [S006:L11]: \"Nonfarm payrolls rose 165,000, beating the forecast from every Economics Group on Bloomberg.\""
     },
     {
       "details": {
-        "draft_value": "-79000",
+        "draft_value": "31000",
         "line_end": 11,
         "line_start": 11,
-        "sign_flip": true,
+        "sign_flip": false,
         "source_id": "S006",
         "source_sha256": "b3467dd44428e3abe390cd3513e445855ad0c39f74f57e35b105f25791fa0a16",
-        "source_value": "84000",
+        "source_value": "165000",
         "unit": "count"
       },
-      "excerpt": "Even bearish structuralists have to confront the bureau's August 28, 2026 Current Employment Statistics Preliminary Benchmark release for March 2026, where the preliminary national benchmark revision to total nonfarm employment was -79,000, or -0.1 percent, half the 0.2 percent absolute average over the last 10 years [S002]; meanwhile, cautious empiricists watching cumulative revisions must concede that an initial 165,000 gain paired with 84,000 in upward revisions\u2014a single-release net accounting addition of 249,000 across the headline and prior two months [S006]\u2014led post-release commentary to conclude that all three monthly estimates indicate significant labor market strength [S005].",
+      "excerpt": "Families budgeting paychecks and credit desks pricing wage durability watched post-report market consensus write its victory lap on November 6, 2026, after the U.S. Bureau of Labor Statistics' October 2026 Employment Situation release handed every bull a clean receipt: total nonfarm payrolls rose by 165,000 in October [S003], including 159,000 private-sector jobs against economist expectations of roughly 60,000 [S005], topping the forecast from every Economics Group on Bloomberg [S006], while upward revisions of 53,000 to August and 31,000 to September added a combined 84,000 to prior months [S003].",
       "kind": "NUMERIC_DRIFT",
       "line_no": 7,
-      "message": "Same-unit numeric drift (SIGN_FLIP: draft '-79,000' [-79000 count] vs [S006:L11] '84,000' [84000 count]).",
+      "message": "Same-unit numeric drift (draft '31,000' [31000 count] vs [S006:L11] '165,000' [165000 count]).",
       "severity": "high",
-      "suggestion": "Reconcile figure with [S006:L11]: \"In addition, payrolls were revised up by 84,000 for prior months, bringing the net gain to 249,000.\""
+      "suggestion": "Reconcile figure with [S006:L11]: \"Nonfarm payrolls rose 165,000, beating the forecast from every Economics Group on Bloomberg.\""
     },
     {
       "details": {
-        "draft_value": "-0.1",
-        "line_end": 1032,
-        "line_start": 1030,
-        "sign_flip": true,
-        "source_id": "S001",
-        "source_sha256": "fe453ca98eff19c8c4abeb72a4ccb4a03077364ee769ae5ed8368fbaa7c2dd56",
-        "source_value": "0.2",
-        "unit": "%"
+        "draft_value": "84000",
+        "line_end": 11,
+        "line_start": 11,
+        "sign_flip": false,
+        "source_id": "S006",
+        "source_sha256": "b3467dd44428e3abe390cd3513e445855ad0c39f74f57e35b105f25791fa0a16",
+        "source_value": "165000",
+        "unit": "count"
       },
-      "excerpt": "Even bearish structuralists have to confront the bureau's August 28, 2026 Current Employment Statistics Preliminary Benchmark release for March 2026, where the preliminary national benchmark revision to total nonfarm employment was -79,000, or -0.1 percent, half the 0.2 percent absolute average over the last 10 years [S002]; meanwhile, cautious empiricists watching cumulative revisions must concede that an initial 165,000 gain paired with 84,000 in upward revisions\u2014a single-release net accounting addition of 249,000 across the headline and prior two months [S006]\u2014led post-release commentary to conclude that all three monthly estimates indicate significant labor market strength [S005].",
+      "excerpt": "Families budgeting paychecks and credit desks pricing wage durability watched post-report market consensus write its victory lap on November 6, 2026, after the U.S. Bureau of Labor Statistics' October 2026 Employment Situation release handed every bull a clean receipt: total nonfarm payrolls rose by 165,000 in October [S003], including 159,000 private-sector jobs against economist expectations of roughly 60,000 [S005], topping the forecast from every Economics Group on Bloomberg [S006], while upward revisions of 53,000 to August and 31,000 to September added a combined 84,000 to prior months [S003].",
       "kind": "NUMERIC_DRIFT",
       "line_no": 7,
-      "message": "Same-unit numeric drift (SIGN_FLIP: draft '-0.1 percent' [-0.1 %] vs [S001:L1030] '0.2 percent' [0.2 %]).",
+      "message": "Same-unit numeric drift (draft '84,000' [84000 count] vs [S006:L11] '165,000' [165000 count]).",
       "severity": "high",
-      "suggestion": "Reconcile figure with [S001:L1030]: \"The absolute average benchmark revision for total nonfarm employment over the prior 10 years is 0.2 percent.\""
+      "suggestion": "Reconcile figure with [S006:L11]: \"Nonfarm payrolls rose 165,000, beating the forecast from every Economics Group on Bloomberg.\""
     },
     {
       "details": {
@@ -167,404 +130,12 @@
         "source_value": "84000",
         "unit": "count"
       },
-      "excerpt": "Even bearish structuralists have to confront the bureau's August 28, 2026 Current Employment Statistics Preliminary Benchmark release for March 2026, where the preliminary national benchmark revision to total nonfarm employment was -79,000, or -0.1 percent, half the 0.2 percent absolute average over the last 10 years [S002]; meanwhile, cautious empiricists watching cumulative revisions must concede that an initial 165,000 gain paired with 84,000 in upward revisions\u2014a single-release net accounting addition of 249,000 across the headline and prior two months [S006]\u2014led post-release commentary to conclude that all three monthly estimates indicate significant labor market strength [S005].",
+      "excerpt": "Commentators tallying that 165,000 October print alongside the 84,000 in prior-month adjustments celebrated a 249,000 net addition [S006] and rendered an unqualified verdict: \"All three of these estimates now indicate significant labor market strength.\" [S005]",
       "kind": "NUMERIC_DRIFT",
       "line_no": 7,
       "message": "Same-unit numeric drift (draft '165,000' [165000 count] vs [S006:L11] '84,000' [84000 count]).",
       "severity": "high",
       "suggestion": "Reconcile figure with [S006:L11]: \"In addition, payrolls were revised up by 84,000 for prior months, bringing the net gain to 249,000.\""
-    },
-    {
-      "details": {
-        "has_deadline": false,
-        "hinge": "all three monthly",
-        "quantifier": "all",
-        "target": "three monthly"
-      },
-      "excerpt": "Even bearish structuralists have to confront the bureau's August 28, 2026 Current Employment Statistics Preliminary Benchmark release for March 2026, where the preliminary national benchmark revision to total nonfarm employment was -79,000, or -0.1 percent, half the 0.2 percent absolute average over the last 10 years [S002]; meanwhile, cautious empiricists watching cumulative revisions must concede that an initial 165,000 gain paired with 84,000 in upward revisions\u2014a single-release net accounting addition of 249,000 across the headline and prior two months [S006]\u2014led post-release commentary to conclude that all three monthly estimates indicate significant labor market strength [S005].",
-      "kind": "SCOPE_HINGE",
-      "line_no": 7,
-      "message": "Universal scope hinge 'all three monthly' \u2014 one exception overturns this sentence.",
-      "severity": "medium",
-      "suggestion": "Verify whether 'all' literally holds for every three monthly, name the exception/denominator, or narrow the quantifier."
-    },
-    {
-      "details": {
-        "draft_value": "-122000",
-        "line_end": 123,
-        "line_start": 122,
-        "sign_flip": true,
-        "source_id": "S001",
-        "source_sha256": "fe453ca98eff19c8c4abeb72a4ccb4a03077364ee769ae5ed8368fbaa7c2dd56",
-        "source_value": "60000",
-        "unit": "count"
-      },
-      "excerpt": "In October, I argued in this column that the bureau's plus-or-minus 122,000 single-month confidence interval could not excuse late-arriving survey reports after the August 7, 2026 release excised 103,000 combined jobs from May and June and the October 2, 2026 release cut another 60,000 combined jobs from July and August [S001, S004].",
-      "kind": "NUMERIC_DRIFT",
-      "line_no": 9,
-      "message": "Same-unit numeric drift (SIGN_FLIP: draft '122,000' [-122000 count] vs [S001:L122] '60,000' [60000 count]).",
-      "severity": "high",
-      "suggestion": "Reconcile figure with [S001:L122]: \"With these revisions, employment in July and August combined is 60,000 lower than previously reported.\""
-    },
-    {
-      "details": {
-        "draft_value": "7",
-        "line_end": 123,
-        "line_start": 122,
-        "sign_flip": false,
-        "source_id": "S001",
-        "source_sha256": "fe453ca98eff19c8c4abeb72a4ccb4a03077364ee769ae5ed8368fbaa7c2dd56",
-        "source_value": "60000",
-        "unit": "count"
-      },
-      "excerpt": "In October, I argued in this column that the bureau's plus-or-minus 122,000 single-month confidence interval could not excuse late-arriving survey reports after the August 7, 2026 release excised 103,000 combined jobs from May and June and the October 2, 2026 release cut another 60,000 combined jobs from July and August [S001, S004].",
-      "kind": "NUMERIC_DRIFT",
-      "line_no": 9,
-      "message": "Same-unit numeric drift (draft '7' [7 count] vs [S001:L122] '60,000' [60000 count]).",
-      "severity": "high",
-      "suggestion": "Reconcile figure with [S001:L122]: \"With these revisions, employment in July and August combined is 60,000 lower than previously reported.\""
-    },
-    {
-      "details": {
-        "draft_value": "103000",
-        "line_end": 123,
-        "line_start": 122,
-        "sign_flip": false,
-        "source_id": "S001",
-        "source_sha256": "fe453ca98eff19c8c4abeb72a4ccb4a03077364ee769ae5ed8368fbaa7c2dd56",
-        "source_value": "60000",
-        "unit": "count"
-      },
-      "excerpt": "In October, I argued in this column that the bureau's plus-or-minus 122,000 single-month confidence interval could not excuse late-arriving survey reports after the August 7, 2026 release excised 103,000 combined jobs from May and June and the October 2, 2026 release cut another 60,000 combined jobs from July and August [S001, S004].",
-      "kind": "NUMERIC_DRIFT",
-      "line_no": 9,
-      "message": "Same-unit numeric drift (draft '103,000' [103000 count] vs [S001:L122] '60,000' [60000 count]).",
-      "severity": "high",
-      "suggestion": "Reconcile figure with [S001:L122]: \"With these revisions, employment in July and August combined is 60,000 lower than previously reported.\""
-    },
-    {
-      "details": {
-        "draft_value": "2",
-        "line_end": 123,
-        "line_start": 122,
-        "sign_flip": false,
-        "source_id": "S001",
-        "source_sha256": "fe453ca98eff19c8c4abeb72a4ccb4a03077364ee769ae5ed8368fbaa7c2dd56",
-        "source_value": "60000",
-        "unit": "count"
-      },
-      "excerpt": "In October, I argued in this column that the bureau's plus-or-minus 122,000 single-month confidence interval could not excuse late-arriving survey reports after the August 7, 2026 release excised 103,000 combined jobs from May and June and the October 2, 2026 release cut another 60,000 combined jobs from July and August [S001, S004].",
-      "kind": "NUMERIC_DRIFT",
-      "line_no": 9,
-      "message": "Same-unit numeric drift (draft '2' [2 count] vs [S001:L122] '60,000' [60000 count]).",
-      "severity": "high",
-      "suggestion": "Reconcile figure with [S001:L122]: \"With these revisions, employment in July and August combined is 60,000 lower than previously reported.\""
-    },
-    {
-      "details": {
-        "draft_value": "6",
-        "line_end": 692,
-        "line_start": 691,
-        "sign_flip": false,
-        "source_id": "S001",
-        "source_sha256": "fe453ca98eff19c8c4abeb72a4ccb4a03077364ee769ae5ed8368fbaa7c2dd56",
-        "source_value": "7",
-        "unit": "count"
-      },
-      "excerpt": "On November 6, 2026, the October 2026 Employment Situation news release arrived and cleared both bars with room to spare [S003].",
-      "kind": "NUMERIC_DRIFT",
-      "line_no": 9,
-      "message": "Same-unit numeric drift (draft '6' [6 count] vs [S001:L691] '7' [7 count]).",
-      "severity": "high",
-      "suggestion": "Reconcile figure with [S001:L691]: \"Data on the foreign and native born are published each month in table A-7 of The Employment Situation news release.\""
-    },
-    {
-      "details": {
-        "draft_value": "249000",
-        "line_end": 11,
-        "line_start": 11,
-        "sign_flip": false,
-        "source_id": "S004",
-        "source_sha256": "b006737e25d43dcc3aa8be24b8e9d17660f995716b385f83c75e0b62deac7237",
-        "source_value": "2",
-        "unit": "count"
-      },
-      "excerpt": "What dies with that thesis is the claim that tardy respondents lean in one direction; what survives is every structural boundary in the bureau's own ledger that Wall Street's 249,000-job headline celebration leaves out [S006].",
-      "kind": "NUMERIC_DRIFT",
-      "line_no": 11,
-      "message": "Same-unit numeric drift (draft '249,000' [249000 count] vs [S004:L11] '2' [2 count]).",
-      "severity": "high",
-      "suggestion": "Reconcile figure with [S004:L11]: \"Test that claim against the bureau's own completion rule in the October 2 technical note: \"It is only after two successive revisions to a monthly estimate, when nearly all sample reports have been received, that the estimate is considered final.\"\""
-    },
-    {
-      "details": {
-        "draft_value": "6",
-        "line_end": 116,
-        "line_start": 114,
-        "sign_flip": false,
-        "source_id": "S003",
-        "source_sha256": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b",
-        "source_value": "48000",
-        "unit": "count"
-      },
-      "excerpt": "Start with the baseline the November 6 release prints right beside its headline: October's 165,000 gain followed an average monthly gain of just 48,000 over the prior 12 months [S003], and even after November's +84,000 upward adjustment [S003], the three revision cycles cited across August 7 (-103,000 for May and June) [S004], October 2 (-60,000 for July and August) [S001, S004], and November 6 (+84,000 for August and September) [S003] remain net negative by 79,000 jobs.",
-      "kind": "NUMERIC_DRIFT",
-      "line_no": 11,
-      "message": "Same-unit numeric drift (draft '6' [6 count] vs [S003:L114] '48,000' [48000 count]).",
-      "severity": "high",
-      "suggestion": "Reconcile figure with [S003:L114]: \"Establishment Survey Data Total nonfarm payroll employment rose by 165,000 in October, higher than the average monthly gain of 48,000 over the prior 12 months.\""
-    },
-    {
-      "details": {
-        "draft_value": "84000",
-        "line_end": 116,
-        "line_start": 114,
-        "sign_flip": false,
-        "source_id": "S003",
-        "source_sha256": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b",
-        "source_value": "48000",
-        "unit": "count"
-      },
-      "excerpt": "Start with the baseline the November 6 release prints right beside its headline: October's 165,000 gain followed an average monthly gain of just 48,000 over the prior 12 months [S003], and even after November's +84,000 upward adjustment [S003], the three revision cycles cited across August 7 (-103,000 for May and June) [S004], October 2 (-60,000 for July and August) [S001, S004], and November 6 (+84,000 for August and September) [S003] remain net negative by 79,000 jobs.",
-      "kind": "NUMERIC_DRIFT",
-      "line_no": 11,
-      "message": "Same-unit numeric drift (draft '+84,000' [84000 count] vs [S003:L114] '48,000' [48000 count]).",
-      "severity": "high",
-      "suggestion": "Reconcile figure with [S003:L114]: \"Establishment Survey Data Total nonfarm payroll employment rose by 165,000 in October, higher than the average monthly gain of 48,000 over the prior 12 months.\""
-    },
-    {
-      "details": {
-        "draft_value": "7",
-        "line_end": 116,
-        "line_start": 114,
-        "sign_flip": false,
-        "source_id": "S003",
-        "source_sha256": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b",
-        "source_value": "48000",
-        "unit": "count"
-      },
-      "excerpt": "Start with the baseline the November 6 release prints right beside its headline: October's 165,000 gain followed an average monthly gain of just 48,000 over the prior 12 months [S003], and even after November's +84,000 upward adjustment [S003], the three revision cycles cited across August 7 (-103,000 for May and June) [S004], October 2 (-60,000 for July and August) [S001, S004], and November 6 (+84,000 for August and September) [S003] remain net negative by 79,000 jobs.",
-      "kind": "NUMERIC_DRIFT",
-      "line_no": 11,
-      "message": "Same-unit numeric drift (draft '7' [7 count] vs [S003:L114] '48,000' [48000 count]).",
-      "severity": "high",
-      "suggestion": "Reconcile figure with [S003:L114]: \"Establishment Survey Data Total nonfarm payroll employment rose by 165,000 in October, higher than the average monthly gain of 48,000 over the prior 12 months.\""
-    },
-    {
-      "details": {
-        "draft_value": "-103000",
-        "line_end": 116,
-        "line_start": 114,
-        "sign_flip": true,
-        "source_id": "S003",
-        "source_sha256": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b",
-        "source_value": "48000",
-        "unit": "count"
-      },
-      "excerpt": "Start with the baseline the November 6 release prints right beside its headline: October's 165,000 gain followed an average monthly gain of just 48,000 over the prior 12 months [S003], and even after November's +84,000 upward adjustment [S003], the three revision cycles cited across August 7 (-103,000 for May and June) [S004], October 2 (-60,000 for July and August) [S001, S004], and November 6 (+84,000 for August and September) [S003] remain net negative by 79,000 jobs.",
-      "kind": "NUMERIC_DRIFT",
-      "line_no": 11,
-      "message": "Same-unit numeric drift (SIGN_FLIP: draft '-103,000' [-103000 count] vs [S003:L114] '48,000' [48000 count]).",
-      "severity": "high",
-      "suggestion": "Reconcile figure with [S003:L114]: \"Establishment Survey Data Total nonfarm payroll employment rose by 165,000 in October, higher than the average monthly gain of 48,000 over the prior 12 months.\""
-    },
-    {
-      "details": {
-        "draft_value": "2",
-        "line_end": 116,
-        "line_start": 114,
-        "sign_flip": false,
-        "source_id": "S003",
-        "source_sha256": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b",
-        "source_value": "48000",
-        "unit": "count"
-      },
-      "excerpt": "Start with the baseline the November 6 release prints right beside its headline: October's 165,000 gain followed an average monthly gain of just 48,000 over the prior 12 months [S003], and even after November's +84,000 upward adjustment [S003], the three revision cycles cited across August 7 (-103,000 for May and June) [S004], October 2 (-60,000 for July and August) [S001, S004], and November 6 (+84,000 for August and September) [S003] remain net negative by 79,000 jobs.",
-      "kind": "NUMERIC_DRIFT",
-      "line_no": 11,
-      "message": "Same-unit numeric drift (draft '2' [2 count] vs [S003:L114] '48,000' [48000 count]).",
-      "severity": "high",
-      "suggestion": "Reconcile figure with [S003:L114]: \"Establishment Survey Data Total nonfarm payroll employment rose by 165,000 in October, higher than the average monthly gain of 48,000 over the prior 12 months.\""
-    },
-    {
-      "details": {
-        "draft_value": "-60000",
-        "line_end": 116,
-        "line_start": 114,
-        "sign_flip": true,
-        "source_id": "S003",
-        "source_sha256": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b",
-        "source_value": "48000",
-        "unit": "count"
-      },
-      "excerpt": "Start with the baseline the November 6 release prints right beside its headline: October's 165,000 gain followed an average monthly gain of just 48,000 over the prior 12 months [S003], and even after November's +84,000 upward adjustment [S003], the three revision cycles cited across August 7 (-103,000 for May and June) [S004], October 2 (-60,000 for July and August) [S001, S004], and November 6 (+84,000 for August and September) [S003] remain net negative by 79,000 jobs.",
-      "kind": "NUMERIC_DRIFT",
-      "line_no": 11,
-      "message": "Same-unit numeric drift (SIGN_FLIP: draft '-60,000' [-60000 count] vs [S003:L114] '48,000' [48000 count]).",
-      "severity": "high",
-      "suggestion": "Reconcile figure with [S003:L114]: \"Establishment Survey Data Total nonfarm payroll employment rose by 165,000 in October, higher than the average monthly gain of 48,000 over the prior 12 months.\""
-    },
-    {
-      "details": {
-        "draft_value": "6",
-        "line_end": 116,
-        "line_start": 114,
-        "sign_flip": false,
-        "source_id": "S003",
-        "source_sha256": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b",
-        "source_value": "48000",
-        "unit": "count"
-      },
-      "excerpt": "Start with the baseline the November 6 release prints right beside its headline: October's 165,000 gain followed an average monthly gain of just 48,000 over the prior 12 months [S003], and even after November's +84,000 upward adjustment [S003], the three revision cycles cited across August 7 (-103,000 for May and June) [S004], October 2 (-60,000 for July and August) [S001, S004], and November 6 (+84,000 for August and September) [S003] remain net negative by 79,000 jobs.",
-      "kind": "NUMERIC_DRIFT",
-      "line_no": 11,
-      "message": "Same-unit numeric drift (draft '6' [6 count] vs [S003:L114] '48,000' [48000 count]).",
-      "severity": "high",
-      "suggestion": "Reconcile figure with [S003:L114]: \"Establishment Survey Data Total nonfarm payroll employment rose by 165,000 in October, higher than the average monthly gain of 48,000 over the prior 12 months.\""
-    },
-    {
-      "details": {
-        "draft_value": "84000",
-        "line_end": 116,
-        "line_start": 114,
-        "sign_flip": false,
-        "source_id": "S003",
-        "source_sha256": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b",
-        "source_value": "48000",
-        "unit": "count"
-      },
-      "excerpt": "Start with the baseline the November 6 release prints right beside its headline: October's 165,000 gain followed an average monthly gain of just 48,000 over the prior 12 months [S003], and even after November's +84,000 upward adjustment [S003], the three revision cycles cited across August 7 (-103,000 for May and June) [S004], October 2 (-60,000 for July and August) [S001, S004], and November 6 (+84,000 for August and September) [S003] remain net negative by 79,000 jobs.",
-      "kind": "NUMERIC_DRIFT",
-      "line_no": 11,
-      "message": "Same-unit numeric drift (draft '+84,000' [84000 count] vs [S003:L114] '48,000' [48000 count]).",
-      "severity": "high",
-      "suggestion": "Reconcile figure with [S003:L114]: \"Establishment Survey Data Total nonfarm payroll employment rose by 165,000 in October, higher than the average monthly gain of 48,000 over the prior 12 months.\""
-    },
-    {
-      "details": {
-        "draft_value": "79000",
-        "line_end": 124,
-        "line_start": 123,
-        "sign_flip": false,
-        "source_id": "S003",
-        "source_sha256": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b",
-        "source_value": "42000",
-        "unit": "job"
-      },
-      "excerpt": "Start with the baseline the November 6 release prints right beside its headline: October's 165,000 gain followed an average monthly gain of just 48,000 over the prior 12 months [S003], and even after November's +84,000 upward adjustment [S003], the three revision cycles cited across August 7 (-103,000 for May and June) [S004], October 2 (-60,000 for July and August) [S001, S004], and November 6 (+84,000 for August and September) [S003] remain net negative by 79,000 jobs.",
-      "kind": "NUMERIC_DRIFT",
-      "line_no": 11,
-      "message": "Same-unit numeric drift (draft '79,000 jobs' [79000 job] vs [S003:L123] '42,000 jobs' [42000 job]).",
-      "severity": "high",
-      "suggestion": "Reconcile figure with [S003:L123]: \"Health care added 42,000 jobs in October, higher than the average monthly gain of 31,000 over the prior 12 months.\""
-    },
-    {
-      "details": {
-        "draft_value": "70000",
-        "line_end": 124,
-        "line_start": 123,
-        "sign_flip": false,
-        "source_id": "S003",
-        "source_sha256": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b",
-        "source_value": "31000",
-        "unit": "count"
-      },
-      "excerpt": "Look closer at where October's beat came from: professional and business services jumped by 70,000 against a 15,000 prior 12-month monthly average, while health care added 42,000 against a 31,000 12-month average [S003].",
-      "kind": "NUMERIC_DRIFT",
-      "line_no": 11,
-      "message": "Same-unit numeric drift (draft '70,000' [70000 count] vs [S003:L123] '31,000' [31000 count]).",
-      "severity": "high",
-      "suggestion": "Reconcile figure with [S003:L123]: \"Health care added 42,000 jobs in October, higher than the average monthly gain of 31,000 over the prior 12 months.\""
-    },
-    {
-      "details": {
-        "draft_value": "15000",
-        "line_end": 124,
-        "line_start": 123,
-        "sign_flip": false,
-        "source_id": "S003",
-        "source_sha256": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b",
-        "source_value": "31000",
-        "unit": "count"
-      },
-      "excerpt": "Look closer at where October's beat came from: professional and business services jumped by 70,000 against a 15,000 prior 12-month monthly average, while health care added 42,000 against a 31,000 12-month average [S003].",
-      "kind": "NUMERIC_DRIFT",
-      "line_no": 11,
-      "message": "Same-unit numeric drift (draft '15,000' [15000 count] vs [S003:L123] '31,000' [31000 count]).",
-      "severity": "high",
-      "suggestion": "Reconcile figure with [S003:L123]: \"Health care added 42,000 jobs in October, higher than the average monthly gain of 31,000 over the prior 12 months.\""
-    },
-    {
-      "details": {
-        "draft_value": "12",
-        "line_end": 124,
-        "line_start": 123,
-        "sign_flip": false,
-        "source_id": "S003",
-        "source_sha256": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b",
-        "source_value": "31000",
-        "unit": "count"
-      },
-      "excerpt": "Look closer at where October's beat came from: professional and business services jumped by 70,000 against a 15,000 prior 12-month monthly average, while health care added 42,000 against a 31,000 12-month average [S003].",
-      "kind": "NUMERIC_DRIFT",
-      "line_no": 11,
-      "message": "Same-unit numeric drift (draft '12' [12 count] vs [S003:L123] '31,000' [31000 count]).",
-      "severity": "high",
-      "suggestion": "Reconcile figure with [S003:L123]: \"Health care added 42,000 jobs in October, higher than the average monthly gain of 31,000 over the prior 12 months.\""
-    },
-    {
-      "details": {
-        "draft_value": "42000",
-        "line_end": 124,
-        "line_start": 123,
-        "sign_flip": false,
-        "source_id": "S003",
-        "source_sha256": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b",
-        "source_value": "31000",
-        "unit": "count"
-      },
-      "excerpt": "Look closer at where October's beat came from: professional and business services jumped by 70,000 against a 15,000 prior 12-month monthly average, while health care added 42,000 against a 31,000 12-month average [S003].",
-      "kind": "NUMERIC_DRIFT",
-      "line_no": 11,
-      "message": "Same-unit numeric drift (draft '42,000' [42000 count] vs [S003:L123] '31,000' [31000 count]).",
-      "severity": "high",
-      "suggestion": "Reconcile figure with [S003:L123]: \"Health care added 42,000 jobs in October, higher than the average monthly gain of 31,000 over the prior 12 months.\""
-    },
-    {
-      "details": {
-        "draft_value": "12",
-        "line_end": 124,
-        "line_start": 123,
-        "sign_flip": false,
-        "source_id": "S003",
-        "source_sha256": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b",
-        "source_value": "31000",
-        "unit": "count"
-      },
-      "excerpt": "Look closer at where October's beat came from: professional and business services jumped by 70,000 against a 15,000 prior 12-month monthly average, while health care added 42,000 against a 31,000 12-month average [S003].",
-      "kind": "NUMERIC_DRIFT",
-      "line_no": 11,
-      "message": "Same-unit numeric drift (draft '12' [12 count] vs [S003:L123] '31,000' [31000 count]).",
-      "severity": "high",
-      "suggestion": "Reconcile figure with [S003:L123]: \"Health care added 42,000 jobs in October, higher than the average monthly gain of 31,000 over the prior 12 months.\""
-    },
-    {
-      "details": {
-        "draft_value": "28",
-        "line_end": 21,
-        "line_start": 20,
-        "sign_flip": false,
-        "source_id": "S002",
-        "source_sha256": "1a6c46a546e4affe7e47981b651b953cb790b3a6130831fda98889b5ac390c6c",
-        "source_value": "1",
-        "unit": "count"
-      },
-      "excerpt": "Then open that August 28, 2026 preliminary benchmark release below the top line [S002].",
-      "kind": "NUMERIC_DRIFT",
-      "line_no": 11,
-      "message": "Same-unit numeric drift (draft '28' [28 count] vs [S002:L20] '1' [1 count]).",
-      "severity": "high",
-      "suggestion": "Reconcile figure with [S002:L20]: \"The preliminary benchmark revisions in table 1 are calculated only for March 2026 for the major industry sectors.\""
     },
     {
       "details": {
@@ -577,7 +148,433 @@
         "source_value": "-178000",
         "unit": "count"
       },
-      "excerpt": "While total nonfarm employment carried a preliminary March 2026 benchmark revision of -79,000 (-0.1 percent), the preliminary benchmark revision for total private employment was -178,000 (-0.1 percent) [S002]\u2014more than double the headline nonfarm job deficit once basic-cell comparisons against state unemployment insurance tax records from the Quarterly Census of Employment and Wages and noncovered Census Bureau, state, and Railroad Retirement Board counts were aggregated [S002].",
+      "excerpt": "Strict benchmark minimalists add a tidy corollary, arguing that invoking the preliminary March 2026 benchmark revision of -79,000 (-0.1 percent) for total nonfarm employment\u2014half the 0.2 percent absolute average over the last 10 years\u2014conflates a closed March 2025 to March 2026 error window with autumn hiring [S002].",
+      "kind": "NUMERIC_DRIFT",
+      "line_no": 7,
+      "message": "Same-unit numeric drift (draft '-79,000' [-79000 count] vs [S002:L8] '-178,000' [-178000 count]).",
+      "severity": "high",
+      "suggestion": "Reconcile figure with [S002:L8]: \"The preliminary benchmark revision for total private employment was -178,000 (-0.1 percent).\""
+    },
+    {
+      "details": {
+        "draft_value": "-0.1",
+        "line_end": 1032,
+        "line_start": 1030,
+        "sign_flip": true,
+        "source_id": "S001",
+        "source_sha256": "fe453ca98eff19c8c4abeb72a4ccb4a03077364ee769ae5ed8368fbaa7c2dd56",
+        "source_value": "0.2",
+        "unit": "%"
+      },
+      "excerpt": "Strict benchmark minimalists add a tidy corollary, arguing that invoking the preliminary March 2026 benchmark revision of -79,000 (-0.1 percent) for total nonfarm employment\u2014half the 0.2 percent absolute average over the last 10 years\u2014conflates a closed March 2025 to March 2026 error window with autumn hiring [S002].",
+      "kind": "NUMERIC_DRIFT",
+      "line_no": 7,
+      "message": "Same-unit numeric drift (SIGN_FLIP: draft '-0.1 percent' [-0.1 %] vs [S001:L1030] '0.2 percent' [0.2 %]).",
+      "severity": "high",
+      "suggestion": "Reconcile figure with [S001:L1030]: \"The absolute average benchmark revision for total nonfarm employment over the prior 10 years is 0.2 percent.\""
+    },
+    {
+      "details": {
+        "draft_value": "-122000",
+        "line_end": 7,
+        "line_start": 7,
+        "sign_flip": true,
+        "source_id": "S004",
+        "source_sha256": "b006737e25d43dcc3aa8be24b8e9d17660f995716b385f83c75e0b62deac7237",
+        "source_value": "7",
+        "unit": "count"
+      },
+      "excerpt": "In October, I argued here that the bureau's plus-or-minus 122,000 single-month sampling band [S001] could not absolve late-arriving establishment reports after the August 7, 2026 release excised 103,000 jobs from May and June\u2014cutting May by 66,000, from +129,000 to +63,000, and June by 37,000, from +57,000 to +20,000 [S004]\u2014and the October 2, 2026 September Employment Situation release subtracted another 60,000 from July and August, pulling July down by 31,000, from +21,000 to -10,000, and August down by 29,000, from +162,000 to +133,000 [S001, S004].",
+      "kind": "NUMERIC_DRIFT",
+      "line_no": 9,
+      "message": "Same-unit numeric drift (SIGN_FLIP: draft '122,000' [-122000 count] vs [S004:L7] '7' [7 count]).",
+      "severity": "high",
+      "suggestion": "Reconcile figure with [S004:L7]: \"On August 7, 2026, alongside July's first negative print, the bureau excised 103,000 spring jobs in one stroke: \"The change in total nonfarm payroll employment for May was revised down by 66,000, from +129,000 to +63,000, and the change for June was revised down by 37,000, from +57,000 to +20,000.\"\""
+    },
+    {
+      "details": {
+        "draft_value": "2",
+        "line_end": 7,
+        "line_start": 7,
+        "sign_flip": false,
+        "source_id": "S004",
+        "source_sha256": "b006737e25d43dcc3aa8be24b8e9d17660f995716b385f83c75e0b62deac7237",
+        "source_value": "7",
+        "unit": "count"
+      },
+      "excerpt": "In October, I argued here that the bureau's plus-or-minus 122,000 single-month sampling band [S001] could not absolve late-arriving establishment reports after the August 7, 2026 release excised 103,000 jobs from May and June\u2014cutting May by 66,000, from +129,000 to +63,000, and June by 37,000, from +57,000 to +20,000 [S004]\u2014and the October 2, 2026 September Employment Situation release subtracted another 60,000 from July and August, pulling July down by 31,000, from +21,000 to -10,000, and August down by 29,000, from +162,000 to +133,000 [S001, S004].",
+      "kind": "NUMERIC_DRIFT",
+      "line_no": 9,
+      "message": "Same-unit numeric drift (draft '2' [2 count] vs [S004:L7] '7' [7 count]).",
+      "severity": "high",
+      "suggestion": "Reconcile figure with [S004:L7]: \"On August 7, 2026, alongside July's first negative print, the bureau excised 103,000 spring jobs in one stroke: \"The change in total nonfarm payroll employment for May was revised down by 66,000, from +129,000 to +63,000, and the change for June was revised down by 37,000, from +57,000 to +20,000.\"\""
+    },
+    {
+      "details": {
+        "draft_value": "60000",
+        "line_end": 7,
+        "line_start": 7,
+        "sign_flip": false,
+        "source_id": "S004",
+        "source_sha256": "b006737e25d43dcc3aa8be24b8e9d17660f995716b385f83c75e0b62deac7237",
+        "source_value": "63000",
+        "unit": "count"
+      },
+      "excerpt": "In October, I argued here that the bureau's plus-or-minus 122,000 single-month sampling band [S001] could not absolve late-arriving establishment reports after the August 7, 2026 release excised 103,000 jobs from May and June\u2014cutting May by 66,000, from +129,000 to +63,000, and June by 37,000, from +57,000 to +20,000 [S004]\u2014and the October 2, 2026 September Employment Situation release subtracted another 60,000 from July and August, pulling July down by 31,000, from +21,000 to -10,000, and August down by 29,000, from +162,000 to +133,000 [S001, S004].",
+      "kind": "NUMERIC_DRIFT",
+      "line_no": 9,
+      "message": "Same-unit numeric drift (draft '60,000' [60000 count] vs [S004:L7] '+63,000' [63000 count]).",
+      "severity": "high",
+      "suggestion": "Reconcile figure with [S004:L7]: \"On August 7, 2026, alongside July's first negative print, the bureau excised 103,000 spring jobs in one stroke: \"The change in total nonfarm payroll employment for May was revised down by 66,000, from +129,000 to +63,000, and the change for June was revised down by 37,000, from +57,000 to +20,000.\"\""
+    },
+    {
+      "details": {
+        "draft_value": "31000",
+        "line_end": 7,
+        "line_start": 7,
+        "sign_flip": false,
+        "source_id": "S004",
+        "source_sha256": "b006737e25d43dcc3aa8be24b8e9d17660f995716b385f83c75e0b62deac7237",
+        "source_value": "37000",
+        "unit": "count"
+      },
+      "excerpt": "In October, I argued here that the bureau's plus-or-minus 122,000 single-month sampling band [S001] could not absolve late-arriving establishment reports after the August 7, 2026 release excised 103,000 jobs from May and June\u2014cutting May by 66,000, from +129,000 to +63,000, and June by 37,000, from +57,000 to +20,000 [S004]\u2014and the October 2, 2026 September Employment Situation release subtracted another 60,000 from July and August, pulling July down by 31,000, from +21,000 to -10,000, and August down by 29,000, from +162,000 to +133,000 [S001, S004].",
+      "kind": "NUMERIC_DRIFT",
+      "line_no": 9,
+      "message": "Same-unit numeric drift (draft '31,000' [31000 count] vs [S004:L7] '37,000' [37000 count]).",
+      "severity": "high",
+      "suggestion": "Reconcile figure with [S004:L7]: \"On August 7, 2026, alongside July's first negative print, the bureau excised 103,000 spring jobs in one stroke: \"The change in total nonfarm payroll employment for May was revised down by 66,000, from +129,000 to +63,000, and the change for June was revised down by 37,000, from +57,000 to +20,000.\"\""
+    },
+    {
+      "details": {
+        "draft_value": "21000",
+        "line_end": 7,
+        "line_start": 7,
+        "sign_flip": false,
+        "source_id": "S004",
+        "source_sha256": "b006737e25d43dcc3aa8be24b8e9d17660f995716b385f83c75e0b62deac7237",
+        "source_value": "20000",
+        "unit": "count"
+      },
+      "excerpt": "In October, I argued here that the bureau's plus-or-minus 122,000 single-month sampling band [S001] could not absolve late-arriving establishment reports after the August 7, 2026 release excised 103,000 jobs from May and June\u2014cutting May by 66,000, from +129,000 to +63,000, and June by 37,000, from +57,000 to +20,000 [S004]\u2014and the October 2, 2026 September Employment Situation release subtracted another 60,000 from July and August, pulling July down by 31,000, from +21,000 to -10,000, and August down by 29,000, from +162,000 to +133,000 [S001, S004].",
+      "kind": "NUMERIC_DRIFT",
+      "line_no": 9,
+      "message": "Same-unit numeric drift (draft '+21,000' [21000 count] vs [S004:L7] '+20,000' [20000 count]).",
+      "severity": "high",
+      "suggestion": "Reconcile figure with [S004:L7]: \"On August 7, 2026, alongside July's first negative print, the bureau excised 103,000 spring jobs in one stroke: \"The change in total nonfarm payroll employment for May was revised down by 66,000, from +129,000 to +63,000, and the change for June was revised down by 37,000, from +57,000 to +20,000.\"\""
+    },
+    {
+      "details": {
+        "draft_value": "-10000",
+        "line_end": 7,
+        "line_start": 7,
+        "sign_flip": true,
+        "source_id": "S004",
+        "source_sha256": "b006737e25d43dcc3aa8be24b8e9d17660f995716b385f83c75e0b62deac7237",
+        "source_value": "7",
+        "unit": "count"
+      },
+      "excerpt": "In October, I argued here that the bureau's plus-or-minus 122,000 single-month sampling band [S001] could not absolve late-arriving establishment reports after the August 7, 2026 release excised 103,000 jobs from May and June\u2014cutting May by 66,000, from +129,000 to +63,000, and June by 37,000, from +57,000 to +20,000 [S004]\u2014and the October 2, 2026 September Employment Situation release subtracted another 60,000 from July and August, pulling July down by 31,000, from +21,000 to -10,000, and August down by 29,000, from +162,000 to +133,000 [S001, S004].",
+      "kind": "NUMERIC_DRIFT",
+      "line_no": 9,
+      "message": "Same-unit numeric drift (SIGN_FLIP: draft '-10,000' [-10000 count] vs [S004:L7] '7' [7 count]).",
+      "severity": "high",
+      "suggestion": "Reconcile figure with [S004:L7]: \"On August 7, 2026, alongside July's first negative print, the bureau excised 103,000 spring jobs in one stroke: \"The change in total nonfarm payroll employment for May was revised down by 66,000, from +129,000 to +63,000, and the change for June was revised down by 37,000, from +57,000 to +20,000.\"\""
+    },
+    {
+      "details": {
+        "draft_value": "29000",
+        "line_end": 7,
+        "line_start": 7,
+        "sign_flip": false,
+        "source_id": "S004",
+        "source_sha256": "b006737e25d43dcc3aa8be24b8e9d17660f995716b385f83c75e0b62deac7237",
+        "source_value": "37000",
+        "unit": "count"
+      },
+      "excerpt": "In October, I argued here that the bureau's plus-or-minus 122,000 single-month sampling band [S001] could not absolve late-arriving establishment reports after the August 7, 2026 release excised 103,000 jobs from May and June\u2014cutting May by 66,000, from +129,000 to +63,000, and June by 37,000, from +57,000 to +20,000 [S004]\u2014and the October 2, 2026 September Employment Situation release subtracted another 60,000 from July and August, pulling July down by 31,000, from +21,000 to -10,000, and August down by 29,000, from +162,000 to +133,000 [S001, S004].",
+      "kind": "NUMERIC_DRIFT",
+      "line_no": 9,
+      "message": "Same-unit numeric drift (draft '29,000' [29000 count] vs [S004:L7] '37,000' [37000 count]).",
+      "severity": "high",
+      "suggestion": "Reconcile figure with [S004:L7]: \"On August 7, 2026, alongside July's first negative print, the bureau excised 103,000 spring jobs in one stroke: \"The change in total nonfarm payroll employment for May was revised down by 66,000, from +129,000 to +63,000, and the change for June was revised down by 37,000, from +57,000 to +20,000.\"\""
+    },
+    {
+      "details": {
+        "draft_value": "162000",
+        "line_end": 7,
+        "line_start": 7,
+        "sign_flip": false,
+        "source_id": "S004",
+        "source_sha256": "b006737e25d43dcc3aa8be24b8e9d17660f995716b385f83c75e0b62deac7237",
+        "source_value": "129000",
+        "unit": "count"
+      },
+      "excerpt": "In October, I argued here that the bureau's plus-or-minus 122,000 single-month sampling band [S001] could not absolve late-arriving establishment reports after the August 7, 2026 release excised 103,000 jobs from May and June\u2014cutting May by 66,000, from +129,000 to +63,000, and June by 37,000, from +57,000 to +20,000 [S004]\u2014and the October 2, 2026 September Employment Situation release subtracted another 60,000 from July and August, pulling July down by 31,000, from +21,000 to -10,000, and August down by 29,000, from +162,000 to +133,000 [S001, S004].",
+      "kind": "NUMERIC_DRIFT",
+      "line_no": 9,
+      "message": "Same-unit numeric drift (draft '+162,000' [162000 count] vs [S004:L7] '+129,000' [129000 count]).",
+      "severity": "high",
+      "suggestion": "Reconcile figure with [S004:L7]: \"On August 7, 2026, alongside July's first negative print, the bureau excised 103,000 spring jobs in one stroke: \"The change in total nonfarm payroll employment for May was revised down by 66,000, from +129,000 to +63,000, and the change for June was revised down by 37,000, from +57,000 to +20,000.\"\""
+    },
+    {
+      "details": {
+        "draft_value": "133000",
+        "line_end": 7,
+        "line_start": 7,
+        "sign_flip": false,
+        "source_id": "S004",
+        "source_sha256": "b006737e25d43dcc3aa8be24b8e9d17660f995716b385f83c75e0b62deac7237",
+        "source_value": "129000",
+        "unit": "count"
+      },
+      "excerpt": "In October, I argued here that the bureau's plus-or-minus 122,000 single-month sampling band [S001] could not absolve late-arriving establishment reports after the August 7, 2026 release excised 103,000 jobs from May and June\u2014cutting May by 66,000, from +129,000 to +63,000, and June by 37,000, from +57,000 to +20,000 [S004]\u2014and the October 2, 2026 September Employment Situation release subtracted another 60,000 from July and August, pulling July down by 31,000, from +21,000 to -10,000, and August down by 29,000, from +162,000 to +133,000 [S001, S004].",
+      "kind": "NUMERIC_DRIFT",
+      "line_no": 9,
+      "message": "Same-unit numeric drift (draft '+133,000' [133000 count] vs [S004:L7] '+129,000' [129000 count]).",
+      "severity": "high",
+      "suggestion": "Reconcile figure with [S004:L7]: \"On August 7, 2026, alongside July's first negative print, the bureau excised 103,000 spring jobs in one stroke: \"The change in total nonfarm payroll employment for May was revised down by 66,000, from +129,000 to +63,000, and the change for June was revised down by 37,000, from +57,000 to +20,000.\"\""
+    },
+    {
+      "details": {
+        "draft_value": "6",
+        "line_end": 148,
+        "line_start": 147,
+        "sign_flip": false,
+        "source_id": "S003",
+        "source_sha256": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b",
+        "source_value": "29000",
+        "unit": "count"
+      },
+      "excerpt": "On November 6, 2026, the October Employment Situation release broke my thesis in half, revising August up by 53,000, from +133,000 to +186,000\u2014clearing the +122,000 threshold by 64,000\u2014and revising September up by 31,000, from +29,000 to +60,000, clearing my 30,000-job bar by an exact 1,000-job margin [S003, S004].",
+      "kind": "NUMERIC_DRIFT",
+      "line_no": 9,
+      "message": "Same-unit numeric drift (draft '6' [6 count] vs [S003:L147] '+29,000' [29000 count]).",
+      "severity": "high",
+      "suggestion": "Reconcile figure with [S003:L147]: \"The change in total nonfarm payroll employment for August was revised up by 53,000, from +133,000 to +186,000, and the change for September was revised up by 31,000, from +29,000 to +60,000.\""
+    },
+    {
+      "details": {
+        "draft_value": "122000",
+        "line_end": 148,
+        "line_start": 147,
+        "sign_flip": false,
+        "source_id": "S003",
+        "source_sha256": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b",
+        "source_value": "133000",
+        "unit": "count"
+      },
+      "excerpt": "On November 6, 2026, the October Employment Situation release broke my thesis in half, revising August up by 53,000, from +133,000 to +186,000\u2014clearing the +122,000 threshold by 64,000\u2014and revising September up by 31,000, from +29,000 to +60,000, clearing my 30,000-job bar by an exact 1,000-job margin [S003, S004].",
+      "kind": "NUMERIC_DRIFT",
+      "line_no": 9,
+      "message": "Same-unit numeric drift (draft '+122,000' [122000 count] vs [S003:L147] '+133,000' [133000 count]).",
+      "severity": "high",
+      "suggestion": "Reconcile figure with [S003:L147]: \"The change in total nonfarm payroll employment for August was revised up by 53,000, from +133,000 to +186,000, and the change for September was revised up by 31,000, from +29,000 to +60,000.\""
+    },
+    {
+      "details": {
+        "draft_value": "64000",
+        "line_end": 148,
+        "line_start": 147,
+        "sign_flip": false,
+        "source_id": "S003",
+        "source_sha256": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b",
+        "source_value": "60000",
+        "unit": "count"
+      },
+      "excerpt": "On November 6, 2026, the October Employment Situation release broke my thesis in half, revising August up by 53,000, from +133,000 to +186,000\u2014clearing the +122,000 threshold by 64,000\u2014and revising September up by 31,000, from +29,000 to +60,000, clearing my 30,000-job bar by an exact 1,000-job margin [S003, S004].",
+      "kind": "NUMERIC_DRIFT",
+      "line_no": 9,
+      "message": "Same-unit numeric drift (draft '64,000' [64000 count] vs [S003:L147] '+60,000' [60000 count]).",
+      "severity": "high",
+      "suggestion": "Reconcile figure with [S003:L147]: \"The change in total nonfarm payroll employment for August was revised up by 53,000, from +133,000 to +186,000, and the change for September was revised up by 31,000, from +29,000 to +60,000.\""
+    },
+    {
+      "details": {
+        "draft_value": "30000",
+        "line_end": 148,
+        "line_start": 147,
+        "sign_flip": false,
+        "source_id": "S003",
+        "source_sha256": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b",
+        "source_value": "31000",
+        "unit": "count"
+      },
+      "excerpt": "On November 6, 2026, the October Employment Situation release broke my thesis in half, revising August up by 53,000, from +133,000 to +186,000\u2014clearing the +122,000 threshold by 64,000\u2014and revising September up by 31,000, from +29,000 to +60,000, clearing my 30,000-job bar by an exact 1,000-job margin [S003, S004].",
+      "kind": "NUMERIC_DRIFT",
+      "line_no": 9,
+      "message": "Same-unit numeric drift (draft '30,000' [30000 count] vs [S003:L147] '31,000' [31000 count]).",
+      "severity": "high",
+      "suggestion": "Reconcile figure with [S003:L147]: \"The change in total nonfarm payroll employment for August was revised up by 53,000, from +133,000 to +186,000, and the change for September was revised up by 31,000, from +29,000 to +60,000.\""
+    },
+    {
+      "details": {
+        "draft_value": "1000",
+        "line_end": 148,
+        "line_start": 147,
+        "sign_flip": false,
+        "source_id": "S003",
+        "source_sha256": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b",
+        "source_value": "29000",
+        "unit": "count"
+      },
+      "excerpt": "On November 6, 2026, the October Employment Situation release broke my thesis in half, revising August up by 53,000, from +133,000 to +186,000\u2014clearing the +122,000 threshold by 64,000\u2014and revising September up by 31,000, from +29,000 to +60,000, clearing my 30,000-job bar by an exact 1,000-job margin [S003, S004].",
+      "kind": "NUMERIC_DRIFT",
+      "line_no": 9,
+      "message": "Same-unit numeric drift (draft '1,000' [1000 count] vs [S003:L147] '+29,000' [29000 count]).",
+      "severity": "high",
+      "suggestion": "Reconcile figure with [S003:L147]: \"The change in total nonfarm payroll employment for August was revised up by 53,000, from +133,000 to +186,000, and the change for September was revised up by 31,000, from +29,000 to +60,000.\""
+    },
+    {
+      "details": {
+        "draft_value": "103000",
+        "line_end": 150,
+        "line_start": 148,
+        "sign_flip": false,
+        "source_id": "S003",
+        "source_sha256": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b",
+        "source_value": "84000",
+        "unit": "count"
+      },
+      "excerpt": "Late-filing respondents in the Current Employment Statistics sample do not systematically subtract jobs; across those three consecutive releases covering May through September, their revisions swung down by 103,000, down by 60,000, and then up by 84,000 [S001, S003, S004].",
+      "kind": "NUMERIC_DRIFT",
+      "line_no": 9,
+      "message": "Same-unit numeric drift (draft '103,000' [103000 count] vs [S003:L148] '84,000' [84000 count]).",
+      "severity": "high",
+      "suggestion": "Reconcile figure with [S003:L148]: \"With these revisions, employment in August and September combined is 84,000 higher than previously reported.\""
+    },
+    {
+      "details": {
+        "draft_value": "60000",
+        "line_end": 150,
+        "line_start": 148,
+        "sign_flip": false,
+        "source_id": "S003",
+        "source_sha256": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b",
+        "source_value": "84000",
+        "unit": "count"
+      },
+      "excerpt": "Late-filing respondents in the Current Employment Statistics sample do not systematically subtract jobs; across those three consecutive releases covering May through September, their revisions swung down by 103,000, down by 60,000, and then up by 84,000 [S001, S003, S004].",
+      "kind": "NUMERIC_DRIFT",
+      "line_no": 9,
+      "message": "Same-unit numeric drift (draft '60,000' [60000 count] vs [S003:L148] '84,000' [84000 count]).",
+      "severity": "high",
+      "suggestion": "Reconcile figure with [S003:L148]: \"With these revisions, employment in August and September combined is 84,000 higher than previously reported.\""
+    },
+    {
+      "details": {
+        "consecutive_long_sentences": 3,
+        "paragraph": 3
+      },
+      "excerpt": "On November 6, 2026, the October Employment Situation release broke my thesis in half, revising August up by 53,000, from +133,000 to +186,0",
+      "kind": "RHYTHM_MONOTONY",
+      "line_no": 9,
+      "message": "Paragraph 3 has >=3 consecutive sentences over 30 words; vary sentence length with a crisp short sentence (<=10 words).",
+      "severity": "low",
+      "suggestion": "Break one long sentence into two and insert a punchy <=10-word beat."
+    },
+    {
+      "details": {
+        "draft_value": "6",
+        "line_end": 974,
+        "line_start": 969,
+        "sign_flip": false,
+        "source_id": "S001",
+        "source_sha256": "fe453ca98eff19c8c4abeb72a4ccb4a03077364ee769ae5ed8368fbaa7c2dd56",
+        "source_value": "90",
+        "unit": "count"
+      },
+      "excerpt": "Even inside the November 6 release, September's upwardly revised +60,000 gain sits well inside the establishment survey's plus-or-minus 122,000 monthly confidence interval [S003], private nonfarm workweeks stayed flat at 34.4 hours in both September and October [S001, S003], and the household survey unemployment rate stood at 4.2 percent in September and 4.1 percent in October [S001, S003].",
+      "kind": "NUMERIC_DRIFT",
+      "line_no": 11,
+      "message": "Same-unit numeric drift (draft '6' [6 count] vs [S001:L969] '90' [90 count]).",
+      "severity": "high",
+      "suggestion": "Reconcile figure with [S001:L969]: \"At an unemployment rate of around 6.0 percent, the 90-percent confidence interval for the monthly change in unemployment as measured by the household survey is about +/- 425,000, and for the monthly change in the unemployment rate it is about +/- 0.3 percentage point.\""
+    },
+    {
+      "details": {
+        "draft_value": "60000",
+        "line_end": 974,
+        "line_start": 969,
+        "sign_flip": false,
+        "source_id": "S001",
+        "source_sha256": "fe453ca98eff19c8c4abeb72a4ccb4a03077364ee769ae5ed8368fbaa7c2dd56",
+        "source_value": "90",
+        "unit": "count"
+      },
+      "excerpt": "Even inside the November 6 release, September's upwardly revised +60,000 gain sits well inside the establishment survey's plus-or-minus 122,000 monthly confidence interval [S003], private nonfarm workweeks stayed flat at 34.4 hours in both September and October [S001, S003], and the household survey unemployment rate stood at 4.2 percent in September and 4.1 percent in October [S001, S003].",
+      "kind": "NUMERIC_DRIFT",
+      "line_no": 11,
+      "message": "Same-unit numeric drift (draft '+60,000' [60000 count] vs [S001:L969] '90' [90 count]).",
+      "severity": "high",
+      "suggestion": "Reconcile figure with [S001:L969]: \"At an unemployment rate of around 6.0 percent, the 90-percent confidence interval for the monthly change in unemployment as measured by the household survey is about +/- 425,000, and for the monthly change in the unemployment rate it is about +/- 0.3 percentage point.\""
+    },
+    {
+      "details": {
+        "draft_value": "-122000",
+        "line_end": 974,
+        "line_start": 969,
+        "sign_flip": true,
+        "source_id": "S001",
+        "source_sha256": "fe453ca98eff19c8c4abeb72a4ccb4a03077364ee769ae5ed8368fbaa7c2dd56",
+        "source_value": "90",
+        "unit": "count"
+      },
+      "excerpt": "Even inside the November 6 release, September's upwardly revised +60,000 gain sits well inside the establishment survey's plus-or-minus 122,000 monthly confidence interval [S003], private nonfarm workweeks stayed flat at 34.4 hours in both September and October [S001, S003], and the household survey unemployment rate stood at 4.2 percent in September and 4.1 percent in October [S001, S003].",
+      "kind": "NUMERIC_DRIFT",
+      "line_no": 11,
+      "message": "Same-unit numeric drift (SIGN_FLIP: draft '122,000' [-122000 count] vs [S001:L969] '90' [90 count]).",
+      "severity": "high",
+      "suggestion": "Reconcile figure with [S001:L969]: \"At an unemployment rate of around 6.0 percent, the 90-percent confidence interval for the monthly change in unemployment as measured by the household survey is about +/- 425,000, and for the monthly change in the unemployment rate it is about +/- 0.3 percentage point.\""
+    },
+    {
+      "details": {
+        "draft_value": "4.2",
+        "line_end": 974,
+        "line_start": 969,
+        "sign_flip": false,
+        "source_id": "S001",
+        "source_sha256": "fe453ca98eff19c8c4abeb72a4ccb4a03077364ee769ae5ed8368fbaa7c2dd56",
+        "source_value": "6.0",
+        "unit": "%"
+      },
+      "excerpt": "Even inside the November 6 release, September's upwardly revised +60,000 gain sits well inside the establishment survey's plus-or-minus 122,000 monthly confidence interval [S003], private nonfarm workweeks stayed flat at 34.4 hours in both September and October [S001, S003], and the household survey unemployment rate stood at 4.2 percent in September and 4.1 percent in October [S001, S003].",
+      "kind": "NUMERIC_DRIFT",
+      "line_no": 11,
+      "message": "Same-unit numeric drift (draft '4.2 percent' [4.2 %] vs [S001:L969] '6.0 percent' [6.0 %]).",
+      "severity": "high",
+      "suggestion": "Reconcile figure with [S001:L969]: \"At an unemployment rate of around 6.0 percent, the 90-percent confidence interval for the monthly change in unemployment as measured by the household survey is about +/- 425,000, and for the monthly change in the unemployment rate it is about +/- 0.3 percentage point.\""
+    },
+    {
+      "details": {
+        "draft_value": "4.1",
+        "line_end": 974,
+        "line_start": 969,
+        "sign_flip": false,
+        "source_id": "S001",
+        "source_sha256": "fe453ca98eff19c8c4abeb72a4ccb4a03077364ee769ae5ed8368fbaa7c2dd56",
+        "source_value": "6.0",
+        "unit": "%"
+      },
+      "excerpt": "Even inside the November 6 release, September's upwardly revised +60,000 gain sits well inside the establishment survey's plus-or-minus 122,000 monthly confidence interval [S003], private nonfarm workweeks stayed flat at 34.4 hours in both September and October [S001, S003], and the household survey unemployment rate stood at 4.2 percent in September and 4.1 percent in October [S001, S003].",
+      "kind": "NUMERIC_DRIFT",
+      "line_no": 11,
+      "message": "Same-unit numeric drift (draft '4.1 percent' [4.1 %] vs [S001:L969] '6.0 percent' [6.0 %]).",
+      "severity": "high",
+      "suggestion": "Reconcile figure with [S001:L969]: \"At an unemployment rate of around 6.0 percent, the 90-percent confidence interval for the monthly change in unemployment as measured by the household survey is about +/- 425,000, and for the monthly change in the unemployment rate it is about +/- 0.3 percentage point.\""
+    },
+    {
+      "details": {
+        "draft_value": "-79000",
+        "line_end": 9,
+        "line_start": 8,
+        "sign_flip": false,
+        "source_id": "S002",
+        "source_sha256": "1a6c46a546e4affe7e47981b651b953cb790b3a6130831fda98889b5ac390c6c",
+        "source_value": "-178000",
+        "unit": "count"
+      },
+      "excerpt": "While total nonfarm employment showed a preliminary March 2026 benchmark revision of -79,000 (-0.1 percent), total private employment required a preliminary downward revision of -178,000 (-0.1 percent)\u2014meaning an offsetting +99,000 government discrepancy cushioned the total nonfarm headline\u2014including -96,000 (-0.3 percent) in private education and health services [S002].",
       "kind": "NUMERIC_DRIFT",
       "line_no": 11,
       "message": "Same-unit numeric drift (draft '-79,000' [-79000 count] vs [S002:L8] '-178,000' [-178000 count]).",
@@ -586,29 +583,105 @@
     },
     {
       "details": {
+        "draft_value": "99000",
+        "line_end": 9,
+        "line_start": 8,
+        "sign_flip": true,
+        "source_id": "S002",
+        "source_sha256": "1a6c46a546e4affe7e47981b651b953cb790b3a6130831fda98889b5ac390c6c",
+        "source_value": "-178000",
+        "unit": "count"
+      },
+      "excerpt": "While total nonfarm employment showed a preliminary March 2026 benchmark revision of -79,000 (-0.1 percent), total private employment required a preliminary downward revision of -178,000 (-0.1 percent)\u2014meaning an offsetting +99,000 government discrepancy cushioned the total nonfarm headline\u2014including -96,000 (-0.3 percent) in private education and health services [S002].",
+      "kind": "NUMERIC_DRIFT",
+      "line_no": 11,
+      "message": "Same-unit numeric drift (SIGN_FLIP: draft '+99,000' [99000 count] vs [S002:L8] '-178,000' [-178000 count]).",
+      "severity": "high",
+      "suggestion": "Reconcile figure with [S002:L8]: \"The preliminary benchmark revision for total private employment was -178,000 (-0.1 percent).\""
+    },
+    {
+      "details": {
+        "draft_value": "-96000",
+        "line_end": 9,
+        "line_start": 8,
+        "sign_flip": false,
+        "source_id": "S002",
+        "source_sha256": "1a6c46a546e4affe7e47981b651b953cb790b3a6130831fda98889b5ac390c6c",
+        "source_value": "-178000",
+        "unit": "count"
+      },
+      "excerpt": "While total nonfarm employment showed a preliminary March 2026 benchmark revision of -79,000 (-0.1 percent), total private employment required a preliminary downward revision of -178,000 (-0.1 percent)\u2014meaning an offsetting +99,000 government discrepancy cushioned the total nonfarm headline\u2014including -96,000 (-0.3 percent) in private education and health services [S002].",
+      "kind": "NUMERIC_DRIFT",
+      "line_no": 11,
+      "message": "Same-unit numeric drift (draft '-96,000' [-96000 count] vs [S002:L8] '-178,000' [-178000 count]).",
+      "severity": "high",
+      "suggestion": "Reconcile figure with [S002:L8]: \"The preliminary benchmark revision for total private employment was -178,000 (-0.1 percent).\""
+    },
+    {
+      "details": {
+        "draft_value": "-0.3",
+        "line_end": 9,
+        "line_start": 8,
+        "sign_flip": false,
+        "source_id": "S002",
+        "source_sha256": "1a6c46a546e4affe7e47981b651b953cb790b3a6130831fda98889b5ac390c6c",
+        "source_value": "-0.1",
+        "unit": "%"
+      },
+      "excerpt": "While total nonfarm employment showed a preliminary March 2026 benchmark revision of -79,000 (-0.1 percent), total private employment required a preliminary downward revision of -178,000 (-0.1 percent)\u2014meaning an offsetting +99,000 government discrepancy cushioned the total nonfarm headline\u2014including -96,000 (-0.3 percent) in private education and health services [S002].",
+      "kind": "NUMERIC_DRIFT",
+      "line_no": 11,
+      "message": "Same-unit numeric drift (draft '-0.3 percent' [-0.3 %] vs [S002:L8] '-0.1 percent' [-0.1 %]).",
+      "severity": "high",
+      "suggestion": "Reconcile figure with [S002:L8]: \"The preliminary benchmark revision for total private employment was -178,000 (-0.1 percent).\""
+    },
+    {
+      "details": {
+        "draft_value": "10",
+        "line_end": 116,
+        "line_start": 115,
+        "sign_flip": false,
+        "source_id": "S001",
+        "source_sha256": "fe453ca98eff19c8c4abeb72a4ccb4a03077364ee769ae5ed8368fbaa7c2dd56",
+        "source_value": "7",
+        "unit": "count"
+      },
+      "excerpt": "Minimalists invoke the 0.2 percent 10-year absolute average nonfarm revision to dismiss that gap [S002], yet their own rule treats unadjusted survey levels as settled truth while 178,000 private-sector jobs sit missing from the March 2026 baseline [S002].",
+      "kind": "NUMERIC_DRIFT",
+      "line_no": 11,
+      "message": "Same-unit numeric drift (draft '10' [10 count] vs [S001:L115] '7' [7 count]).",
+      "severity": "high",
+      "suggestion": "Reconcile figure with [S001:L115]: \"In September, average hourly earnings of private-sector production and nonsupervisory employees rose by 7 cents, or 0.2 percent, to $32.60.\""
+    },
+    {
+      "details": {
+        "draft_value": "178000",
+        "line_end": 116,
+        "line_start": 115,
+        "sign_flip": false,
+        "source_id": "S001",
+        "source_sha256": "fe453ca98eff19c8c4abeb72a4ccb4a03077364ee769ae5ed8368fbaa7c2dd56",
+        "source_value": "7",
+        "unit": "count"
+      },
+      "excerpt": "Minimalists invoke the 0.2 percent 10-year absolute average nonfarm revision to dismiss that gap [S002], yet their own rule treats unadjusted survey levels as settled truth while 178,000 private-sector jobs sit missing from the March 2026 baseline [S002].",
+      "kind": "NUMERIC_DRIFT",
+      "line_no": 11,
+      "message": "Same-unit numeric drift (draft '178,000' [178000 count] vs [S001:L115] '7' [7 count]).",
+      "severity": "high",
+      "suggestion": "Reconcile figure with [S001:L115]: \"In September, average hourly earnings of private-sector production and nonsupervisory employees rose by 7 cents, or 0.2 percent, to $32.60.\""
+    },
+    {
+      "details": {
         "consecutive_long_sentences": 3,
         "paragraph": 4
       },
-      "excerpt": "Look closer at where October's beat came from: professional and business services jumped by 70,000 against a 15,000 prior 12-month monthly a",
+      "excerpt": "Minimalists invoke the 0.2 percent 10-year absolute average nonfarm revision to dismiss that gap [S002], yet their own rule treats unadjuste",
       "kind": "RHYTHM_MONOTONY",
       "line_no": 11,
       "message": "Paragraph 4 has >=3 consecutive sentences over 30 words; vary sentence length with a crisp short sentence (<=10 words).",
       "severity": "low",
       "suggestion": "Break one long sentence into two and insert a punchy <=10-word beat."
-    },
-    {
-      "details": {
-        "has_deadline": false,
-        "hinge": "every structural boundary",
-        "quantifier": "every",
-        "target": "structural boundary"
-      },
-      "excerpt": "What dies with that thesis is the claim that tardy respondents lean in one direction; what survives is every structural boundary in the bureau's own ledger that Wall Street's 249,000-job headline celebration leaves out [S006].",
-      "kind": "SCOPE_HINGE",
-      "line_no": 11,
-      "message": "Universal scope hinge 'every structural boundary' \u2014 one exception overturns this sentence.",
-      "severity": "medium",
-      "suggestion": "Verify whether 'every' literally holds for every structural boundary, name the exception/denominator, or narrow the quantifier."
     },
     {
       "details": {
@@ -621,70 +694,20 @@
         "source_value": "2",
         "unit": "count"
       },
-      "excerpt": "In the technical note to the November 6 release, the bureau repeats its completion rule verbatim: \"It is only after two successive revisions to a monthly estimate, when nearly all sample reports have been received, that the estimate is considered final.\" [S003]",
+      "excerpt": "Read the bureau's rules in the November 6 technical note together and watch how the accounting works.",
       "kind": "NUMERIC_DRIFT",
       "line_no": 13,
       "message": "Same-unit numeric drift (draft '6' [6 count] vs [S004:L11] '2' [2 count]).",
       "severity": "high",
       "suggestion": "Reconcile figure with [S004:L11]: \"Test that claim against the bureau's own completion rule in the October 2 technical note: \"It is only after two successive revisions to a monthly estimate, when nearly all sample reports have been received, that the estimate is considered final.\"\""
-    },
-    {
-      "details": {
-        "draft_value": "66000",
-        "line_end": 17,
-        "line_start": 17,
-        "sign_flip": false,
-        "source_id": "S004",
-        "source_sha256": "b006737e25d43dcc3aa8be24b8e9d17660f995716b385f83c75e0b62deac7237",
-        "source_value": "11000",
-        "unit": "count"
-      },
-      "excerpt": "Treating October's first print as settled truth repeats the exact mistake consensus bulls made on May's initial +129,000 print before subsequent revisions cut it by 66,000 to +63,000 [S004].",
-      "kind": "NUMERIC_DRIFT",
-      "line_no": 13,
-      "message": "Same-unit numeric drift (draft '66,000' [66000 count] vs [S004:L17] '11,000' [11000 count]).",
-      "severity": "high",
-      "suggestion": "Reconcile figure with [S004:L17]: \"Until late-filing employers stop subtracting jobs from the first print, treat August's 11,000-job margin of significance with the same skepticism May's +129,000 deserved on the morning it was published.\""
-    },
-    {
-      "details": {
-        "draft_value": "63000",
-        "line_end": 17,
-        "line_start": 17,
-        "sign_flip": false,
-        "source_id": "S004",
-        "source_sha256": "b006737e25d43dcc3aa8be24b8e9d17660f995716b385f83c75e0b62deac7237",
-        "source_value": "11000",
-        "unit": "count"
-      },
-      "excerpt": "Treating October's first print as settled truth repeats the exact mistake consensus bulls made on May's initial +129,000 print before subsequent revisions cut it by 66,000 to +63,000 [S004].",
-      "kind": "NUMERIC_DRIFT",
-      "line_no": 13,
-      "message": "Same-unit numeric drift (draft '+63,000' [63000 count] vs [S004:L17] '11,000' [11000 count]).",
-      "severity": "high",
-      "suggestion": "Reconcile figure with [S004:L17]: \"Until late-filing employers stop subtracting jobs from the first print, treat August's 11,000-job margin of significance with the same skepticism May's +129,000 deserved on the morning it was published.\""
-    },
-    {
-      "details": {
-        "has_deadline": false,
-        "hinge": "zero revisions",
-        "quantifier": "zero",
-        "target": "revisions"
-      },
-      "excerpt": "Under that rule, August's +186,000 is now sample-final; September's +60,000 is half-baked with one pass left, and October's +165,000 has survived zero revisions [S003].",
-      "kind": "SCOPE_HINGE",
-      "line_no": 13,
-      "message": "Universal scope hinge 'zero revisions' \u2014 one exception overturns this sentence.",
-      "severity": "medium",
-      "suggestion": "Verify whether 'zero' literally holds for every revisions, name the exception/denominator, or narrow the quantifier."
     }
   ],
   "html_path": "/tmp/eb-m14b/examples/showcase/06-bls-dissent-correction/redline.html",
   "learned_hard_blocks": [],
-  "lock_head_sha256": "51fa106c497b0040198b766da36427ee33d5dc161769b1c86a8f27972ef2f75f",
+  "lock_head_sha256": "cb4cf09d8dc0a4f78995de7831c14ac8ec31f5581f589b29baf800f7170eccef",
   "lock_path": "/tmp/eb-m14b/examples/showcase/06-bls-dissent-correction/draft.claims.lock",
-  "lock_seal_sha256": "22ee938ff426b840be9804ded5d2785e37526fe868ad97843e4df7dcd5ded64b",
-  "locked_claims_count": 28,
+  "lock_seal_sha256": "a88f7e5d08be83f34dcd729da73cff833a91ef5801b5729a5ec0fab535b0bf03",
+  "locked_claims_count": 30,
   "ok": true,
   "recorded_lessons": [],
   "sources": {
@@ -698,20 +721,20 @@
     "line_end": 7,
     "line_start": 7,
     "rel_path": "04_standing_dissent_flagship_05_oct02_2026.md",
-    "score": 168.714,
+    "score": 190.99,
     "source_id": "S004",
     "source_sha256": "b006737e25d43dcc3aa8be24b8e9d17660f995716b385f83c75e0b62deac7237",
     "text": "On August 7, 2026, alongside July's first negative print, the bureau excised 103,000 spring jobs in one stroke: \"The change in total nonfarm payroll employment for May was revised down by 66,000, from +129,000 to +63,000, and the change for June was revised down by 37,000, from +57,000 to +20,000.\""
   },
   "verified_quotes": [
     {
-      "line_end": 148,
-      "line_no": 9,
-      "line_start": 147,
-      "quote": "The change in total nonfarm payroll employment for August was revised up by 53,000, from +133,000 to +186,000, and the change for September was revised up by 31,000, from +29,000 to +60,000.",
-      "source_id": "S003",
-      "source_sha256": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b",
-      "source_text": "The change in total nonfarm payroll employment for August was revised up by 53,000, from +133,000 to +186,000, and the change for September was revised up by 31,000, from +29,000 to +60,000.",
+      "line_end": 11,
+      "line_no": 7,
+      "line_start": 11,
+      "quote": "All three of these estimates now indicate significant labor market strength.",
+      "source_id": "S005",
+      "source_sha256": "008cb3d85729dc18273d10283d2fbf2dd92028c3aebdfe59f09a4850b801a0ea",
+      "source_text": "The August estimate grew by 53,000, and the September estimate increased by 31,000. All three of these estimates now indicate significant labor market strength.",
       "status": "QUOTE_VERIFIED"
     },
     {
@@ -732,6 +755,16 @@
       "source_id": "S001",
       "source_sha256": "fe453ca98eff19c8c4abeb72a4ccb4a03077364ee769ae5ed8368fbaa7c2dd56",
       "source_text": "To correct for this systematic underestimation of employment growth, an estimation procedure with two components is used to account for business births. The first component excludes employment losses from business deaths from sample-based estimation in order to offset the missing employment gains from business births.",
+      "status": "QUOTE_VERIFIED"
+    },
+    {
+      "line_end": 1029,
+      "line_no": 13,
+      "line_start": 1022,
+      "quote": "The difference between the March sample-based employment estimates and the March universe counts is known as a benchmark revision, and serves as a rough proxy for total survey error.",
+      "source_id": "S001",
+      "source_sha256": "fe453ca98eff19c8c4abeb72a4ccb4a03077364ee769ae5ed8368fbaa7c2dd56",
+      "source_text": "The sample-based estimates from the establishment survey are adjusted once a year (on a lagged basis) to universe counts of payroll employment obtained from administrative records of the unemployment insurance program. The difference between the March sample-based employment estimates and the March universe counts is known as a benchmark revision, and serves as a rough proxy for total survey error.",
       "status": "QUOTE_VERIFIED"
     },
     {

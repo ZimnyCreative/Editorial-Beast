@@ -1,34 +1,34 @@
 # Standalone Cross-Lab Blind Cold-Read — Flagship #6
 
-- **Subject Essay:** `examples/showcase/06-bls-dissent-correction/draft.md` (*Late-Reporting Drift Lost the Bet; the Uncounted Ledger Did Not*)
-- **Subject `draft.md` SHA-256:** `ba59b6707134088a76395df876f10e3d86ba05a330af20e76efb4bccb6320c61`
+- **Subject Essay:** `examples/showcase/06-bls-dissent-correction/draft.md` (*Late Filers Acquitted the Sample, Not the Baseline*)
+- **Subject `draft.md` SHA-256:** `5eb8696a3e9c761ddada6608f6a9b32ac4ce720fd366b30659a4fb385c903326`
 - **Reviewer:** Standalone Anthropic `claude-sonnet-5-5` (`--effort high`, `--mode judge --kind judgment`, tool-free blind read stripped of `PRIVATE DRAFT` banner and `Sources & Provenance` footer)
-- **Transcript SHA-256:** `2d7926fd9269a83e935f4258267ff1ff66b714260eee8a4c54b8018db9d6133b`
-- **Date (UTC):** `2026-11-29T08:35:47Z`
+- **Transcript SHA-256:** `4f1af1a0cc1be63b8d71bb549d28695242a433b65b60d9b7a51f1a5efbf01b33`
+- **Date (UTC):** `2026-11-29T09:01:26Z`
 
 ## Blind Cold-Read Scorecard
 
 | Axis | Score |
 | --- | --- |
-| 1. Opening Hook & Clarity | **3.5 / 10** |
-| 2. Polemical Voice & Cadence | **5.0 / 10** |
-| 3. Intellectual Honesty & Steelmanning (Retraction Discipline) | **5.5 / 10** |
-| 4. Analytical Rigor & Precision | **4.0 / 10** |
+| 1. Opening Hook & Clarity | **5.0 / 10** |
+| 2. Polemical Voice & Cadence | **5.5 / 10** |
+| 3. Intellectual Honesty & Steelmanning | **5.5 / 10** |
+| 4. Analytical Rigor & Precision | **3.5 / 10** |
 | **5. Overall Cold-Read Score** | **4.5 / 10** |
 
 ## Verbatim Reviewer Notes
 
-**Strengths:** The column publishes its losing terms, says "I retract it" without hedging, and offers a new test with dates and thresholds. The distinction between sample-final and benchmarked data is worth making, as is the gap between the total and private benchmark figures. "A bet is a bet" and "acquits the monthly mailbag… while convicting the first print" show a real columnist's voice. The main sums check out: 53 + 31 = 84; 165 + 84 = 249; −103 − 60 + 84 = −79; and 178 is more than twice 79.
+**Strengths:** The best move is an open retraction. You state the earlier test, report that it failed, withdraw the thesis, and admit that September cleared by only 1,000 jobs. The main revision arithmetic adds up: 165 + 84 = 249, the May–August changes reconcile, and the –79/–178/+99 benchmark split works. Separating sample completion from reconciliation to administrative counts is a worthwhile idea. "Sample finality arrives in sixty days; universe truth waits until winter" is a memorable line, although its timing is wrong for the months at issue.
 
-**Criticisms:** The prose is badly overloaded. The first body sentence runs through the payroll print, consensus and revisions, and the next crams in the benchmark and unnamed commentary before the reader learns what the bet was. The retraction says both bars were cleared "with room to spare," but September cleared its bar by only 1,000. The retraction then overreaches: one release can trigger a wager without showing that "bidirectional sample static has replaced" directional drift. The rebuttal also fails to connect. A March 2026 benchmark gap does not show that October's gain is a spike, and a 70,000 rise in professional and business services warrants scrutiny but does not establish one. The new wager inherits this confusion and stacks so many conditions that it looks built to make concession difficult.
+**Criticisms:** The surviving thesis rests on a calendar error. A March 2026 benchmark published in February 2027 cannot reconcile August–October hiring to universe counts. The piece also calls the autumn sample complete when, among those months, only August is final. It dismisses the minimalists' best objection, that the benchmark window closed before autumn, without answering it. A 178,000 preliminary gap at March says nothing by itself about the size or direction of autumn error. The "minimalists" are unnamed, and the claim that they treat survey levels as "settled truth" goes beyond the position you give them. The opening is badly overloaded, with a first body sentence that is nearly unreadable. Later paragraphs read like a technical memo with periodic slogans. I would not run this without a structural rewrite.
 
-**Flags:**
-- **Margin:** August cleared +122,000 by 64,000. September's +31,000 revision cleared the 30,000 minimum by just 1,000 ("with room to spare" overstates September's margin).
-- **Selective revision tally:** The −79,000 sum covers the August 7, October 2, and November 6 releases but skips the early-September release.
-- **Missing offset:** Total benchmark revision of −79,000 against private revision of −178,000 implies government at +99,000; leaving this out is a notable omission.
-- **Birth-death & seasonal factors:** Quoting only the "first component" omits the modeled net birth-death forecast; monthly revisions also combine additional sample reports with recalculated seasonal adjustment factors.
-- **Wager logic & style:** The ±30,000 band means an upward +31,000 revision to October would also miss the band; bracketed `[S00x]` codes and long opening sentences read heavily in print prose.
+## Key Flagged Slips (Summarized from Blind Critique)
+
+- **"Three consecutive releases" (`draft.md:9`):** Lists August 7, October 2, and November 6 as "consecutive," omitting the early-September release (`S004:L7` notes +11k June / +44k July on Sept 4).
+- **Benchmark window vs. autumn sample:** The March 2026 final benchmark (due Feb 2027) covers March 2025–March 2026; autumn 2026 universe reconciliation awaits subsequent QCEW quarterly counts and the March 2027 benchmark.
+- **Bundled revision causes & completion:** Monthly revisions combine late establishment reports and recalculated seasonal adjustment factors; September has undergone one revision and October none.
+- **Copy & attribution:** Bracketed `[S00x]` codes, long opening sentences, and "178,000 private-sector jobs sit missing" (better phrased as a preliminary downward revision / sample overcount) reflect unedited automated galley prose rather than human-edited print copy.
 
 ## Editorial Transparency Disclosure
 
-We publish this blind cross-lab review verbatim alongside the sealed `50/50` live `gemini-4-carbon` galley (`$0.1954`, 4 LLM calls, `0` automated redline repeats, `"0.2 percent absolute average"` preserved verbatim) rather than cherry-picking or hand-editing model output: every arithmetic sum and primary source citation checks out against the corpus (including fixing a dot-leader ASCII table parser bug in `frontier/corpus.py` discovered during review), while the blind review honestly surfaces the remaining gap between automated copy-desk gates and human-editor opinion pacing. Secondary open-web coverage also reports slightly different October 2026 consensus expectations (`~60,000` in Fiscal Lab `S005` vs `70,000` in First Trust `S006`, disclosed in `TRIAL_MANIFEST.json`).
+We publish this blind cross-lab review verbatim alongside the sealed `50/50` live `gemini-4-carbon` galley (`$0.2692`, 5 LLM calls, `0` automated redline repeats, `"0.2 percent absolute average"` preserved verbatim, matching falsifier across `draft.md`, `editorial_memo.md`, and `memory_live/positions.jsonl`) rather than hand-editing model output. As the blind review demonstrates, automated pipeline gates catch verification, citation, and self-learning repeat defects while still leaving genuine human-editor judgment work on macroeconomic framing, pacing, and prose economy—precisely why every packet is stamped `PRIVATE DRAFT — FOR HUMAN EDITORIAL REVIEW ONLY`. Note also that general copy-desk prompt refinements and a dot-leader ASCII table parser fix in `frontier/corpus.py` motivated by cross-lab code review preceded this final live run, and secondary sources report slightly different October 2026 consensus expectations (`~60,000` in `S005` vs `70,000` in `S006`, disclosed in `TRIAL_MANIFEST.json`).

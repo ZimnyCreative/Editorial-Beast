@@ -1,0 +1,850 @@
+{
+  "aug_final_level_sweep": {
+    "as_of_utc": "2026-11-06T18:00:00Z",
+    "flip_boundaries": [
+      {
+        "above_value": "122000",
+        "below_value": "121000",
+        "gap_between_points": "1000",
+        "held_value": "121000",
+        "met_value": "122000",
+        "metric_id": "bls_ces_aug2026_final_level",
+        "threshold": "122000"
+      }
+    ],
+    "predicate_sha256": "52656ee136af319009eb4ea0e9449b065baca190e58773bc782a0a65af8adbaf",
+    "scenarios": [],
+    "sweep": [
+      {
+        "clause_verdict": "NO_NEW_EDITION_HELD",
+        "margin": "-22000",
+        "reason_codes": [
+          "THRESHOLD_NOT_MET"
+        ],
+        "value": "100000",
+        "verdict": "NO_NEW_EDITION_HELD"
+      },
+      {
+        "clause_verdict": "NO_NEW_EDITION_HELD",
+        "margin": "-2000",
+        "reason_codes": [
+          "THRESHOLD_NOT_MET"
+        ],
+        "value": "120000",
+        "verdict": "NO_NEW_EDITION_HELD"
+      },
+      {
+        "clause_verdict": "NO_NEW_EDITION_HELD",
+        "margin": "-1000",
+        "reason_codes": [
+          "THRESHOLD_NOT_MET"
+        ],
+        "value": "121000",
+        "verdict": "NO_NEW_EDITION_HELD"
+      },
+      {
+        "clause_verdict": "FALSIFIER_MET",
+        "margin": "0",
+        "reason_codes": [
+          "THRESHOLD_MET"
+        ],
+        "value": "122000",
+        "verdict": "FALSIFIER_MET"
+      },
+      {
+        "clause_verdict": "FALSIFIER_MET",
+        "margin": "1000",
+        "reason_codes": [
+          "THRESHOLD_MET"
+        ],
+        "value": "123000",
+        "verdict": "FALSIFIER_MET"
+      },
+      {
+        "clause_verdict": "FALSIFIER_MET",
+        "margin": "64000",
+        "reason_codes": [
+          "THRESHOLD_MET"
+        ],
+        "value": "186000",
+        "verdict": "FALSIFIER_MET"
+      }
+    ],
+    "target_metric_id": "bls_ces_aug2026_final_level"
+  },
+  "cost_usd": 0.0,
+  "dissent_quote": "If the next Employment Situation release holds August at or above +122,000 on its second and final monthly sample pass while revising September upward by at least 30,000, the case for systematic late-reporting erosion collapses",
+  "edition_2_closing_arithmetic_audit": {
+    "claims": [
+      {
+        "baseline_source": "prose",
+        "baseline_value": "165000",
+        "checked": true,
+        "claimed_delta": "-85000",
+        "claims_pulse_erasure": true,
+        "delta_scope_periods": [
+          "2026-09",
+          "2026-10"
+        ],
+        "excerpt": "If cumulative subsequent monthly sample-and-seasonal revisions across those two releases subtract at least 85,000 combined total nonfarm jobs from September 2026 and October 2026\u2014erasing the November 6 upward revision pulse and pulling October 2026's final monthly sample print below the prior 12-month average monthly gain of +48,000\u2014even that narrower conclusion collapses.",
+        "target_comparator": "<",
+        "target_period": "2026-10",
+        "target_threshold": "48000"
+      }
+    ],
+    "draft_path": "examples/showcase/06b-bls-dissent-self-learned/draft.md",
+    "draft_sha256": "de319406dcb965870777de5f0e06e2df6a5b75fb2c8496a5a16a7aa6fd54989e",
+    "findings": [
+      {
+        "baseline_value": "165000",
+        "claimed_delta": "-85000",
+        "code": "SIGNED_DELTA_INSUFFICIENT_FOR_TARGET",
+        "excerpt": "If cumulative subsequent monthly sample-and-seasonal revisions across those two releases subtract at least 85,000 combined total nonfarm jobs from September 2026 and October 2026\u2014erasing the November 6 upward revision pulse and pulling October 2026's final monthly sample print below the prior 12-month average monthly gain of +48,000\u2014even that narrower conclusion collapses.",
+        "message": "2026-10: 165000 with a delta of -85000 gives 80000, which is not < 48000; the delta must be at least 118000 downward (required signed delta -118000).",
+        "post_delta_value": "80000",
+        "required_delta": "-118000",
+        "severity": "HIGH",
+        "shortfall": "33000",
+        "target_threshold": "48000"
+      },
+      {
+        "baseline_value": "165000",
+        "claimed_delta": "-85000",
+        "code": "SCOPE_FINALIZED_PERIOD_MISMATCH",
+        "excerpt": "If cumulative subsequent monthly sample-and-seasonal revisions across those two releases subtract at least 85,000 combined total nonfarm jobs from September 2026 and October 2026\u2014erasing the November 6 upward revision pulse and pulling October 2026's final monthly sample print below the prior 12-month average monthly gain of +48,000\u2014even that narrower conclusion collapses.",
+        "message": "2026-10: Claim says revising 2026-09, 2026-10 undoes an earlier pulse covering 2026-08, 2026-09, but it cannot reach: 2026-08 (already finalized, outside the revised periods).",
+        "post_delta_value": null,
+        "required_delta": null,
+        "severity": "MEDIUM",
+        "shortfall": null,
+        "target_threshold": "48000"
+      }
+    ]
+  },
+  "evaluated_at_utc": "2026-11-06T18:00:00Z",
+  "falsifier": {
+    "clauses": [
+      {
+        "baseline_value": "133000",
+        "comparator": ">=",
+        "description": "August 2026 monthly change on its second and final monthly sample pass.",
+        "metric_id": "bls_ces_aug2026_final_level",
+        "required_pass": "second_final_pass",
+        "source_authority_domain": "bls.gov",
+        "threshold": "122000",
+        "unit": "jobs",
+        "window_utc": {
+          "end_utc": "2026-11-30T23:59:59Z",
+          "start_utc": "2026-10-02T12:30:00Z"
+        }
+      },
+      {
+        "baseline_value": "29000",
+        "comparator": ">=",
+        "description": "First monthly revision to the September 2026 change.",
+        "metric_id": "bls_ces_sep2026_first_revision_delta",
+        "required_pass": "first_revision_pass",
+        "source_authority_domain": "bls.gov",
+        "threshold": "30000",
+        "unit": "jobs",
+        "window_utc": {
+          "end_utc": "2026-11-30T23:59:59Z",
+          "start_utc": "2026-10-02T12:30:00Z"
+        }
+      }
+    ],
+    "description": "Closing test of the October 2 standing dissent: both bars must clear for its case to collapse.",
+    "falsifier_id": "flagship-05-oct02-2026-standing-dissent-closing-test",
+    "logic": "AND",
+    "prior_baseline_evidence_sha256": null
+  },
+  "integrity_counterfactuals": {
+    "pre_embargo_timestamp": {
+      "evaluation": {
+        "baseline_value": null,
+        "clause_results": [
+          {
+            "baseline_value": "133000",
+            "clause_results": [],
+            "comparator": ">=",
+            "delta_from_threshold": null,
+            "evaluated_at_utc": "2026-10-02T12:29:59Z",
+            "logic": null,
+            "margin": null,
+            "metric_id": "bls_ces_aug2026_final_level",
+            "observed_value": null,
+            "predicate_sha256": "a222bc99cfb125563080e5fda60f2d98d9abfb83aba3b9e5bdbbfd1615803ad5",
+            "reason_codes": [
+              "PRE_EMBARGO"
+            ],
+            "sha256_evidence": null,
+            "source_authority_domain": "bls.gov",
+            "threshold": "122000",
+            "verdict": "PRE_EMBARGO_PENDING",
+            "window_utc": {
+              "end_utc": "2026-11-30T23:59:59Z",
+              "start_utc": "2026-10-02T12:30:00Z"
+            }
+          },
+          {
+            "baseline_value": "29000",
+            "clause_results": [],
+            "comparator": ">=",
+            "delta_from_threshold": null,
+            "evaluated_at_utc": "2026-10-02T12:29:59Z",
+            "logic": null,
+            "margin": null,
+            "metric_id": "bls_ces_sep2026_first_revision_delta",
+            "observed_value": null,
+            "predicate_sha256": "2bd96ecbd4c54f3d2cb617de1a145927d5f77e366f2dc1e82036d94349de9627",
+            "reason_codes": [
+              "PRE_EMBARGO"
+            ],
+            "sha256_evidence": null,
+            "source_authority_domain": "bls.gov",
+            "threshold": "30000",
+            "verdict": "PRE_EMBARGO_PENDING",
+            "window_utc": {
+              "end_utc": "2026-11-30T23:59:59Z",
+              "start_utc": "2026-10-02T12:30:00Z"
+            }
+          }
+        ],
+        "comparator": null,
+        "delta_from_threshold": null,
+        "evaluated_at_utc": "2026-10-02T12:29:59Z",
+        "falsifier_id": "flagship-05-oct02-2026-standing-dissent-closing-test",
+        "logic": "AND",
+        "margin": null,
+        "observed_value": null,
+        "predicate_sha256": "52656ee136af319009eb4ea0e9449b065baca190e58773bc782a0a65af8adbaf",
+        "reason_codes": [
+          "PRE_EMBARGO"
+        ],
+        "sha256_evidence": null,
+        "source_authority_domain": "bls.gov",
+        "threshold": null,
+        "verdict": "PRE_EMBARGO_PENDING",
+        "window_utc": {
+          "end_utc": "2026-11-30T23:59:59Z",
+          "start_utc": "2026-10-02T12:30:00Z"
+        }
+      },
+      "reason_codes": [
+        "PRE_EMBARGO"
+      ],
+      "verdict": "PRE_EMBARGO_PENDING"
+    },
+    "spoofed_source_domain": {
+      "evaluation": {
+        "baseline_value": null,
+        "clause_results": [
+          {
+            "baseline_value": "133000",
+            "clause_results": [],
+            "comparator": ">=",
+            "delta_from_threshold": null,
+            "evaluated_at_utc": "2026-11-06T18:00:00Z",
+            "logic": null,
+            "margin": null,
+            "metric_id": "bls_ces_aug2026_final_level",
+            "observed_value": null,
+            "predicate_sha256": "a222bc99cfb125563080e5fda60f2d98d9abfb83aba3b9e5bdbbfd1615803ad5",
+            "reason_codes": [
+              "SOURCE_AUTHORITY_MISMATCH"
+            ],
+            "sha256_evidence": null,
+            "source_authority_domain": "bls.gov",
+            "threshold": "122000",
+            "verdict": "DATA_INVALID",
+            "window_utc": {
+              "end_utc": "2026-11-30T23:59:59Z",
+              "start_utc": "2026-10-02T12:30:00Z"
+            }
+          },
+          {
+            "baseline_value": "29000",
+            "clause_results": [],
+            "comparator": ">=",
+            "delta_from_threshold": null,
+            "evaluated_at_utc": "2026-11-06T18:00:00Z",
+            "logic": null,
+            "margin": null,
+            "metric_id": "bls_ces_sep2026_first_revision_delta",
+            "observed_value": null,
+            "predicate_sha256": "2bd96ecbd4c54f3d2cb617de1a145927d5f77e366f2dc1e82036d94349de9627",
+            "reason_codes": [
+              "SOURCE_AUTHORITY_MISMATCH"
+            ],
+            "sha256_evidence": null,
+            "source_authority_domain": "bls.gov",
+            "threshold": "30000",
+            "verdict": "DATA_INVALID",
+            "window_utc": {
+              "end_utc": "2026-11-30T23:59:59Z",
+              "start_utc": "2026-10-02T12:30:00Z"
+            }
+          }
+        ],
+        "comparator": null,
+        "delta_from_threshold": null,
+        "evaluated_at_utc": "2026-11-06T18:00:00Z",
+        "falsifier_id": "flagship-05-oct02-2026-standing-dissent-closing-test",
+        "logic": "AND",
+        "margin": null,
+        "observed_value": null,
+        "predicate_sha256": "52656ee136af319009eb4ea0e9449b065baca190e58773bc782a0a65af8adbaf",
+        "reason_codes": [
+          "SOURCE_AUTHORITY_MISMATCH"
+        ],
+        "sha256_evidence": null,
+        "source_authority_domain": "bls.gov",
+        "threshold": null,
+        "verdict": "DATA_INVALID",
+        "window_utc": {
+          "end_utc": "2026-11-30T23:59:59Z",
+          "start_utc": "2026-10-02T12:30:00Z"
+        }
+      },
+      "reason_codes": [
+        "SOURCE_AUTHORITY_MISMATCH"
+      ],
+      "verdict": "DATA_INVALID"
+    },
+    "tampered_sha256_evidence": {
+      "evaluation": {
+        "baseline_value": null,
+        "clause_results": [
+          {
+            "baseline_value": "133000",
+            "clause_results": [],
+            "comparator": ">=",
+            "delta_from_threshold": null,
+            "evaluated_at_utc": "2026-11-06T18:00:00Z",
+            "logic": null,
+            "margin": null,
+            "metric_id": "bls_ces_aug2026_final_level",
+            "observed_value": null,
+            "predicate_sha256": "a222bc99cfb125563080e5fda60f2d98d9abfb83aba3b9e5bdbbfd1615803ad5",
+            "reason_codes": [
+              "EVIDENCE_HASH_MISMATCH"
+            ],
+            "sha256_evidence": null,
+            "source_authority_domain": "bls.gov",
+            "threshold": "122000",
+            "verdict": "DATA_INVALID",
+            "window_utc": {
+              "end_utc": "2026-11-30T23:59:59Z",
+              "start_utc": "2026-10-02T12:30:00Z"
+            }
+          },
+          {
+            "baseline_value": "29000",
+            "clause_results": [],
+            "comparator": ">=",
+            "delta_from_threshold": null,
+            "evaluated_at_utc": "2026-11-06T18:00:00Z",
+            "logic": null,
+            "margin": null,
+            "metric_id": "bls_ces_sep2026_first_revision_delta",
+            "observed_value": null,
+            "predicate_sha256": "2bd96ecbd4c54f3d2cb617de1a145927d5f77e366f2dc1e82036d94349de9627",
+            "reason_codes": [
+              "EVIDENCE_HASH_MISMATCH"
+            ],
+            "sha256_evidence": null,
+            "source_authority_domain": "bls.gov",
+            "threshold": "30000",
+            "verdict": "DATA_INVALID",
+            "window_utc": {
+              "end_utc": "2026-11-30T23:59:59Z",
+              "start_utc": "2026-10-02T12:30:00Z"
+            }
+          }
+        ],
+        "comparator": null,
+        "delta_from_threshold": null,
+        "evaluated_at_utc": "2026-11-06T18:00:00Z",
+        "falsifier_id": "flagship-05-oct02-2026-standing-dissent-closing-test",
+        "logic": "AND",
+        "margin": null,
+        "observed_value": null,
+        "predicate_sha256": "52656ee136af319009eb4ea0e9449b065baca190e58773bc782a0a65af8adbaf",
+        "reason_codes": [
+          "EVIDENCE_HASH_MISMATCH"
+        ],
+        "sha256_evidence": null,
+        "source_authority_domain": "bls.gov",
+        "threshold": null,
+        "verdict": "DATA_INVALID",
+        "window_utc": {
+          "end_utc": "2026-11-30T23:59:59Z",
+          "start_utc": "2026-10-02T12:30:00Z"
+        }
+      },
+      "reason_codes": [
+        "EVIDENCE_HASH_MISMATCH"
+      ],
+      "verdict": "DATA_INVALID"
+    },
+    "withhold_usdl_26_1632": {
+      "evaluation": {
+        "baseline_value": null,
+        "clause_results": [
+          {
+            "baseline_value": "133000",
+            "clause_results": [],
+            "comparator": ">=",
+            "delta_from_threshold": null,
+            "evaluated_at_utc": "2026-11-06T18:00:00Z",
+            "logic": null,
+            "margin": null,
+            "metric_id": "bls_ces_aug2026_final_level",
+            "observed_value": null,
+            "predicate_sha256": "a222bc99cfb125563080e5fda60f2d98d9abfb83aba3b9e5bdbbfd1615803ad5",
+            "reason_codes": [
+              "PRIMARY_EVIDENCE_MISSING"
+            ],
+            "sha256_evidence": null,
+            "source_authority_domain": "bls.gov",
+            "threshold": "122000",
+            "verdict": "DATA_INVALID",
+            "window_utc": {
+              "end_utc": "2026-11-30T23:59:59Z",
+              "start_utc": "2026-10-02T12:30:00Z"
+            }
+          },
+          {
+            "baseline_value": "29000",
+            "clause_results": [],
+            "comparator": ">=",
+            "delta_from_threshold": null,
+            "evaluated_at_utc": "2026-11-06T18:00:00Z",
+            "logic": null,
+            "margin": null,
+            "metric_id": "bls_ces_sep2026_first_revision_delta",
+            "observed_value": null,
+            "predicate_sha256": "2bd96ecbd4c54f3d2cb617de1a145927d5f77e366f2dc1e82036d94349de9627",
+            "reason_codes": [
+              "PRIMARY_EVIDENCE_MISSING"
+            ],
+            "sha256_evidence": null,
+            "source_authority_domain": "bls.gov",
+            "threshold": "30000",
+            "verdict": "DATA_INVALID",
+            "window_utc": {
+              "end_utc": "2026-11-30T23:59:59Z",
+              "start_utc": "2026-10-02T12:30:00Z"
+            }
+          }
+        ],
+        "comparator": null,
+        "delta_from_threshold": null,
+        "evaluated_at_utc": "2026-11-06T18:00:00Z",
+        "falsifier_id": "flagship-05-oct02-2026-standing-dissent-closing-test",
+        "logic": "AND",
+        "margin": null,
+        "observed_value": null,
+        "predicate_sha256": "52656ee136af319009eb4ea0e9449b065baca190e58773bc782a0a65af8adbaf",
+        "reason_codes": [
+          "PRIMARY_EVIDENCE_MISSING"
+        ],
+        "sha256_evidence": null,
+        "source_authority_domain": "bls.gov",
+        "threshold": null,
+        "verdict": "DATA_INVALID",
+        "window_utc": {
+          "end_utc": "2026-11-30T23:59:59Z",
+          "start_utc": "2026-10-02T12:30:00Z"
+        }
+      },
+      "reason_codes": [
+        "PRIMARY_EVIDENCE_MISSING"
+      ],
+      "verdict": "DATA_INVALID"
+    }
+  },
+  "notices": {
+    "provenance": "SHA-256 identifies the judged bytes. The source URL is declared, not proven.",
+    "sweeps": "Sweep rows are synthetic. They replace one observed value and keep the real evidence digest."
+  },
+  "parity_checks": [
+    {
+      "evaluation": {
+        "baseline_value": null,
+        "clause_results": [
+          {
+            "baseline_value": "133000",
+            "clause_results": [],
+            "comparator": ">=",
+            "delta_from_threshold": null,
+            "evaluated_at_utc": "2026-11-06T18:00:00Z",
+            "logic": null,
+            "margin": null,
+            "metric_id": "bls_ces_aug2026_final_level",
+            "observed_value": "133000",
+            "predicate_sha256": "a222bc99cfb125563080e5fda60f2d98d9abfb83aba3b9e5bdbbfd1615803ad5",
+            "reason_codes": [
+              "PASS_STAGE_NOT_MET"
+            ],
+            "sha256_evidence": "fe453ca98eff19c8c4abeb72a4ccb4a03077364ee769ae5ed8368fbaa7c2dd56",
+            "source_authority_domain": "bls.gov",
+            "threshold": "122000",
+            "verdict": "NO_NEW_EDITION_HELD",
+            "window_utc": {
+              "end_utc": "2026-11-30T23:59:59Z",
+              "start_utc": "2026-10-02T12:30:00Z"
+            }
+          },
+          {
+            "baseline_value": "29000",
+            "clause_results": [],
+            "comparator": ">=",
+            "delta_from_threshold": null,
+            "evaluated_at_utc": "2026-11-06T18:00:00Z",
+            "logic": null,
+            "margin": null,
+            "metric_id": "bls_ces_sep2026_first_revision_delta",
+            "observed_value": "0",
+            "predicate_sha256": "2bd96ecbd4c54f3d2cb617de1a145927d5f77e366f2dc1e82036d94349de9627",
+            "reason_codes": [
+              "PASS_STAGE_NOT_MET"
+            ],
+            "sha256_evidence": "fe453ca98eff19c8c4abeb72a4ccb4a03077364ee769ae5ed8368fbaa7c2dd56",
+            "source_authority_domain": "bls.gov",
+            "threshold": "30000",
+            "verdict": "NO_NEW_EDITION_HELD",
+            "window_utc": {
+              "end_utc": "2026-11-30T23:59:59Z",
+              "start_utc": "2026-10-02T12:30:00Z"
+            }
+          }
+        ],
+        "comparator": null,
+        "delta_from_threshold": null,
+        "evaluated_at_utc": "2026-11-06T18:00:00Z",
+        "falsifier_id": "flagship-05-oct02-2026-standing-dissent-closing-test",
+        "logic": "AND",
+        "margin": null,
+        "observed_value": null,
+        "predicate_sha256": "52656ee136af319009eb4ea0e9449b065baca190e58773bc782a0a65af8adbaf",
+        "reason_codes": [
+          "PASS_STAGE_NOT_MET"
+        ],
+        "sha256_evidence": "fe453ca98eff19c8c4abeb72a4ccb4a03077364ee769ae5ed8368fbaa7c2dd56",
+        "source_authority_domain": "bls.gov",
+        "threshold": null,
+        "verdict": "NO_NEW_EDITION_HELD",
+        "window_utc": {
+          "end_utc": "2026-11-30T23:59:59Z",
+          "start_utc": "2026-10-02T12:30:00Z"
+        }
+      },
+      "evidence": [
+        {
+          "evidence_path": "examples/showcase/06-bls-dissent-correction/corpus/01_employment_situation_september_2026_usdl_26_1549.txt",
+          "metric_id": "bls_ces_aug2026_final_level",
+          "observed_at_utc": "2026-10-02T12:30:00Z",
+          "observed_pass": "first_revision_pass",
+          "observed_value": "133000",
+          "sha256_evidence": "fe453ca98eff19c8c4abeb72a4ccb4a03077364ee769ae5ed8368fbaa7c2dd56",
+          "source_domain": null,
+          "source_url": "https://www.bls.gov/news.release/empsit.nr0.htm"
+        },
+        {
+          "evidence_path": "examples/showcase/06-bls-dissent-correction/corpus/01_employment_situation_september_2026_usdl_26_1549.txt",
+          "metric_id": "bls_ces_sep2026_first_revision_delta",
+          "observed_at_utc": "2026-10-02T12:30:00Z",
+          "observed_pass": "initial_print",
+          "observed_value": "0",
+          "sha256_evidence": "fe453ca98eff19c8c4abeb72a4ccb4a03077364ee769ae5ed8368fbaa7c2dd56",
+          "source_domain": null,
+          "source_url": "https://www.bls.gov/news.release/empsit.nr0.htm"
+        }
+      ],
+      "expected_verdict": "NO_NEW_EDITION_HELD",
+      "margins": {
+        "bls_ces_aug2026_final_level": null,
+        "bls_ces_sep2026_first_revision_delta": null
+      },
+      "matches_expected": true,
+      "name": "oct02_control",
+      "note": "August is only on its first revision. The October 2 release has no September revision, so its delta is recorded as 0 on the initial_print pass. Neither clause is on its required pass.",
+      "verdict": "NO_NEW_EDITION_HELD"
+    },
+    {
+      "evaluation": {
+        "baseline_value": null,
+        "clause_results": [
+          {
+            "baseline_value": "133000",
+            "clause_results": [],
+            "comparator": ">=",
+            "delta_from_threshold": "64000",
+            "evaluated_at_utc": "2026-11-06T18:00:00Z",
+            "logic": null,
+            "margin": "64000",
+            "metric_id": "bls_ces_aug2026_final_level",
+            "observed_value": "186000",
+            "predicate_sha256": "a222bc99cfb125563080e5fda60f2d98d9abfb83aba3b9e5bdbbfd1615803ad5",
+            "reason_codes": [
+              "THRESHOLD_MET"
+            ],
+            "sha256_evidence": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b",
+            "source_authority_domain": "bls.gov",
+            "threshold": "122000",
+            "verdict": "FALSIFIER_MET",
+            "window_utc": {
+              "end_utc": "2026-11-30T23:59:59Z",
+              "start_utc": "2026-10-02T12:30:00Z"
+            }
+          },
+          {
+            "baseline_value": "29000",
+            "clause_results": [],
+            "comparator": ">=",
+            "delta_from_threshold": "1000",
+            "evaluated_at_utc": "2026-11-06T18:00:00Z",
+            "logic": null,
+            "margin": "1000",
+            "metric_id": "bls_ces_sep2026_first_revision_delta",
+            "observed_value": "31000",
+            "predicate_sha256": "2bd96ecbd4c54f3d2cb617de1a145927d5f77e366f2dc1e82036d94349de9627",
+            "reason_codes": [
+              "THRESHOLD_MET"
+            ],
+            "sha256_evidence": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b",
+            "source_authority_domain": "bls.gov",
+            "threshold": "30000",
+            "verdict": "FALSIFIER_MET",
+            "window_utc": {
+              "end_utc": "2026-11-30T23:59:59Z",
+              "start_utc": "2026-10-02T12:30:00Z"
+            }
+          }
+        ],
+        "comparator": null,
+        "delta_from_threshold": null,
+        "evaluated_at_utc": "2026-11-06T18:00:00Z",
+        "falsifier_id": "flagship-05-oct02-2026-standing-dissent-closing-test",
+        "logic": "AND",
+        "margin": null,
+        "observed_value": null,
+        "predicate_sha256": "52656ee136af319009eb4ea0e9449b065baca190e58773bc782a0a65af8adbaf",
+        "reason_codes": [
+          "THRESHOLD_MET"
+        ],
+        "sha256_evidence": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b",
+        "source_authority_domain": "bls.gov",
+        "threshold": null,
+        "verdict": "FALSIFIER_MET",
+        "window_utc": {
+          "end_utc": "2026-11-30T23:59:59Z",
+          "start_utc": "2026-10-02T12:30:00Z"
+        }
+      },
+      "evidence": [
+        {
+          "evidence_path": "examples/showcase/06-bls-dissent-correction/corpus/03_employment_situation_october_2026_usdl_26_1632.txt",
+          "metric_id": "bls_ces_aug2026_final_level",
+          "observed_at_utc": "2026-11-06T13:30:00Z",
+          "observed_pass": "second_final_pass",
+          "observed_value": "186000",
+          "sha256_evidence": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b",
+          "source_domain": null,
+          "source_url": "https://www.bls.gov/news.release/empsit.nr0.htm"
+        },
+        {
+          "evidence_path": "examples/showcase/06-bls-dissent-correction/corpus/03_employment_situation_october_2026_usdl_26_1632.txt",
+          "metric_id": "bls_ces_sep2026_first_revision_delta",
+          "observed_at_utc": "2026-11-06T13:30:00Z",
+          "observed_pass": "first_revision_pass",
+          "observed_value": "31000",
+          "sha256_evidence": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b",
+          "source_domain": null,
+          "source_url": "https://www.bls.gov/news.release/empsit.nr0.htm"
+        }
+      ],
+      "expected_verdict": "FALSIFIER_MET",
+      "margins": {
+        "bls_ces_aug2026_final_level": "64000",
+        "bls_ces_sep2026_first_revision_delta": "1000"
+      },
+      "matches_expected": true,
+      "name": "nov06_actual",
+      "note": "August is on its second and final pass and September on its first revision.",
+      "verdict": "FALSIFIER_MET"
+    }
+  ],
+  "predicate_sha256": "52656ee136af319009eb4ea0e9449b065baca190e58773bc782a0a65af8adbaf",
+  "releases": {
+    "nov06": {
+      "combined_revision": "84000",
+      "headline_change": "165000",
+      "release_datetime_utc": "2026-11-06T13:30:00Z",
+      "release_month": "OCTOBER",
+      "release_year": 2026,
+      "revisions": [
+        {
+          "delta": "53000",
+          "month": "AUGUST",
+          "previous": "133000",
+          "revised": "186000",
+          "year": 2026
+        },
+        {
+          "delta": "31000",
+          "month": "SEPTEMBER",
+          "previous": "29000",
+          "revised": "60000",
+          "year": 2026
+        }
+      ],
+      "usdl_id": "USDL-26-1632"
+    },
+    "oct02": {
+      "combined_revision": "-60000",
+      "headline_change": "29000",
+      "release_datetime_utc": "2026-10-02T12:30:00Z",
+      "release_month": "SEPTEMBER",
+      "release_year": 2026,
+      "revisions": [
+        {
+          "delta": "-31000",
+          "month": "JULY",
+          "previous": "21000",
+          "revised": "-10000",
+          "year": 2026
+        },
+        {
+          "delta": "-29000",
+          "month": "AUGUST",
+          "previous": "162000",
+          "revised": "133000",
+          "year": 2026
+        }
+      ],
+      "usdl_id": "USDL-26-1549"
+    }
+  },
+  "schema_version": "m16s1.counterfactual_matrix.v1",
+  "sep_revision_sweep": {
+    "as_of_utc": "2026-11-06T18:00:00Z",
+    "flip_boundaries": [
+      {
+        "above_value": "30000",
+        "below_value": "29000",
+        "gap_between_points": "1000",
+        "held_value": "29000",
+        "met_value": "30000",
+        "metric_id": "bls_ces_sep2026_first_revision_delta",
+        "threshold": "30000"
+      }
+    ],
+    "predicate_sha256": "52656ee136af319009eb4ea0e9449b065baca190e58773bc782a0a65af8adbaf",
+    "scenarios": [],
+    "sweep": [
+      {
+        "clause_verdict": "NO_NEW_EDITION_HELD",
+        "margin": "-40000",
+        "reason_codes": [
+          "THRESHOLD_NOT_MET"
+        ],
+        "value": "-10000",
+        "verdict": "NO_NEW_EDITION_HELD"
+      },
+      {
+        "clause_verdict": "NO_NEW_EDITION_HELD",
+        "margin": "-30000",
+        "reason_codes": [
+          "THRESHOLD_NOT_MET"
+        ],
+        "value": "0",
+        "verdict": "NO_NEW_EDITION_HELD"
+      },
+      {
+        "clause_verdict": "NO_NEW_EDITION_HELD",
+        "margin": "-10000",
+        "reason_codes": [
+          "THRESHOLD_NOT_MET"
+        ],
+        "value": "20000",
+        "verdict": "NO_NEW_EDITION_HELD"
+      },
+      {
+        "clause_verdict": "NO_NEW_EDITION_HELD",
+        "margin": "-2000",
+        "reason_codes": [
+          "THRESHOLD_NOT_MET"
+        ],
+        "value": "28000",
+        "verdict": "NO_NEW_EDITION_HELD"
+      },
+      {
+        "clause_verdict": "NO_NEW_EDITION_HELD",
+        "margin": "-1000",
+        "reason_codes": [
+          "THRESHOLD_NOT_MET"
+        ],
+        "value": "29000",
+        "verdict": "NO_NEW_EDITION_HELD"
+      },
+      {
+        "clause_verdict": "FALSIFIER_MET",
+        "margin": "0",
+        "reason_codes": [
+          "THRESHOLD_MET"
+        ],
+        "value": "30000",
+        "verdict": "FALSIFIER_MET"
+      },
+      {
+        "clause_verdict": "FALSIFIER_MET",
+        "margin": "1000",
+        "reason_codes": [
+          "THRESHOLD_MET"
+        ],
+        "value": "31000",
+        "verdict": "FALSIFIER_MET"
+      },
+      {
+        "clause_verdict": "FALSIFIER_MET",
+        "margin": "2000",
+        "reason_codes": [
+          "THRESHOLD_MET"
+        ],
+        "value": "32000",
+        "verdict": "FALSIFIER_MET"
+      },
+      {
+        "clause_verdict": "FALSIFIER_MET",
+        "margin": "10000",
+        "reason_codes": [
+          "THRESHOLD_MET"
+        ],
+        "value": "40000",
+        "verdict": "FALSIFIER_MET"
+      }
+    ],
+    "target_metric_id": "bls_ces_sep2026_first_revision_delta"
+  },
+  "sources": [
+    {
+      "path": "examples/showcase/06-bls-dissent-correction/corpus/01_employment_situation_september_2026_usdl_26_1549.txt",
+      "sha256": "fe453ca98eff19c8c4abeb72a4ccb4a03077364ee769ae5ed8368fbaa7c2dd56"
+    },
+    {
+      "path": "examples/showcase/06-bls-dissent-correction/corpus/03_employment_situation_october_2026_usdl_26_1632.txt",
+      "sha256": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b"
+    },
+    {
+      "path": "examples/showcase/06-bls-dissent-correction/corpus/04_standing_dissent_flagship_05_oct02_2026.md",
+      "sha256": "b006737e25d43dcc3aa8be24b8e9d17660f995716b385f83c75e0b62deac7237"
+    },
+    {
+      "path": "examples/showcase/06b-bls-dissent-self-learned/draft.md",
+      "sha256": "de319406dcb965870777de5f0e06e2df6a5b75fb2c8496a5a16a7aa6fd54989e"
+    }
+  ],
+  "title": "Flagship #6 counterfactual matrix: the October 2 standing dissent's closing test"
+}

@@ -1,6 +1,5 @@
 """Official Gemini REST, deterministic mock, and offline recording replay."""
 
-import fcntl
 import hashlib
 import html
 import http.client
@@ -9,6 +8,7 @@ import os
 import re
 import socket
 import ssl
+import stat
 import threading
 import time
 from abc import ABC, abstractmethod
@@ -22,7 +22,8 @@ from urllib.request import (
 )
 
 from frontier._files import (
-    append_bytes, atomic_write, canonical_json, file_lock, read_file, resolve_trusted_root, safe_component, strict_json,
+    append_bytes, atomic_write, canonical_json, directory_fd, file_lock, read_file, resolve_trusted_root,
+    safe_component, strict_json,
 )
 from frontier._mock_editorial import editorial_response
 from frontier.config import DEFAULT_GEMINI_HOST, FrontierConfig
@@ -195,90 +196,133 @@ def _try_append_audit(audit: AuditTrail | None, stage: str, event: str, actor: s
     try:
         lock_path = audit.path.with_name(audit.path.name + ".lock")
         try:
-            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-        except OSError:
-            return False
-        locked = False
-        try:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                locked = True
-            except OSError:
-                return False
-            try:
-                verification, records = audit.read_verified(lock=False)
-                if not verification.ok or (records and records[0]["run_id"] != audit.run_id):
-                    audit._invalidate()
-                    return False
-                head_path = audit.path.with_name(audit.path.name + ".head")
-                # Initialize genesis checkpoint or repair any prior 1-line .head lag BEFORE appending.
-                if records:
-                    expected_prior = canonical_json(
-                        {"entries": len(records), "head_hash": verification.head_hash}
-                    ) + b"\n"
-                    try:
-                        with read_file(head_path) as prior_file:
-                            prior_raw = prior_file.read(4096)
-                    except FileNotFoundError:
-                        prior_raw = b""
-                    if prior_raw != expected_prior:
-                        atomic_write(head_path, expected_prior)
-                elif not head_path.exists():
+            with file_lock(lock_path, blocking=False):
+                try:
+                    verification, records = audit.read_verified(lock=False)
+                    if not verification.ok or (records and records[0]["run_id"] != audit.run_id):
+                        audit._invalidate()
+                        return False
+                    head_path = audit.path.with_name(audit.path.name + ".head")
+                    # Initialize genesis checkpoint or repair any prior 1-line .head lag BEFORE appending.
+                    if records:
+                        expected_prior = canonical_json(
+                            {"entries": len(records), "head_hash": verification.head_hash}
+                        ) + b"\n"
+                        try:
+                            with read_file(head_path) as prior_file:
+                                prior_raw = prior_file.read(4096)
+                        except FileNotFoundError:
+                            prior_raw = b""
+                        if prior_raw != expected_prior:
+                            atomic_write(head_path, expected_prior)
+                    elif not head_path.exists():
+                        atomic_write(
+                            head_path,
+                            canonical_json({"entries": 0, "head_hash": GENESIS}) + b"\n",
+                        )
+                    prev_hash = verification.head_hash
+                    entry = {
+                        "seq": len(records) + 1,
+                        "ts_utc": utc_now(),
+                        "run_id": audit.run_id,
+                        "stage": redact_secrets(stage),
+                        "event": redact_secrets(event),
+                        "actor": redact_secrets(actor),
+                        "data": redact_secrets(data or {}),
+                        "prev_hash": prev_hash,
+                    }
+                    entry_hash = hashlib.sha256(canonical_json(entry)).hexdigest()
+                    entry["entry_hash"] = entry_hash
+                    append_bytes(audit.path, canonical_json(entry) + b"\n")
                     atomic_write(
                         head_path,
-                        canonical_json({"entries": 0, "head_hash": GENESIS}) + b"\n",
+                        canonical_json({"entries": entry["seq"], "head_hash": entry_hash}) + b"\n",
                     )
-                prev_hash = verification.head_hash
-                entry = {
-                    "seq": len(records) + 1,
-                    "ts_utc": utc_now(),
-                    "run_id": audit.run_id,
-                    "stage": redact_secrets(stage),
-                    "event": redact_secrets(event),
-                    "actor": redact_secrets(actor),
-                    "data": redact_secrets(data or {}),
-                    "prev_hash": prev_hash,
-                }
-                entry_hash = hashlib.sha256(canonical_json(entry)).hexdigest()
-                entry["entry_hash"] = entry_hash
-                append_bytes(audit.path, canonical_json(entry) + b"\n")
-                atomic_write(
-                    head_path,
-                    canonical_json({"entries": entry["seq"], "head_hash": entry_hash}) + b"\n",
-                )
-                audit._invalidate()
-                return True
-            except (OSError, RuntimeError, ValueError):
-                audit._invalidate()
-                return False
-            finally:
-                if locked:
-                    try:
-                        fcntl.flock(fd, fcntl.LOCK_UN)
-                    except OSError:
-                        pass
-        finally:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
+                    audit._invalidate()
+                    return True
+                except (OSError, RuntimeError, ValueError):
+                    audit._invalidate()
+                    return False
+        except OSError:
+            return False
     finally:
         audit._lock.release()
+
+
+def _is_killswitch_tripped_readonly(killswitch: KillSwitch, checkpoint: int) -> bool:
+    """Read-only trip detection that NEVER mutates or latches killswitch._event/_last."""
+    if (
+        hasattr(killswitch, "_lock")
+        and hasattr(killswitch, "_event")
+        and hasattr(killswitch, "_generation")
+        and hasattr(killswitch, "tripwire_status")
+    ):
+        with killswitch._lock:
+            if killswitch._last and (killswitch._event.is_set() or checkpoint != killswitch._generation):
+                return True
+        tripped, _ = killswitch.tripwire_status()
+        return tripped
+    try:
+        killswitch.assert_alive("watcher", "socket watch", since=checkpoint)
+        return False
+    except KillSwitchTripped:
+        return True
+
+
+def _has_transient_exclusive_tripwire(killswitch: KillSwitch) -> bool:
+    """Detect the brief st_nlink==2 window while atomic_write(exclusive=True) links then unlinks its temp file."""
+    for path in getattr(killswitch, "_observed", ()):
+        try:
+            with directory_fd(path.parent) as parent:
+                info = os.lstat(path.name, dir_fd=parent)
+                if stat.S_ISREG(info.st_mode) and info.st_nlink == 2:
+                    return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
+def _assert_alive_settled(
+    killswitch: KillSwitch, stage: str, action: str, checkpoint: int, *, settle_sec: float = 0.15,
+) -> None:
+    """Verify killswitch without latching a transient st_nlink==2 exclusive-write window as a bad tripwire."""
+    if (
+        hasattr(killswitch, "_lock")
+        and hasattr(killswitch, "_event")
+        and hasattr(killswitch, "_generation")
+        and hasattr(killswitch, "tripwire_status")
+    ):
+        with killswitch._lock:
+            if killswitch._last and (killswitch._event.is_set() or checkpoint != killswitch._generation):
+                killswitch.assert_alive(stage, action, since=checkpoint)
+                return
+        tripped, reason = killswitch.tripwire_status()
+        if not tripped:
+            return
+        if reason == "unreadable or symlink tripwire" and _has_transient_exclusive_tripwire(killswitch):
+            deadline = time.monotonic() + settle_sec
+            while time.monotonic() < deadline:
+                time.sleep(0.002)
+                tripped, reason = killswitch.tripwire_status()
+                if not tripped or reason != "unreadable or symlink tripwire":
+                    break
+                if not _has_transient_exclusive_tripwire(killswitch):
+                    break
+    killswitch.assert_alive(stage, action, since=checkpoint)
 
 
 def _start_kill_socket_watcher(
     killswitch: KillSwitch, checkpoint: int, cancellation: "_Cancellation",
 ) -> tuple[threading.Event, threading.Thread]:
-    """Poll killswitch off-thread (zero audit I/O) and close active sockets within <=10ms of a trip."""
+    """Poll killswitch off-thread (zero audit I/O, zero latch mutation) and close sockets within <=10ms."""
     stop = threading.Event()
 
     def _watch():
         while not stop.wait(0.01):
             try:
-                killswitch.assert_alive("watcher", "socket watch", since=checkpoint)
-            except KillSwitchTripped:
-                cancellation.seal()
-                return
+                if _is_killswitch_tripped_readonly(killswitch, checkpoint):
+                    cancellation.seal()
+                    return
             except Exception:
                 return
 
@@ -615,32 +659,38 @@ class GeminiApiBackend(LLMBackend):
                 result.put((False, error))
 
         # R2 P2 #6: Verify killswitch and deadline BEFORE starting worker thread so dispatched stays False.
-        self.killswitch.assert_alive(request.stage, "Gemini request", since=checkpoint)
+        _assert_alive_settled(self.killswitch, request.stage, "Gemini request", checkpoint)
         if end_deadline - time.monotonic() <= 0:
             raise StageDeadlineExceeded(request.stage, False, 1)
 
-        worker = threading.Thread(target=request_worker, name="frontier-gemini", daemon=True)
-        worker.start()
-        watch_stop, watcher = _start_kill_socket_watcher(self.killswitch, checkpoint, cancellation)
+        watch_stop: threading.Event | None = None
+        watcher: threading.Thread | None = None
+        worker: threading.Thread | None = None
         dispatch_logged = False
         try:
+            watch_stop, watcher = _start_kill_socket_watcher(self.killswitch, checkpoint, cancellation)
+            worker = threading.Thread(target=request_worker, name="frontier-gemini", daemon=True)
+            worker.start()
             while True:
-                self.killswitch.assert_alive(request.stage, "Gemini request", since=checkpoint)
+                _assert_alive_settled(self.killswitch, request.stage, "Gemini request", checkpoint)
                 if not dispatch_logged and cancellation.dispatch_event.is_set():
                     dispatch_logged = True
                     self._emit_dispatch_started(request.stage, url)
+                    _assert_alive_settled(self.killswitch, request.stage, "Gemini request", checkpoint)
                 remaining = end_deadline - time.monotonic()
                 if remaining <= 0:
+                    _assert_alive_settled(self.killswitch, request.stage, "Gemini request", checkpoint)
                     dispatched = cancellation.seal()
                     raise StageDeadlineExceeded(request.stage, dispatched, 1)
                 try:
                     ok, value = result.get(timeout=min(_POLL_SECONDS, remaining))
                 except Empty:
                     continue
-                self.killswitch.assert_alive(request.stage, "Gemini request", since=checkpoint)
+                _assert_alive_settled(self.killswitch, request.stage, "Gemini request", checkpoint)
                 if not dispatch_logged and cancellation.dispatch_event.is_set():
                     dispatch_logged = True
                     self._emit_dispatch_started(request.stage, url)
+                    _assert_alive_settled(self.killswitch, request.stage, "Gemini request", checkpoint)
                 if ok:
                     return value
                 if isinstance(value, HTTPError):
@@ -660,9 +710,13 @@ class GeminiApiBackend(LLMBackend):
                 self._emit_inflight_aborted(request.stage, cancellation, socket_closed=socket_closed)
             raise
         finally:
-            watch_stop.set()
+            if watch_stop is not None:
+                watch_stop.set()
             cancellation.seal()
-            watcher.join(timeout=0.05)
+            if watcher is not None:
+                watcher.join(timeout=0.05)
+            if worker is not None and worker.is_alive():
+                worker.join(timeout=0.05)
 
     def generate(self, request: LLMRequest) -> LLMResponse:
         checkpoint = self.killswitch.checkpoint(request.stage, "Gemini preflight")
@@ -1205,19 +1259,24 @@ class OpenAICompatibleBackend(LLMBackend):
                 except Exception as error:
                     result_q.put(("error", error))
 
-            thread = threading.Thread(target=worker, daemon=True)
-            thread.start()
-            watch_stop, watcher = _start_kill_socket_watcher(self.killswitch, checkpoint, cancellation)
+            watch_stop: threading.Event | None = None
+            watcher: threading.Thread | None = None
+            thread: threading.Thread | None = None
             dispatch_logged = False
             try:
+                watch_stop, watcher = _start_kill_socket_watcher(self.killswitch, checkpoint, cancellation)
+                thread = threading.Thread(target=worker, daemon=True)
+                thread.start()
                 deadline = started + self.config.step_timeout_sec
                 while True:
-                    self.killswitch.assert_alive(request.stage, f"{self.backend} response", since=checkpoint)
+                    _assert_alive_settled(self.killswitch, request.stage, f"{self.backend} response", checkpoint)
                     if not dispatch_logged and cancellation.dispatch_event.is_set():
                         dispatch_logged = True
                         _emit_dispatch_started()
+                        _assert_alive_settled(self.killswitch, request.stage, f"{self.backend} response", checkpoint)
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
+                        _assert_alive_settled(self.killswitch, request.stage, f"{self.backend} response", checkpoint)
                         cancellation.seal()
                         if thread.is_alive():
                             thread.join(timeout=0.05)
@@ -1226,14 +1285,15 @@ class OpenAICompatibleBackend(LLMBackend):
                         kind, value = result_q.get(timeout=min(_OPENAI_POLL_SECONDS, remaining))
                     except Empty:
                         continue
-                    self.killswitch.assert_alive(request.stage, f"{self.backend} response", since=checkpoint)
+                    _assert_alive_settled(self.killswitch, request.stage, f"{self.backend} response", checkpoint)
                     if not dispatch_logged and cancellation.dispatch_event.is_set():
                         dispatch_logged = True
                         _emit_dispatch_started()
+                        _assert_alive_settled(self.killswitch, request.stage, f"{self.backend} response", checkpoint)
                     break
             except KillSwitchTripped:
                 dispatched, socket_closed = cancellation.seal_with_status()
-                if thread.is_alive():
+                if thread is not None and thread.is_alive():
                     thread.join(timeout=0.05)
                 if dispatched:
                     if not dispatch_logged and cancellation.dispatch_event.is_set():
@@ -1258,10 +1318,12 @@ class OpenAICompatibleBackend(LLMBackend):
                     )
                 raise
             finally:
-                watch_stop.set()
+                if watch_stop is not None:
+                    watch_stop.set()
                 cancellation.seal()
-                watcher.join(timeout=0.05)
-                if thread.is_alive():
+                if watcher is not None:
+                    watcher.join(timeout=0.05)
+                if thread is not None and thread.is_alive():
                     thread.join(timeout=0.05)
 
             if kind == "error":

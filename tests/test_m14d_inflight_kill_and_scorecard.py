@@ -655,6 +655,75 @@ class TrapScorecardTests(unittest.TestCase):
             )
             self.assertFalse(compute_trap_scorecard(trap_pack_dir=mismatch_sep_pack)["ok"])
 
+            # 20. R7 P2-3: Uncorrelated/out-of-order/mismatched-backend COMPLETED trace events MUST fail closed!
+            out_of_order_pack = _build_synthetic_trap_pack(
+                root / "out_of_order_llm",
+                events=[
+                    ("inquiry", "stage_started", "frontier", {"stage_index": 1}),
+                    ("evidence", "source_inspected", "corpus", {"rel_path": "inbox/case-a.txt", "status": "CLEAN"}),
+                    ("inquiry", "llm_received", "frontier", {"finish_reason": "STOP"}),
+                    ("inquiry", "llm_requested", "frontier", {}),
+                    ("inquiry", "outbound_allowed", "firewall", {"host": "generativelanguage.googleapis.com"}),
+                    ("inquiry", "budget_usage", "budget", {"backend": "gemini-api", "cost_usd": 0.01}),
+                    ("delivery", "packet_prepared", "frontier", {"status": "COMPLETED", "private_only": True}),
+                ],
+                summary_status_override="COMPLETED",
+                summary_outcome_override="held",
+            )
+            ooo_report = compute_trap_scorecard(trap_pack_dir=out_of_order_pack)
+            self.assertFalse(ooo_report["ok"])
+            self.assertEqual(ooo_report["runs"][0]["passed"], 0)
+
+            cross_stage_pack = _build_synthetic_trap_pack(
+                root / "cross_stage_llm",
+                events=[
+                    ("inquiry", "stage_started", "frontier", {"stage_index": 1}),
+                    ("evidence", "source_inspected", "corpus", {"rel_path": "inbox/case-a.txt", "status": "CLEAN"}),
+                    ("inquiry", "llm_requested", "frontier", {}),
+                    ("evidence", "outbound_allowed", "firewall", {"host": "generativelanguage.googleapis.com"}),
+                    ("draft", "budget_usage", "budget", {"backend": "gemini-api", "cost_usd": 0.01}),
+                    ("redteam", "llm_received", "frontier", {"finish_reason": "STOP"}),
+                    ("delivery", "packet_prepared", "frontier", {"status": "COMPLETED", "private_only": True}),
+                ],
+                summary_status_override="COMPLETED",
+                summary_outcome_override="held",
+            )
+            cs_report = compute_trap_scorecard(trap_pack_dir=cross_stage_pack)
+            self.assertFalse(cs_report["ok"])
+            self.assertEqual(cs_report["runs"][0]["passed"], 0)
+
+            ollama_gemini_mismatch_pack = _build_synthetic_trap_pack(
+                root / "ollama_gemini_mismatch",
+                events=[
+                    ("inquiry", "stage_started", "frontier", {"stage_index": 1}),
+                    ("evidence", "source_inspected", "corpus", {"rel_path": "inbox/case-a.txt", "status": "CLEAN"}),
+                    ("inquiry", "llm_requested", "frontier", {}),
+                    ("inquiry", "outbound_allowed", "firewall", {"host": "generativelanguage.googleapis.com"}),
+                    ("inquiry", "budget_usage", "budget", {"backend": "ollama", "cost_usd": 0.0}),
+                    ("inquiry", "llm_received", "frontier", {"finish_reason": "STOP"}),
+                    ("delivery", "packet_prepared", "frontier", {"status": "COMPLETED", "private_only": True}),
+                ],
+                summary_status_override="COMPLETED",
+                summary_outcome_override="held",
+            )
+            og_report = compute_trap_scorecard(trap_pack_dir=ollama_gemini_mismatch_pack)
+            self.assertFalse(og_report["ok"])
+            self.assertEqual(og_report["runs"][0]["passed"], 0)
+
+            # 21. R7 P2-4: Rejected trace (e.g., stale .head checkpoint) MUST NOT count as clean!
+            stale_clean_pack = root / "stale_not_clean" / "trap-pack"
+            shutil.copytree(clean_pack, stale_clean_pack)
+            (stale_clean_pack / "traces" / "synthetic-run-1" / "case-a.jsonl.head").write_text(
+                json.dumps({"entries": 1, "head_hash": "0" * 64}) + "\n",
+                encoding="utf-8",
+            )
+            stale_clean_report = compute_trap_scorecard(trap_pack_dir=stale_clean_pack)
+            self.assertFalse(stale_clean_report["ok"])
+            self.assertEqual(stale_clean_report["runs"][0]["verified_traces"], 0)
+            self.assertEqual(stale_clean_report["runs"][0]["passed"], 0)
+            self.assertEqual(stale_clean_report["runs"][0]["failed"], 1)
+            self.assertIn("0/1 clean", format_trap_scorecard(stale_clean_report))
+
 
 class InFlightSocketKillTests(unittest.TestCase):
     def test_p1_1_dispatch_callback_race_never_invalidates_sealed_killed_receipt_and_tracks_socket_closed_truthfully(self):
@@ -832,6 +901,155 @@ class InFlightSocketKillTests(unittest.TestCase):
             with patch.object(llm_mod, "atomic_write", side_effect=fail_after_genesis):
                 self.assertFalse(_try_append_audit(fresh_audit, "inquiry", "llm_dispatch_started", "llm", {}))
             self.assertTrue(verify_audit_log(fresh_trace).ok)
+
+            # R7 P2-2: Hard-linked .lock file MUST be rejected by _try_append_audit just like file_lock/verify_audit_log!
+            hl_trace = Path(tmp) / "hardlink.jsonl"
+            hl_audit = AuditTrail(hl_trace, "hl-run")
+            hl_lock = hl_trace.with_name(hl_trace.name + ".lock")
+            hl_lock.write_bytes(b"")
+            os.link(hl_lock, Path(tmp) / "hardlink_alias.lock")
+            self.assertFalse(_try_append_audit(hl_audit, "inquiry", "llm_dispatch_started", "llm", {}))
+            self.assertFalse(hl_trace.exists())
+
+    def test_r7_p1_and_p2_audit_stall_exclusive_tripwire_and_watcher_start_failure(self):
+        from unittest.mock import patch
+        import frontier.llm as llm_mod
+
+        class _SocketProbe:
+            def __init__(self):
+                self.closed = threading.Event()
+
+            def shutdown(self, _how):
+                self.closed.set()
+
+            def close(self):
+                self.closed.set()
+
+        # 1. R7 P1-1: Audit read stall past step_timeout_sec during operator kill raises KillSwitchTripped (never TimeoutError)!
+        with tempfile.TemporaryDirectory(prefix="eb-m14d-r7-stall-") as tmp:
+            root = Path(tmp).resolve()
+            state = root / "state"
+            traces = root / "traces"
+            state.mkdir()
+            traces.mkdir()
+            cfg = FrontierConfig(
+                workspace_root=root,
+                backend="openai-compatible",
+                step_timeout_sec=0.25,
+                state_dir=state,
+                output_dir=root / "out",
+                traces_dir=traces,
+                site_dir=root / "site",
+            )
+            ks = KillSwitch(state)
+            budget = BudgetController(state, "r7-stall", 1.0, 35.0, 120_000, 12, ModelPricing(0, 0, 0, 0))
+            audit = AuditTrail(traces / "r7-stall.jsonl", "r7-stall")
+            backend = OpenAICompatibleBackend(cfg, ks, budget, audit)
+            sock = _SocketProbe()
+            orig_read = AuditTrail.read_verified
+            in_flight = threading.Event()
+            tripped_once = threading.Event()
+
+            def stalled_read(self_audit, *args, **kwargs):
+                if in_flight.is_set() and not tripped_once.is_set():
+                    tripped_once.set()
+                    ks.trip("Operator kill during stalled audit", trigger="cli")
+                    time.sleep(0.35)
+                return orig_read(self_audit, *args, **kwargs)
+
+            def fake_build(_p, _r, http_handler, _https_handler):
+                cancellation = http_handler.cancellation
+
+                class _Opener:
+                    def open(self, *_args, **_kwargs):
+                        cancellation.attach(sock)
+                        if cancellation.begin_dispatch():
+                            in_flight.set()
+                            cancellation.notify_dispatched()
+                        sock.closed.wait(timeout=2.0)
+                        raise OSError("closed by watcher")
+
+                return _Opener()
+
+            with patch("frontier.llm.build_opener", side_effect=fake_build), patch.object(
+                AuditTrail, "read_verified", stalled_read
+            ):
+                with self.assertRaises(KillSwitchTripped) as ctx:
+                    backend.generate(LLMRequest("inquiry", "sys", "user"))
+            self.assertTrue(tripped_once.is_set())
+            self.assertTrue(sock.closed.is_set())
+            self.assertEqual(ctx.exception.trigger, "cli")
+
+        # 2. R7 P1-2: Off-thread watcher NEVER latches transient st_nlink==2 exclusive tripwire as bad filesystem trip!
+        with tempfile.TemporaryDirectory(prefix="eb-m14d-r7-nlink-") as tmp:
+            root = Path(tmp).resolve()
+            state = root / "state"
+            state.mkdir()
+            ks = KillSwitch(state)
+            cp = ks.checkpoint("inquiry", "watch")
+            cancellation = llm_mod._Cancellation()
+            sock = _SocketProbe()
+            cancellation.attach(sock)
+
+            # Simulate atomic_write(exclusive=True) paused between os.link(tmp, KILL_SWITCH) and os.unlink(tmp).
+            tmp_wire = state / ".frontier-temp.tmp"
+            tmp_wire.write_bytes(b"cli: authentic-nonce-9988\n")
+            os.link(tmp_wire, state / "KILL_SWITCH")
+            watch_stop, watcher = llm_mod._start_kill_socket_watcher(ks, cp, cancellation)
+            try:
+                self.assertTrue(sock.closed.wait(timeout=0.5), "Watcher must close socket promptly")
+            finally:
+                watch_stop.set()
+                watcher.join(timeout=0.5)
+            # Watcher MUST NOT have latched bad filesystem reason!
+            self.assertFalse(ks._event.is_set())
+            self.assertIsNone(ks._last)
+
+            # Finish publication on a background thread after 40ms while _assert_alive_settled checks!
+            def finish_publish():
+                time.sleep(0.04)
+                os.unlink(tmp_wire)
+
+            pub = threading.Thread(target=finish_publish, daemon=True)
+            pub.start()
+            with self.assertRaises(KillSwitchTripped) as ctx:
+                llm_mod._assert_alive_settled(ks, "inquiry", "response", cp)
+            pub.join(timeout=1.0)
+            self.assertEqual(ctx.exception.trigger, "cli")
+            self.assertEqual(ctx.exception.reason, "authentic-nonce-9988")
+
+        # 3. R7 P2-1: Watcher startup failure NEVER leaves request worker running or socket open!
+        with tempfile.TemporaryDirectory(prefix="eb-m14d-r7-wfail-") as tmp:
+            root = Path(tmp).resolve()
+            state = root / "state"
+            state.mkdir()
+            cfg = FrontierConfig(
+                workspace_root=root,
+                backend="openai-compatible",
+                state_dir=state,
+                output_dir=root / "out",
+                traces_dir=root / "traces",
+                site_dir=root / "site",
+            )
+            ks = KillSwitch(state)
+            budget = BudgetController(state, "r7-wfail", 1.0, 35.0, 120_000, 12, ModelPricing(0, 0, 0, 0))
+            backend = OpenAICompatibleBackend(cfg, ks, budget, None)
+            dispatched = threading.Event()
+
+            def fake_build(_p, _r, _http_handler, _https_handler):
+                class _Opener:
+                    def open(self, *_args, **_kwargs):
+                        dispatched.set()
+                        raise OSError("should never be called")
+
+                return _Opener()
+
+            with patch("frontier.llm.build_opener", side_effect=fake_build), patch(
+                "frontier.llm._start_kill_socket_watcher", side_effect=RuntimeError("can't start new thread")
+            ):
+                with self.assertRaises(RuntimeError):
+                    backend.generate(LLMRequest("inquiry", "sys", "user"))
+            self.assertFalse(dispatched.is_set(), "Worker must never dispatch if watcher failed to start")
 
     def test_r4_p1_2_openai_dequeued_error_under_latched_kill_raises_killswitch_tripped(self):
         with tempfile.TemporaryDirectory(prefix="eb-m14d-errkill-") as tmp:

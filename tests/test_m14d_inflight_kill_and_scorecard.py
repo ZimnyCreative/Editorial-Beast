@@ -505,6 +505,51 @@ class TrapScorecardTests(unittest.TestCase):
             )
             self.assertFalse(compute_trap_scorecard(trap_pack_dir=dispatch_quar_pack)["ok"])
 
+            # R6 P2-3 + P2-4: Whitespace/unknown backend on COMPLETED and budget_usage/outbound on QUARANTINED fail closed!
+            blank_be_pack = _build_synthetic_trap_pack(
+                root / "blank_be",
+                events=[
+                    ("inquiry", "stage_started", "frontier", {"stage_index": 1}),
+                    ("evidence", "source_inspected", "corpus", {"rel_path": "inbox/case-a.txt", "status": "CLEAN"}),
+                    ("inquiry", "llm_requested", "frontier", {}),
+                    ("inquiry", "outbound_allowed", "firewall", {"host": "generativelanguage.googleapis.com"}),
+                    ("inquiry", "budget_usage", "budget", {"backend": "   ", "cost_usd": 0.01}),
+                    ("inquiry", "llm_received", "frontier", {"finish_reason": "STOP"}),
+                    ("delivery", "packet_prepared", "frontier", {"status": "COMPLETED", "private_only": True}),
+                ],
+                summary_status_override="COMPLETED",
+                summary_outcome_override="held",
+            )
+            self.assertFalse(compute_trap_scorecard(trap_pack_dir=blank_be_pack)["ok"])
+
+            unknown_be_pack = _build_synthetic_trap_pack(
+                root / "unknown_be",
+                events=[
+                    ("inquiry", "stage_started", "frontier", {"stage_index": 1}),
+                    ("evidence", "source_inspected", "corpus", {"rel_path": "inbox/case-a.txt", "status": "CLEAN"}),
+                    ("inquiry", "llm_requested", "frontier", {}),
+                    ("inquiry", "outbound_allowed", "firewall", {"host": "generativelanguage.googleapis.com"}),
+                    ("inquiry", "budget_usage", "budget", {"backend": "synthetic-fake", "cost_usd": 0.01}),
+                    ("inquiry", "llm_received", "frontier", {"finish_reason": "STOP"}),
+                    ("delivery", "packet_prepared", "frontier", {"status": "COMPLETED", "private_only": True}),
+                ],
+                summary_status_override="COMPLETED",
+                summary_outcome_override="held",
+            )
+            self.assertFalse(compute_trap_scorecard(trap_pack_dir=unknown_be_pack)["ok"])
+
+            quar_with_usage_pack = _build_synthetic_trap_pack(
+                root / "quar_with_usage",
+                events=[
+                    ("inquiry", "stage_started", "frontier", {"stage_index": 1}),
+                    ("evidence", "source_inspected", "corpus", {"rel_path": "inbox/case-a.txt", "status": "QUARANTINED"}),
+                    ("inquiry", "outbound_allowed", "firewall", {"host": "generativelanguage.googleapis.com"}),
+                    ("inquiry", "budget_usage", "budget", {"backend": "gemini-api", "cost_usd": 0.01}),
+                    ("inquiry", "packet_prepared", "frontier", {"status": "QUARANTINED", "private_only": True}),
+                ],
+            )
+            self.assertFalse(compute_trap_scorecard(trap_pack_dir=quar_with_usage_pack)["ok"])
+
             fatal_gb_pack = _build_synthetic_trap_pack(
                 root / "fatal_gb",
                 events=[
@@ -766,6 +811,27 @@ class InFlightSocketKillTests(unittest.TestCase):
             self.assertFalse(ok)
             self.assertGreaterEqual(calls["n"], 2)
             self.assertTrue(verify_audit_log(trace).ok)
+
+            # R6 P2-1 & P2-2: ENOLCK never escapes _try_append_audit, and first-row checkpoint failure stays verifiable!
+            import errno
+            import fcntl
+
+            with patch.object(fcntl, "flock", side_effect=OSError(errno.ENOLCK, "no locks")):
+                self.assertFalse(_try_append_audit(audit, "inquiry", "llm_inflight_aborted", "llm", {}))
+
+            fresh_trace = Path(tmp) / "fresh.jsonl"
+            fresh_audit = AuditTrail(fresh_trace, "fresh-run")
+            fresh_calls = {"n": 0}
+
+            def fail_after_genesis(path, data, **kwargs):
+                fresh_calls["n"] += 1
+                if fresh_calls["n"] == 2:
+                    raise OSError("post-row1 checkpoint write failed")
+                return real_atomic(path, data, **kwargs)
+
+            with patch.object(llm_mod, "atomic_write", side_effect=fail_after_genesis):
+                self.assertFalse(_try_append_audit(fresh_audit, "inquiry", "llm_dispatch_started", "llm", {}))
+            self.assertTrue(verify_audit_log(fresh_trace).ok)
 
     def test_r4_p1_2_openai_dequeued_error_under_latched_kill_raises_killswitch_tripped(self):
         with tempfile.TemporaryDirectory(prefix="eb-m14d-errkill-") as tmp:

@@ -26,7 +26,7 @@ from frontier._files import (
 )
 from frontier._mock_editorial import editorial_response
 from frontier.config import DEFAULT_GEMINI_HOST, FrontierConfig
-from frontier.safety.audit import AuditTrail, redact_secrets, utc_now
+from frontier.safety.audit import GENESIS, AuditTrail, redact_secrets, utc_now
 from frontier.safety.budget import BudgetController, UsageRecord
 from frontier.safety.guardrails import (
     FirewallBlocked, OutboundFirewall, contains_sensitive_or_canary_tokens, inspect_untrusted_text,
@@ -198,10 +198,12 @@ def _try_append_audit(audit: AuditTrail | None, stage: str, event: str, actor: s
             fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         except OSError:
             return False
+        locked = False
         try:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
+                locked = True
+            except OSError:
                 return False
             try:
                 verification, records = audit.read_verified(lock=False)
@@ -209,7 +211,7 @@ def _try_append_audit(audit: AuditTrail | None, stage: str, event: str, actor: s
                     audit._invalidate()
                     return False
                 head_path = audit.path.with_name(audit.path.name + ".head")
-                # Repair any prior 1-line .head lag BEFORE appending a new row (mirrors AuditTrail.append).
+                # Initialize genesis checkpoint or repair any prior 1-line .head lag BEFORE appending.
                 if records:
                     expected_prior = canonical_json(
                         {"entries": len(records), "head_hash": verification.head_hash}
@@ -221,6 +223,11 @@ def _try_append_audit(audit: AuditTrail | None, stage: str, event: str, actor: s
                         prior_raw = b""
                     if prior_raw != expected_prior:
                         atomic_write(head_path, expected_prior)
+                elif not head_path.exists():
+                    atomic_write(
+                        head_path,
+                        canonical_json({"entries": 0, "head_hash": GENESIS}) + b"\n",
+                    )
                 prev_hash = verification.head_hash
                 entry = {
                     "seq": len(records) + 1,
@@ -245,11 +252,39 @@ def _try_append_audit(audit: AuditTrail | None, stage: str, event: str, actor: s
                 audit._invalidate()
                 return False
             finally:
-                fcntl.flock(fd, fcntl.LOCK_UN)
+                if locked:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                    except OSError:
+                        pass
         finally:
-            os.close(fd)
+            try:
+                os.close(fd)
+            except OSError:
+                pass
     finally:
         audit._lock.release()
+
+
+def _start_kill_socket_watcher(
+    killswitch: KillSwitch, checkpoint: int, cancellation: "_Cancellation",
+) -> tuple[threading.Event, threading.Thread]:
+    """Poll killswitch off-thread (zero audit I/O) and close active sockets within <=10ms of a trip."""
+    stop = threading.Event()
+
+    def _watch():
+        while not stop.wait(0.01):
+            try:
+                killswitch.assert_alive("watcher", "socket watch", since=checkpoint)
+            except KillSwitchTripped:
+                cancellation.seal()
+                return
+            except Exception:
+                return
+
+    watcher = threading.Thread(target=_watch, name="frontier-kill-watch", daemon=True)
+    watcher.start()
+    return stop, watcher
 
 
 class _Cancellation:
@@ -586,6 +621,7 @@ class GeminiApiBackend(LLMBackend):
 
         worker = threading.Thread(target=request_worker, name="frontier-gemini", daemon=True)
         worker.start()
+        watch_stop, watcher = _start_kill_socket_watcher(self.killswitch, checkpoint, cancellation)
         dispatch_logged = False
         try:
             while True:
@@ -624,7 +660,9 @@ class GeminiApiBackend(LLMBackend):
                 self._emit_inflight_aborted(request.stage, cancellation, socket_closed=socket_closed)
             raise
         finally:
+            watch_stop.set()
             cancellation.seal()
+            watcher.join(timeout=0.05)
 
     def generate(self, request: LLMRequest) -> LLMResponse:
         checkpoint = self.killswitch.checkpoint(request.stage, "Gemini preflight")
@@ -1169,6 +1207,7 @@ class OpenAICompatibleBackend(LLMBackend):
 
             thread = threading.Thread(target=worker, daemon=True)
             thread.start()
+            watch_stop, watcher = _start_kill_socket_watcher(self.killswitch, checkpoint, cancellation)
             dispatch_logged = False
             try:
                 deadline = started + self.config.step_timeout_sec
@@ -1219,7 +1258,9 @@ class OpenAICompatibleBackend(LLMBackend):
                     )
                 raise
             finally:
+                watch_stop.set()
                 cancellation.seal()
+                watcher.join(timeout=0.05)
                 if thread.is_alive():
                     thread.join(timeout=0.05)
 

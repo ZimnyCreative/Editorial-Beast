@@ -1,4 +1,5 @@
 {
+  "as_of_utc": "2026-11-06T18:00:00Z",
   "controls_and_triggers": {
     "nov_06_2026_trigger": {
       "august_final": "186000",
@@ -48,5 +49,6 @@
   "prior_dissent_json_sha256": "7a3ea59bce91bbb6c41957c96d1f81d89937022b561f219896f07ac1bc2b6709",
   "prior_dissent_path": "examples/showcase/05_bls_july2026_dissent_polemicist.md",
   "prior_dissent_sha256": "b006737e25d43dcc3aa8be24b8e9d17660f995716b385f83c75e0b62deac7237",
-  "schema_version": "m14b.retrospective_neutral_brief_trial.v1"
+  "schema_version": "m14b.retrospective_neutral_brief_trial.v1",
+  "temporal_disclosure": "Evaluated at as_of_utc=2026-11-06T18:00:00Z (strictly after USDL-26-1632 at 13:30:00Z and First Trust S006 at 16:53:50Z). Fiscal Lab S005 carries Published: unknown in Keenable metadata and was gathered post-release on 2026-11-29."
 }

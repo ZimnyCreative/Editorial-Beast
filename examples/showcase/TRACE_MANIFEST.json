@@ -3,23 +3,30 @@
     {
       "beat": "markets",
       "claim_diff_path": "examples/showcase/06-bls-dissent-correction/claim_diff.json",
+      "claim_diff_sha256": "332ced197ef99ddd8b4a45f6dd059b3bb975f7cb0a7b0d41a52a962a4f93db05",
       "claims_lock_path": "examples/showcase/06-bls-dissent-correction/draft.claims.lock",
+      "claims_lock_sha256": "88763b926516c16694d39bf5b1a5e5eb623378c55b3e1c92afd66d69d1e202f3",
       "draft_path": "examples/showcase/06-bls-dissent-correction/draft.md",
-      "draft_sha256": "2f630785a1721dc5b3accb3ed24f55866def117439daf9ff63a14b8efabc1db8",
+      "draft_sha256": "7144c771b47946d416f1705ad556cc937da1a7043817482d2ef6d7383ca96d6b",
       "flagship": 6,
       "gather_receipt_path": "examples/showcase/06-bls-dissent-correction/GATHER_RECEIPT.json",
+      "gather_receipt_sha256": "eb6bb1635362b039d292f749ca0de286f7e74414017a929f747c39ce87880c36",
       "kind": "live_real_world_retraction",
       "lessons_path": "examples/showcase/06-bls-dissent-correction/editorial_lessons.jsonl",
+      "lessons_sha256": "97b384e8e819baa72777fd4e285b88c8382bf69ecc357a249f76ee0fedef2f60",
       "monitors_path": "examples/showcase/06-bls-dissent-correction/monitors.jsonl",
+      "monitors_sha256": "84c2d46eda468e9114419403689a9f6d7cbe6eb1b85ad11f630e78f339f2618a",
       "packet_dir": "examples/showcase/06-bls-dissent-correction/packet/flagship-06-bls-dissent-correction",
       "replay_path": "examples/replays/flagship_06_bls_dissent_correction_replay.jsonl",
-      "replay_sha256": "aae7c4479463bc05ed8f79c8fbf8c3164e308fea01e5128785a651c9bb8dc01b",
+      "replay_sha256": "67df4cae3d03b7df4c6b00d322d2e1de5b5b5f7ae5dd3e417967ec3bc1bfbd5f",
       "run_id": "flagship-06-bls-dissent-correction",
       "site_index_path": "examples/showcase/06-bls-dissent-correction/site/index.html",
-      "title": "Late-Reporting Drift Stopped, Yet Payrolls Still Run on a Forecasted Ledger",
+      "site_index_sha256": "516e61dff3ea145ebc5b3d1fb17f347515e154a7110f5ccffcc77b5f69e9fd6f",
+      "title": "The Sample Held, the Ledger Still Waits",
       "trace_head_path": "examples/showcase/06-bls-dissent-correction/traces/flagship-06-bls-dissent-correction.jsonl.head",
+      "trace_head_sha256": "e817ec2678e96aa42046a6def8fcf65f98cc90c8e02154a7caf841f9bb1b6d4e",
       "trace_path": "examples/showcase/06-bls-dissent-correction/traces/flagship-06-bls-dissent-correction.jsonl",
-      "trace_sha256": "ead8961b78aa7aea7dbb7d9e61a896ce6a0d279b66837e63f64a0ad1777d9187",
+      "trace_sha256": "fa0bd02a06aae73e1f0746cfa455ce5a264251b88fb3902e767bb9511af11fb4",
       "verifier": "python3 -I scripts/verify_m14.py --offline --json",
       "voice": "polemicist",
       "voice_score": 50
@@ -40,6 +47,7 @@
       "run_id": "bls-2026-oct",
       "title": "The Minus Sign Returns to July, and Still Changes Little",
       "trace_head_path": "examples/showcase/bls-2026-oct.jsonl.head",
+      "trace_head_sha256": "61fa7026fb07d092120473f27fb00a12b8f576cc2236bad971872ac90910f9f0",
       "trace_path": "examples/showcase/bls-2026-oct.jsonl",
       "trace_sha256": "09b74dea0fb205c65867b239fe40871d262f784ef553184878834da451b66e06",
       "verifier": "python3 -I scripts/verify_bls_double_reversal.py --json",
@@ -58,6 +66,7 @@
       "run_id": "evolve-02-library-erratum",
       "title": "The Bare Plywood Beneath Aldergrove's Fine Amnesty",
       "trace_head_path": "examples/showcase/evolve-02-library-erratum.jsonl.head",
+      "trace_head_sha256": "03ebe04cab40d15fb94d6e493d59454371e7eff4e41948e6a236eed113f08641",
       "trace_path": "examples/showcase/evolve-02-library-erratum.jsonl",
       "trace_sha256": "416fe9b6964c6ab68117083cbf01b700880d88d5c491ae074db77a35616a4510",
       "verifier": "python3 -I scripts/verify_evolving.py --replay --json",
@@ -107,5 +116,6 @@
       "voice_score": 50
     }
   ],
-  "schema_version": "m14b.showcase_trace_manifest.v1"
+  "note": "Flagships #6 and #5 (bls-2026-oct) carry portable relative paths and verified SHA-256 chains; legacy sealed Flagships #1-#4 retain their original archival receipts unmodified.",
+  "schema_version": "m14b.showcase_trace_manifest.v2"
 }

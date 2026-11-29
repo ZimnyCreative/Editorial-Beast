@@ -11,6 +11,9 @@ from pathlib import Path
 from frontier._files import read_file, resolve_trusted_root, strict_json
 from frontier.safety.audit import utc_now
 
+_ISO_DATETIME = re.compile(
+    r"\b(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))\b"
+)
 _ISO_DATE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
 _HEADER_DATE = re.compile(
     r"(?im)^(?:published(?:_at|_date)?|date|updated|last[-_ ]updated|issued)[ \t]*:[ \t]*([^\r\n]{4,80})$"
@@ -48,6 +51,13 @@ def _parse_any_date(candidate: str) -> str | None:
     cleaned = candidate.strip().strip("\"'")
     if not cleaned:
         return None
+    iso_dt = _ISO_DATETIME.search(cleaned)
+    if iso_dt:
+        try:
+            dt = datetime.fromisoformat(iso_dt.group(1).replace("Z", "+00:00"))
+            return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except ValueError:
+            pass
     iso = _ISO_DATE.search(cleaned)
     if iso:
         try:
@@ -62,6 +72,27 @@ def _parse_any_date(candidate: str) -> str | None:
     except (TypeError, ValueError, IndexError, OverflowError):
         pass
     return None
+
+
+def is_published_after_as_of(published_at: str | None, as_of_utc: str) -> bool:
+    """Return True strictly when an explicit source published_at timestamp/date postdates as_of_utc."""
+    if not published_at:
+        return False
+    ref_dt = datetime.fromisoformat(normalize_as_of_utc(as_of_utc).replace("Z", "+00:00"))
+    raw = published_at.strip()
+    if "T" in raw:
+        try:
+            pub_dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if pub_dt.tzinfo is None:
+                pub_dt = pub_dt.replace(tzinfo=timezone.utc)
+            return pub_dt.astimezone(timezone.utc) > ref_dt
+        except ValueError:
+            pass
+    try:
+        pub_date = date.fromisoformat(raw[:10])
+    except ValueError:
+        return False
+    return pub_date > ref_dt.date()
 
 
 def extract_published_at(text: str) -> str | None:
@@ -111,6 +142,7 @@ def check_packet_freshness(
     *,
     stale_days: int = 30,
     as_of_utc: str | None = None,
+    workspace_root: Path | None = None,
 ) -> dict:
     """Audit every cited/clean source in a delivered packet for age and on-disk hash drift."""
     if type(stale_days) is not int or stale_days < 0:
@@ -138,6 +170,25 @@ def check_packet_freshness(
 
         if source_path_str:
             disk_path = Path(source_path_str)
+            if not disk_path.is_absolute():
+                if ".." in disk_path.parts:
+                    disk_path = Path("__invalid_traversal__")
+                else:
+                    search_bases = [
+                        *([] if workspace_root is None else [workspace_root]),
+                        run_dir.parent.parent,
+                        run_dir.parent,
+                        run_dir,
+                        Path.cwd(),
+                    ]
+                    resolved_match: Path | None = None
+                    for base in search_bases:
+                        base_res = base.resolve()
+                        cand = base_res / disk_path
+                        if cand.is_file() and not cand.is_symlink() and cand.resolve() == cand and cand.resolve().is_relative_to(base_res):
+                            resolved_match = cand
+                            break
+                    disk_path = resolved_match if resolved_match is not None else Path("__missing_relative__")
             if disk_path.is_file() and not disk_path.is_symlink():
                 try:
                     with read_file(disk_path) as fh:

@@ -1,16 +1,19 @@
 {
-  "flagship_06_draft_sha256": "2f630785a1721dc5b3accb3ed24f55866def117439daf9ff63a14b8efabc1db8",
+  "automated_redline_repeats": 0,
+  "bare_benchmark_avg_qualifier_slip": false,
+  "final_draft_learned_hard_blocks": 0,
+  "final_draft_schedule_vs_completion_tense": 0,
+  "final_draft_unsourced_numeric_assertion": 0,
+  "flagship_06_draft_sha256": "7144c771b47946d416f1705ad556cc937da1a7043817482d2ef6d7383ca96d6b",
   "flagship_06_run_id": "flagship-06-bls-dissent-correction",
-  "head_hash": "b6fc4b607ba91b6cab1a0b0db03167f4cee722d9369dd10b568e5bb244936358",
-  "learned_hard_blocks_triggered": 0,
+  "head_hash": "e34e0b91117425f83667fed31666449897c5677bd30aba781b9265dd0d48b6e0",
   "lessons_count": 2,
   "lessons_path": "examples/showcase/06-bls-dissent-correction/editorial_lessons.jsonl",
-  "schedule_vs_completion_tense_repeats": 0,
-  "schema_version": "m14b.lessons_verification_receipt.v1",
+  "live_stage4_hard_blocks_triggered": 0,
+  "note": "automated_redline_repeats measures deterministic redline checks on the final delivered draft; bare_benchmark_avg_qualifier_slip separately audits the 'absolute average' qualifier.",
+  "schema_version": "m14b.lessons_verification_receipt.v2",
   "seeded_defect_classes": [
     "schedule_vs_completion_tense",
     "unsourced_numeric_assertion"
-  ],
-  "unsourced_numeric_assertion_repeats": 0,
-  "zero_defect_repeat_verified": true
+  ]
 }

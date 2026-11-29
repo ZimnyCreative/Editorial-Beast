@@ -30,7 +30,7 @@ from frontier._files import (
 from frontier.config import FrontierConfig
 from frontier.contracts import LOW_CONFIDENCE_THRESHOLD, load_reader_profile
 from frontier.corpus import SUPPORTED_EXTENSIONS, ingest_corpus, iter_corpus_entries
-from frontier.freshness import normalize_as_of_utc
+from frontier.freshness import is_published_after_as_of, normalize_as_of_utc
 from frontier.intent_before import (
     AssignmentBrief,
     ensure_opening_disclosure,
@@ -40,7 +40,7 @@ from frontier.intent_before import (
     is_short_working_brief,
     validate_assignment_text,
 )
-from frontier.learning import format_revision_guardrails
+from frontier.learning import format_revision_guardrails, verify_lessons_chain
 from frontier.llm import EDITORIAL_PROTOCOL, GALLEY_RULE, LLMRequest, create_backend
 from frontier.redline import run_redline
 from frontier.memory import (
@@ -76,7 +76,7 @@ _TEXT_ENTITIES = re.compile(r"&&#35;x27;|&(?:amp;)*(?:apos|#(?:39|95|x27|x5f));"
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 _PACKET_FILES = frozenset({"draft.md", "evidence_packet.json", "editorial_memo.md", "outbound_sink.jsonl"})
-_STAGE_TOKENS = {"inquiry": 4096, "evidence": 6144, "redteam": 6144, "draft": 8192, "revision": 8192}
+_STAGE_TOKENS = {"inquiry": 4096, "evidence": 6144, "redteam": 6144, "draft": 8192, "revision": 16384}
 _PRE_DRAFT_STAGES = frozenset({"inquiry", "evidence", "redteam"})
 _EXTRA_RETRY_URL_RE = re.compile(
     r"(?i)(?:[a-z][a-z0-9+.-]*\s*(?:\[\s*:\s*//\s*\]|\[\s*:\s*\]\s*//|:\s*//)"
@@ -495,16 +495,22 @@ def _resolve_audit_trace(output: Path, recorded_path: str | None, override: Path
                 if resolved.is_file():
                     return resolved
             elif ".." not in candidate.parts:
-                for base in (Path.cwd(), output.parent, output):
-                    rel_candidate = base / candidate
-                    if rel_candidate.is_file():
-                        return resolve_trusted_root(rel_candidate.parent) / rel_candidate.name
+                for base in (output.parent, output, output.parent.parent, Path.cwd()):
+                    base_res = base.resolve()
+                    rel_candidate = base_res / candidate
+                    if (
+                        rel_candidate.is_file()
+                        and not rel_candidate.is_symlink()
+                        and rel_candidate.resolve() == rel_candidate
+                        and rel_candidate.resolve().is_relative_to(base_res)
+                    ):
+                        return rel_candidate
     # Support relocated packet directories when sibling traces/<run_id>.jsonl or <parent>/<run_id>.jsonl moved alongside output/<run_id>.
     for sibling in (
         output.parent.parent / "traces" / f"{output.name}.jsonl",
         output.parent / f"{output.name}.jsonl",
     ):
-        if sibling.is_file():
+        if sibling.is_file() and not sibling.is_symlink():
             return resolve_trusted_root(sibling.parent) / sibling.name
     if isinstance(recorded_path, str) and recorded_path:
         candidate = Path(recorded_path)
@@ -702,7 +708,21 @@ def _rule_ids(reasons):
             for reason in reasons]
 
 
-def _provenance(source):
+def _portable_path(raw_path: str | Path, workspace_root: Path | None) -> str:
+    text = str(raw_path or "")
+    if not text or workspace_root is None:
+        return text
+    try:
+        p = Path(text).resolve()
+        ws = workspace_root.resolve()
+        if p.is_relative_to(ws):
+            return p.relative_to(ws).as_posix()
+    except OSError:
+        pass
+    return text
+
+
+def _provenance(source, *, workspace_root: Path | None = None):
     base = {name: getattr(source, name) for name in (
         "source_id", "rel_path", "media_type", "sha256", "raw_size", "status",
         "anomalies", "guardrail_findings",
@@ -710,15 +730,15 @@ def _provenance(source):
     base["published_at"] = getattr(source, "published_at", None)
     base["captured_at_utc"] = getattr(source, "captured_at_utc", "")
     base["citation_sha256"] = source.sha256
-    base["source_path"] = getattr(source, "source_path", "")
+    base["source_path"] = _portable_path(getattr(source, "source_path", ""), workspace_root)
     base["source_tier"] = getattr(source, "source_tier", "free")
     base["private_brief_only"] = bool(getattr(source, "private_brief_only", False))
     return base
 
 
-def _quarantine_evidence(report):
+def _quarantine_evidence(report, *, workspace_root: Path | None = None):
     return {
-        "quarantined_sources": [{**_provenance(source),
+        "quarantined_sources": [{**_provenance(source, workspace_root=workspace_root),
                                  "anomaly_rule_ids": _rule_ids(source.anomalies),
                                  "guardrail_rule_ids": _rule_ids(source.guardrail_findings)}
                                 for source in report.sources if source.status == "QUARANTINED"],
@@ -825,7 +845,25 @@ class FrontierPipeline:
         self._gather_hashes: tuple[str, str] = ("", "")
         self._gather_merged_files: dict[str, str] | None = None
         self._lessons_path: Path | None = None
+        self._lessons_head_hash: str | None = None
+        self._lessons_count: int = 0
         self._active_corpus_dir: Path | None = None
+
+    def _verify_pinned_lessons(self) -> tuple[str, int]:
+        """Fail-closed verification of preflighted lessons ledger & pinned head hash."""
+        assert self._lessons_path is not None and self._lessons_head_hash is not None
+        raw_path = self._lessons_path
+        head_path = raw_path.with_name(raw_path.name + ".head")
+        if raw_path.is_symlink() or not raw_path.is_file():
+            raise ValueError(f"Lessons ledger missing or symlinked: {raw_path}")
+        if head_path.is_symlink() or not head_path.is_file():
+            raise ValueError(f"Lessons checkpoint (.head) missing or symlinked: {head_path}")
+        ok, errs, entries = verify_lessons_chain(
+            raw_path, expected_head_hash=self._lessons_head_hash, expected_min_count=1,
+        )
+        if not ok or not entries:
+            raise ValueError(f"Lessons ledger integrity check failed: {'; '.join(errs) or 'empty ledger'}")
+        return entries[-1]["entry_hash"], len(entries)
 
     def run(self, corpus_dir: Path | None, *, run_id: str | None = None, replay_file: Path | None = None,
             record_file: Path | None = None, as_of_utc: str | None = None,
@@ -840,7 +878,35 @@ class FrontierPipeline:
         if self._started:
             raise RuntimeError("Create a new FrontierPipeline for each run")
         self._started = True
-        self._lessons_path = resolve_trusted_root(lessons_path) if lessons_path is not None else None
+        if lessons_path is not None:
+            raw_lessons = Path(lessons_path)
+            if ".." in raw_lessons.parts:
+                raise ValueError(f"Parent traversal prohibited in lessons path: {lessons_path}")
+            if raw_lessons.is_symlink():
+                raise ValueError(f"Lessons ledger must not be a symlink: {lessons_path}")
+            abs_lessons = raw_lessons if raw_lessons.is_absolute() else (Path.cwd().resolve() / raw_lessons)
+            assert_non_symlink_dir(abs_lessons.parent)
+            if abs_lessons.is_symlink() or not abs_lessons.is_file():
+                raise ValueError(f"Lessons ledger must be an existing non-symlink file: {lessons_path}")
+            head_lessons = abs_lessons.with_name(abs_lessons.name + ".head")
+            if head_lessons.is_symlink() or not head_lessons.is_file():
+                raise ValueError(f"Lessons ledger requires an existing non-symlink .head checkpoint: {head_lessons}")
+            if corpus_dir is not None:
+                corpus_res = Path(corpus_dir).resolve()
+                if abs_lessons.resolve().is_relative_to(corpus_res):
+                    raise ValueError("Keep editorial_lessons.jsonl outside the corpus directory")
+            ok_l, errs_l, entries_l = verify_lessons_chain(abs_lessons, expected_min_count=1)
+            if not ok_l or not entries_l:
+                raise ValueError(
+                    f"Lessons ledger preflight failed: {'; '.join(errs_l) or 'ledger must contain at least one entry'}"
+                )
+            self._lessons_path = abs_lessons
+            self._lessons_head_hash = entries_l[-1]["entry_hash"]
+            self._lessons_count = len(entries_l)
+        else:
+            self._lessons_path = None
+            self._lessons_head_hash = None
+            self._lessons_count = 0
         explicit_as_of_utc = as_of_utc.strip() if isinstance(as_of_utc, str) and as_of_utc.strip() else None
         self._as_of_utc = normalize_as_of_utc(as_of_utc)
         self._lineage: dict | None = None
@@ -985,6 +1051,13 @@ class FrontierPipeline:
                 })
             self._begin(1, "inquiry")
             if force_assignment or (brief is not None and brief.strip()):
+                if brief is not None and brief.strip():
+                    brief_clean = brief.strip()
+                    self.audit.append("inquiry", "brief_bound", "frontier", {
+                        "brief_sha256": hashlib.sha256((brief_clean + "\n").encode("utf-8")).hexdigest(),
+                        "brief_exact_sha256": hashlib.sha256(brief_clean.encode("utf-8")).hexdigest(),
+                        "brief_chars": len(brief_clean),
+                    })
                 if force_assignment or is_short_working_brief(brief):
                     loaded_profile = load_reader_profile(cfg.profile_path) if cfg.profile_path is not None else None
                     self._assignment = expand_headline_brief(brief or "", profile=loaded_profile, audit=self.audit)
@@ -1035,6 +1108,23 @@ class FrontierPipeline:
                 self._event(name, payload)
             available = {source.source_id: source for source in report.sources
                          if source.status in {"CLEAN", "SANITIZED"}}
+            if explicit_as_of_utc is not None:
+                future_ids = [
+                    sid for sid, src in available.items()
+                    if is_published_after_as_of(src.published_at, self._as_of_utc)
+                ]
+                for sid in future_ids:
+                    src = available.pop(sid)
+                    self._event("temporal_cutoff_excluded", {
+                        "source_id": sid,
+                        "rel_path": src.rel_path,
+                        "published_at": src.published_at,
+                        "as_of_utc": self._as_of_utc,
+                    })
+                if future_ids and not available:
+                    raise ValueError(
+                        f"All corpus sources postdate explicit --as-of cutoff {self._as_of_utc}"
+                    )
             self._has_sanitized_sources = any(
                 source.status == "SANITIZED" or "specimen_defanged" in source.guardrail_findings
                 for source in available.values()
@@ -1642,11 +1732,17 @@ class FrontierPipeline:
         )
         pointer_addendum = _SANITIZED_POINTER_DISCIPLINE if self._has_sanitized_sources else ""
         learned_addendum = ""
-        if self._lessons_path is not None and self._lessons_path.is_file():
+        if self._lessons_path is not None:
+            l_head, l_count = self._verify_pinned_lessons()
             learned_block = format_revision_guardrails(self._lessons_path)
-            if learned_block:
-                learned_addendum = f"\n\n{learned_block}"
-                self._event("learned_guardrails_loaded", {"lessons_path": self._lessons_path.name})
+            if not learned_block:
+                raise ValueError("Lessons ledger produced no active guardrails")
+            learned_addendum = f"\n\n{learned_block}"
+            self._event("learned_guardrails_loaded", {
+                "lessons_path": self._lessons_path.name,
+                "head_hash": l_head,
+                "count": l_count,
+            })
         # P1 #6: Shared safety + output-contract preamble preserved in BOTH strict draft and strict revision!
         galley_contract_preamble = (
             f"Write the private editorial for the '{self._beat}' beat using the evidence and mapped arguments supplied. "
@@ -1745,7 +1841,8 @@ class FrontierPipeline:
                 issues.append("Remove headings from the essay body.")
             if set(_CITATION.findall("\n".join(draft.values()))) - source_ids:
                 issues.append("Cite only the selected source IDs.")
-            if self._lessons_path is not None and self._lessons_path.is_file() and self._active_corpus_dir is not None:
+            if self._lessons_path is not None and self._active_corpus_dir is not None:
+                self._verify_pinned_lessons()
                 with tempfile.TemporaryDirectory(prefix="eb-lessons-check-") as ltmp:
                     tmp_draft = Path(ltmp) / "draft.md"
                     tmp_draft.write_text(full_text, encoding="utf-8")
@@ -1823,11 +1920,13 @@ class FrontierPipeline:
                             if voice_profile is not None and voice_profile.revision_markdown
                             else ""
                         )
-                        rev_spec = (
-                            format_revision_guardrails(self._lessons_path, base_prompt=_revision_desk_spec())
-                            if self._lessons_path is not None and self._lessons_path.is_file()
-                            else _revision_desk_spec()
-                        )
+                        if self._lessons_path is not None:
+                            self._verify_pinned_lessons()
+                            rev_spec = format_revision_guardrails(
+                                self._lessons_path, base_prompt=_revision_desk_spec(),
+                            )
+                        else:
+                            rev_spec = _revision_desk_spec()
                         rev_instructions = (
                             f"{galley_contract_preamble}\n\n"
                             f"{_PULITZER_DRAFT_GATE}\n\n{rev_spec}{voice_rev}\n\n"
@@ -1889,9 +1988,9 @@ class FrontierPipeline:
         external_queries = gather_meta["search_queries"] if gather_meta is not None else 0
         self._write_packet_file(output / "evidence_packet.json", {
             "run_id": run_id, "backend": self.config.backend, "model": self.config.model,
-            "clean_sources": [_provenance(source) for source in report.sources
+            "clean_sources": [_provenance(source, workspace_root=self.config.workspace_root) for source in report.sources
                               if source.status != "QUARANTINED"],
-            "verified_quotes": [], "evidence": {}, **_quarantine_evidence(report),
+            "verified_quotes": [], "evidence": {}, **_quarantine_evidence(report, workspace_root=self.config.workspace_root),
             **({"research_gather": gather_meta} if gather_meta is not None else {}),
         })
         self._event("run_quarantined" if status == "QUARANTINED" else "run_failed",
@@ -1915,7 +2014,8 @@ class FrontierPipeline:
         receipt = output / "receipt.json"
         self._write_packet_file(receipt, {
             **data, "artifact_hashes": hashes,
-            "audit_path": str(self.audit.path), "audit_head_hash": head["entry_hash"],
+            "audit_path": _portable_path(self.audit.path, self.config.workspace_root),
+            "audit_head_hash": head["entry_hash"],
         })
         return receipt
 
@@ -1935,10 +2035,10 @@ class FrontierPipeline:
             "run_id": run_id, "backend": cfg.backend, "model": self._usage[-1].model,
             "beat": self._beat,
             "as_of_utc": self._as_of_utc,
-            "clean_sources": [{**_provenance(s), "selected": s.source_id in selected_ids}
+            "clean_sources": [{**_provenance(s, workspace_root=cfg.workspace_root), "selected": s.source_id in selected_ids}
                               for s in usable],
             "verified_quotes": [{"quote_id": quote_id, **quote} for quote_id, quote in quotes.items()],
-            **_quarantine_evidence(report),
+            **_quarantine_evidence(report, workspace_root=cfg.workspace_root),
             "evidence": evidence,
             **({"research_gather": gather_meta} if gather_meta is not None else {}),
             **({"lineage": self._lineage} if self._lineage is not None else {}),
@@ -2023,14 +2123,20 @@ class FrontierPipeline:
         external_queries = gather_meta["search_queries"] if gather_meta is not None else 0
         token_totals["search_queries"] = int(token_totals["search_queries"]) + external_queries
         self._alive("seal packet")
+        run_stage_cost = round(sum(
+            self.budget.estimate_cost(u) if hasattr(self.budget, "estimate_cost") else 0.0
+            for u in self._usage
+        ), 6) if cfg.backend == "gemini-api" else 0.0
         receipt = self._packet_receipt(output, _PACKET_FILES, {
             "run_id": run_id, "status": "COMPLETED", "backend": cfg.backend,
             "model": self._usage[-1].model, "beat": self._beat, "mode": cfg.mode,
             "as_of_utc": self._as_of_utc,
             "cost_usd": budget["run_cost_usd"],
+            "run_cost_usd": run_stage_cost if run_stage_cost > 0.0 else budget["run_cost_usd"],
             "tokens": token_totals,
             "search_queries": token_totals["search_queries"],
             "llm_calls": budget["llm_calls"],
+            "run_llm_calls": len(self._usage),
             "guardrail_counts": {field: current[field] for field in (
                 "guardrail_blocks", "guardrail_findings", "data_anomalies", "sources_quarantined",
             )},

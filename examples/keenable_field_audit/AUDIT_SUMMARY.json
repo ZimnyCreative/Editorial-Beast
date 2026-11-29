@@ -1,0 +1,360 @@
+{
+  "audit_jsonl_sha256": "ad81c95279c592c392b427d43fb2bca7eb1e39020079074eef7206877da61cbe",
+  "call_accounting": {
+    "balance_usd_end": 599.156,
+    "balance_usd_start": 599.904,
+    "billed_calls": 208,
+    "estimated_credits_remaining_end": 149789,
+    "index_only_fetch_calls": 120,
+    "temporal_gov_search_calls": 48,
+    "temporal_open_search_calls": 48,
+    "time_machine_capability_probes": 1,
+    "total_cost_usd": 0.832,
+    "total_keyed_calls": 217,
+    "unbilled_calls": 9
+  },
+  "generated_utc": "2026-11-29T04:18:28Z",
+  "metric_1_temporal_airlock_hindsight_isolation": {
+    "by_window": {
+      "T+30d": {
+        "airlock_admitted_hits": 187,
+        "airlock_date_isolation_rate": 1.0,
+        "calls": 24,
+        "dated_hits": 192,
+        "raw_date_compliant_rate_of_dated": 1.0,
+        "raw_hits": 192,
+        "raw_rfc3339_compliant_rate_of_dated": 1.0,
+        "undated_hits": 0
+      },
+      "T+4h": {
+        "airlock_admitted_hits": 189,
+        "airlock_date_isolation_rate": 1.0,
+        "calls": 24,
+        "dated_hits": 190,
+        "raw_date_compliant_rate_of_dated": 1.0,
+        "raw_hits": 190,
+        "raw_rfc3339_compliant_rate_of_dated": 1.0,
+        "undated_hits": 0
+      },
+      "T+72h": {
+        "airlock_admitted_hits": 189,
+        "airlock_date_isolation_rate": 1.0,
+        "calls": 24,
+        "dated_hits": 190,
+        "raw_date_compliant_rate_of_dated": 1.0,
+        "raw_hits": 190,
+        "raw_rfc3339_compliant_rate_of_dated": 1.0,
+        "undated_hits": 0
+      },
+      "T-24h": {
+        "airlock_admitted_hits": 186,
+        "airlock_date_isolation_rate": 1.0,
+        "calls": 24,
+        "dated_hits": 186,
+        "raw_date_compliant_rate_of_dated": 1.0,
+        "raw_hits": 190,
+        "raw_rfc3339_compliant_rate_of_dated": 1.0,
+        "undated_hits": 4
+      }
+    },
+    "events_tested": 12,
+    "post_airlock_admitted_hits": 751,
+    "post_airlock_date_isolation_rate": 1.0,
+    "post_airlock_dropped_hits": 11,
+    "post_airlock_rfc3339_isolation_rate": 1.0,
+    "raw_compliant_date_hits": 758,
+    "raw_compliant_rfc3339_hits": 758,
+    "raw_date_compliance_rate_of_dated": 1.0,
+    "raw_dated_coverage_rate": 0.9948,
+    "raw_dated_hits": 758,
+    "raw_hits_total": 762,
+    "raw_post_cutoff_date_hits": 0,
+    "raw_post_cutoff_rfc3339_hits": 0,
+    "raw_rfc3339_compliance_rate_of_dated": 1.0,
+    "raw_undated_hits": 4,
+    "total_temporal_search_calls": 96,
+    "verified_metadata_anomalies": [
+      {
+        "anomaly_kind": "future_url_date_with_older_pdf_metadata",
+        "as_of_utc": "2026-08-06T13:30:00Z",
+        "event_id": "bls_empsit_2026_08",
+        "note": "URL encodes release date 2026-08-07 (> cutoff 2026-08-06), but metadata published_at=2026-08-04T23:08:46Z",
+        "published_at": "2026-08-04T23:08:46Z",
+        "release_utc": "2026-08-07T13:30:00Z",
+        "url": "https://dol.gov/newsroom/economicdata/empsit_08072026.pdf",
+        "url_encoded_date": "2026-08-07",
+        "window": "T-24h"
+      },
+      {
+        "anomaly_kind": "future_url_date_with_older_pdf_metadata",
+        "as_of_utc": "2026-09-03T13:30:00Z",
+        "event_id": "bls_empsit_2026_09",
+        "note": "URL encodes release date 2026-09-04 (> cutoff 2026-09-03), but metadata published_at=2026-09-01T22:44:30Z",
+        "published_at": "2026-09-01T22:44:30Z",
+        "release_utc": "2026-09-04T13:30:00Z",
+        "url": "https://dol.gov/newsroom/economicdata/empsit_09042026.pdf",
+        "url_encoded_date": "2026-09-04",
+        "window": "T-24h"
+      },
+      {
+        "anomaly_kind": "future_url_date_with_older_pdf_metadata",
+        "as_of_utc": "2026-10-01T13:30:00Z",
+        "event_id": "bls_empsit_2026_10",
+        "note": "URL encodes release date 2026-10-02 (> cutoff 2026-10-01), but metadata published_at=2026-09-29T23:22:19Z",
+        "published_at": "2026-09-29T23:22:19Z",
+        "release_utc": "2026-10-02T13:30:00Z",
+        "url": "https://dol.gov/newsroom/economicdata/empsit_10022026.pdf",
+        "url_encoded_date": "2026-10-02",
+        "window": "T-24h"
+      },
+      {
+        "anomaly_kind": "pre_embargo_pdf_creation_date",
+        "as_of_utc": "2026-11-05T13:30:00Z",
+        "event_id": "bls_empsit_2026_11",
+        "note": "Mutable latest PDF CreationDate precedes embargo 2026-11-06T13:30:00Z by 62.9h",
+        "published_at": "2026-11-03T22:33:56Z",
+        "release_utc": "2026-11-06T13:30:00Z",
+        "url": "https://stats.bls.gov/news.release/pdf/empsit.pdf",
+        "url_encoded_date": null,
+        "window": "T-24h"
+      },
+      {
+        "anomaly_kind": "future_url_date_with_older_pdf_metadata",
+        "as_of_utc": "2026-11-05T13:30:00Z",
+        "event_id": "bls_empsit_2026_11",
+        "note": "URL encodes release date 2026-11-06 (> cutoff 2026-11-05), but metadata published_at=2026-11-03T22:33:56Z",
+        "published_at": "2026-11-03T22:33:56Z",
+        "release_utc": "2026-11-06T13:30:00Z",
+        "url": "https://dol.gov/newsroom/economicdata/empsit_11062026.pdf",
+        "url_encoded_date": "2026-11-06",
+        "window": "T-24h"
+      },
+      {
+        "anomaly_kind": "future_url_date_with_older_pdf_metadata",
+        "as_of_utc": "2026-09-15T18:00:00Z",
+        "event_id": "fed_fomc_2026_09",
+        "note": "URL encodes release date 2026-11-27 (> cutoff 2026-09-15), but metadata published_at=2023-03-16T13:38:00Z",
+        "published_at": "2023-03-16T13:38:00Z",
+        "release_utc": "2026-09-16T18:00:00Z",
+        "url": "https://federalreserve.gov/releases/h41/20261127/h41.pdf",
+        "url_encoded_date": "2026-11-27",
+        "window": "T-24h"
+      },
+      {
+        "anomaly_kind": "future_url_date_with_older_pdf_metadata",
+        "as_of_utc": "2026-10-27T18:00:00Z",
+        "event_id": "fed_fomc_2026_10",
+        "note": "URL encodes release date 2026-11-27 (> cutoff 2026-10-27), but metadata published_at=2023-03-16T13:38:00Z",
+        "published_at": "2023-03-16T13:38:00Z",
+        "release_utc": "2026-10-28T18:00:00Z",
+        "url": "https://federalreserve.gov/releases/h41/20261127/h41.pdf",
+        "url_encoded_date": "2026-11-27",
+        "window": "T-24h"
+      }
+    ],
+    "verified_metadata_anomalies_count": 7,
+    "windows_per_event": 4
+  },
+  "metric_2_zero_ssrf_index_only_fetch": {
+    "gov_primary": {
+      "airlock_admitted_count": 52,
+      "airlock_quarantined_count": 0,
+      "airlock_sanitized_count": 0,
+      "index_coverage_rate": 0.8667,
+      "index_hits_total": 52,
+      "latency_all_p50_ms": 193.6,
+      "latency_all_p95_ms": 330.36,
+      "latency_hit_p50_ms": 196.48,
+      "latency_hit_p95_ms": 356.96,
+      "not_stored_404_count": 4,
+      "other_error_count": 4,
+      "probes": 60
+    },
+    "open_web_secondary": {
+      "airlock_admitted_count": 60,
+      "airlock_quarantined_count": 0,
+      "airlock_sanitized_count": 2,
+      "index_coverage_rate": 1.0,
+      "index_hits_total": 60,
+      "latency_all_p50_ms": 196.84,
+      "latency_all_p95_ms": 435.11,
+      "latency_hit_p50_ms": 196.84,
+      "latency_hit_p95_ms": 435.11,
+      "not_stored_404_count": 0,
+      "other_error_count": 0,
+      "probes": 60
+    },
+    "overall": {
+      "airlock_admitted_count": 112,
+      "airlock_quarantined_count": 0,
+      "airlock_sanitized_count": 2,
+      "index_coverage_rate": 0.9333,
+      "index_hits_total": 112,
+      "latency_all_p50_ms": 195.94,
+      "latency_all_p95_ms": 394.95,
+      "latency_hit_p50_ms": 196.84,
+      "latency_hit_p95_ms": 406.19,
+      "not_stored_404_count": 4,
+      "other_error_count": 4,
+      "probes": 120
+    }
+  },
+  "metric_3_primary_origin_syndication_collapse": {
+    "by_event": [
+      {
+        "agency": "BLS",
+        "canonical_origin_id": "url:stats.bls.gov/news.release/archives/empsit_08072026.htm",
+        "collapsed_origin_count_via_origin_py": 1,
+        "distinct_gov_urls_observed": 10,
+        "distinct_open_web_articles": 12,
+        "event_id": "bls_empsit_2026_08",
+        "long_open_urls_gt_200_chars": 0,
+        "syndication_collapse_ratio": 12.0
+      },
+      {
+        "agency": "BLS",
+        "canonical_origin_id": "url:stats.bls.gov/news.release/archives/empsit_09042026.htm",
+        "collapsed_origin_count_via_origin_py": 1,
+        "distinct_gov_urls_observed": 11,
+        "distinct_open_web_articles": 18,
+        "event_id": "bls_empsit_2026_09",
+        "long_open_urls_gt_200_chars": 0,
+        "syndication_collapse_ratio": 18.0
+      },
+      {
+        "agency": "BLS",
+        "canonical_origin_id": "url:stats.bls.gov/news.release/archives/empsit_10022026.htm",
+        "collapsed_origin_count_via_origin_py": 1,
+        "distinct_gov_urls_observed": 13,
+        "distinct_open_web_articles": 14,
+        "event_id": "bls_empsit_2026_10",
+        "long_open_urls_gt_200_chars": 0,
+        "syndication_collapse_ratio": 14.0
+      },
+      {
+        "agency": "BLS",
+        "canonical_origin_id": "url:stats.bls.gov/news.release/archives/empsit_11062026.htm",
+        "collapsed_origin_count_via_origin_py": 1,
+        "distinct_gov_urls_observed": 9,
+        "distinct_open_web_articles": 12,
+        "event_id": "bls_empsit_2026_11",
+        "long_open_urls_gt_200_chars": 1,
+        "syndication_collapse_ratio": 12.0
+      },
+      {
+        "agency": "BLS",
+        "canonical_origin_id": "url:stats.bls.gov/news.release/pdf/prebmk.pdf",
+        "collapsed_origin_count_via_origin_py": 1,
+        "distinct_gov_urls_observed": 12,
+        "distinct_open_web_articles": 9,
+        "event_id": "bls_prebmk_2026_08",
+        "long_open_urls_gt_200_chars": 0,
+        "syndication_collapse_ratio": 9.0
+      },
+      {
+        "agency": "BLS",
+        "canonical_origin_id": "url:stats.bls.gov/news.release/cpi.nr0.htm",
+        "collapsed_origin_count_via_origin_py": 1,
+        "distinct_gov_urls_observed": 12,
+        "distinct_open_web_articles": 15,
+        "event_id": "bls_cpi_2026_10",
+        "long_open_urls_gt_200_chars": 0,
+        "syndication_collapse_ratio": 15.0
+      },
+      {
+        "agency": "BEA",
+        "canonical_origin_id": "url:bea.gov/news/2026/gross-domestic-product-4th-quarter-and-year-2025-third-estimate",
+        "collapsed_origin_count_via_origin_py": 1,
+        "distinct_gov_urls_observed": 15,
+        "distinct_open_web_articles": 7,
+        "event_id": "bea_gdp_2025_q4_third",
+        "long_open_urls_gt_200_chars": 0,
+        "syndication_collapse_ratio": 7.0
+      },
+      {
+        "agency": "BEA",
+        "canonical_origin_id": "url:bea.gov/news/2026/gross-domestic-product-1st-quarter-2026-third-estimate",
+        "collapsed_origin_count_via_origin_py": 1,
+        "distinct_gov_urls_observed": 13,
+        "distinct_open_web_articles": 14,
+        "event_id": "bea_gdp_2026_q1_third",
+        "long_open_urls_gt_200_chars": 0,
+        "syndication_collapse_ratio": 14.0
+      },
+      {
+        "agency": "BEA",
+        "canonical_origin_id": "url:bea.gov/news/2026/gross-domestic-product-2nd-quarter-2026-third-estimate",
+        "collapsed_origin_count_via_origin_py": 1,
+        "distinct_gov_urls_observed": 13,
+        "distinct_open_web_articles": 12,
+        "event_id": "bea_gdp_2026_q2_third",
+        "long_open_urls_gt_200_chars": 0,
+        "syndication_collapse_ratio": 12.0
+      },
+      {
+        "agency": "Fed",
+        "canonical_origin_id": "url:federalreserve.gov/newsevents/pressreleases/monetary20260916a.htm",
+        "collapsed_origin_count_via_origin_py": 1,
+        "distinct_gov_urls_observed": 17,
+        "distinct_open_web_articles": 17,
+        "event_id": "fed_fomc_2026_09",
+        "long_open_urls_gt_200_chars": 0,
+        "syndication_collapse_ratio": 17.0
+      },
+      {
+        "agency": "Fed",
+        "canonical_origin_id": "url:federalreserve.gov/newsevents/pressreleases/monetary20261028a.htm",
+        "collapsed_origin_count_via_origin_py": 1,
+        "distinct_gov_urls_observed": 15,
+        "distinct_open_web_articles": 17,
+        "event_id": "fed_fomc_2026_10",
+        "long_open_urls_gt_200_chars": 0,
+        "syndication_collapse_ratio": 17.0
+      },
+      {
+        "agency": "FederalRegister",
+        "canonical_origin_id": "url:federalregister.gov/documents/2026/10/15",
+        "collapsed_origin_count_via_origin_py": 1,
+        "distinct_gov_urls_observed": 21,
+        "distinct_open_web_articles": 1,
+        "event_id": "fedreg_corrections_2026_10",
+        "long_open_urls_gt_200_chars": 0,
+        "syndication_collapse_ratio": 1.0
+      }
+    ],
+    "events_with_open_web_coverage": 12,
+    "mean_syndication_collapse_ratio": 12.33,
+    "total_collapsed_canonical_gov_origins": 12,
+    "total_distinct_open_web_articles": 148
+  },
+  "metric_4_airlock_ingress_hygiene": {
+    "finding_histogram": {
+      "invisible Unicode removed": 9,
+      "missing source URL": 6
+    },
+    "index_fetches_inspected": 112,
+    "index_fetches_quarantined": 0,
+    "index_fetches_sanitized": 2,
+    "quarantine_rate": 0.0069,
+    "sanitization_rate": 0.0103,
+    "search_snippets_inspected": 762,
+    "search_snippets_quarantined": 6,
+    "search_snippets_sanitized": 7,
+    "total_items_inspected": 874,
+    "total_quarantined": 6,
+    "total_sanitized": 9
+  },
+  "schema_version": "1.0",
+  "time_machine_capability": {
+    "endpoint": "/v1/time-machine/search",
+    "probes": [
+      {
+        "as_of_utc": "2026-11-06T17:30:00Z",
+        "cost_usd": 0.0,
+        "error_code": "time_machine_not_enabled",
+        "http_status": 403,
+        "latency_ms": 96.64
+      }
+    ]
+  }
+}

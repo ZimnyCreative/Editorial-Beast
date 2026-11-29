@@ -1,0 +1,70 @@
+{
+  "monitors": [
+    {
+      "monitor": {
+        "id": "mon_671796f58a9c4a17a4d5d713",
+        "name": "Editorial-Beast Federal Register Correction Notices",
+        "status": "active",
+        "taint": "external_web_untrusted",
+        "type": "search"
+      },
+      "poll_diff": {
+        "added": [],
+        "changed": false,
+        "content_sha256": "671dbb8019a82d18c22c24f3b8e2ede4a6740e4f5909046d01b38404a24ab574",
+        "cost_usd": 0.0,
+        "monitor_id": "mon_671796f58a9c4a17a4d5d713",
+        "quarantined": 0,
+        "quarantined_count": 0,
+        "removed": [],
+        "run_id": "mrun_4b3f448b162f4d51a69ccd97",
+        "status": "completed",
+        "summary": "",
+        "taint": "external_web_untrusted",
+        "version": null
+      }
+    },
+    {
+      "monitor": {
+        "id": "mon_0cca28729d644c19b1980178",
+        "name": "Editorial-Beast BLS Employment Situation Payroll Revisions",
+        "status": "active",
+        "taint": "external_web_untrusted",
+        "type": "search"
+      },
+      "poll_diff": {
+        "added": [],
+        "changed": false,
+        "content_sha256": "77d4e2f2cf202b66ac6401e8ccb07b7d1d8d8145f55c807bb3c3f869785aea54",
+        "cost_usd": 0.0,
+        "monitor_id": "mon_0cca28729d644c19b1980178",
+        "quarantined": 0,
+        "quarantined_count": 0,
+        "removed": [],
+        "run_id": "mrun_613eefebbaaa4e9abad75578",
+        "status": "completed",
+        "summary": "",
+        "taint": "external_web_untrusted",
+        "version": null
+      }
+    }
+  ],
+  "polled_utc": "2026-11-29T04:18:31Z",
+  "schema_version": "1.0",
+  "stats": {
+    "by_schedule": {
+      "cron": 0,
+      "interval": 2,
+      "manual": 0,
+      "once": 0
+    },
+    "by_status": {
+      "active": 2,
+      "completed": 0,
+      "disabled": 0,
+      "paused": 0
+    },
+    "taint": "external_web_untrusted",
+    "total": 2
+  }
+}

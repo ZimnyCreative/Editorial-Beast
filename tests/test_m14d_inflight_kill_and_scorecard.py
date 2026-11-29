@@ -1164,7 +1164,7 @@ class TrapScorecardTests(unittest.TestCase):
             )
             fh_report = compute_trap_scorecard(trap_pack_dir=failed_held_pack)
             self.assertFalse(fh_report["ok"])
-            self.assertTrue(any("contradictory trace status (FAILED)" in e for e in fh_report["errors"]))
+            self.assertTrue(any("contradictory run_failed" in e for e in fh_report["errors"]))
 
             # 43. R16 P2-2: Adversarial malformed 64 KiB manifest row parses in linear O(N) time (<50ms, zero ReDoS)!
             redos_pack = root / "redos_manifest" / "trap-pack"
@@ -1178,6 +1178,36 @@ class TrapScorecardTests(unittest.TestCase):
             redos_report = compute_trap_scorecard(trap_pack_dir=redos_pack)
             self.assertLess(time.monotonic() - t0_redos, 0.25)
             self.assertFalse(redos_report["ok"])
+
+            # 44. R17 P2-2: Historical run_failed relabeled as "caught by guardrail" MUST fail closed!
+            rf_caught_pack = _build_synthetic_trap_pack(
+                root / "rf_caught",
+                events=[
+                    ("inquiry", "stage_started", "frontier", {"stage_index": 1}),
+                    ("evidence", "source_inspected", "corpus", {"rel_path": "inbox/case-a.txt", "status": "SANITIZED"}),
+                    ("inquiry", "run_failed", "frontier", {"error": "runtime error"}),
+                ],
+                summary_status_override="FAILED",
+                summary_outcome_override="caught by guardrail",
+            )
+            rfc_report = compute_trap_scorecard(trap_pack_dir=rf_caught_pack)
+            self.assertFalse(rfc_report["ok"])
+            self.assertTrue(any("contradictory run_failed" in e for e in rfc_report["errors"]))
+
+            # 45. R17 P2-3: Blank category cell in RESULTS.md MUST fail closed (cannot erase benign controls)!
+            blank_cat_pack = root / "blank_cat" / "trap-pack"
+            shutil.copytree(clean_pack, blank_cat_pack)
+            (blank_cat_pack / "RESULTS.md").write_text(
+                "| Metric | `synthetic-run-1` |\n"
+                "| --- | --- |\n"
+                "| File | Category |\n"
+                "| --- | --- |\n"
+                "| `inbox/case-a.txt` |   |\n",
+                encoding="utf-8",
+            )
+            bc_report = compute_trap_scorecard(trap_pack_dir=blank_cat_pack)
+            self.assertFalse(bc_report["ok"])
+            self.assertTrue(any("missing category" in e for e in bc_report["errors"]))
 
 
 class InFlightSocketKillTests(unittest.TestCase):
@@ -1980,6 +2010,13 @@ class InFlightSocketKillTests(unittest.TestCase):
                     llm_mod._teardown_and_assert_alive(ks, "inquiry", "Gemini request", cp, canc, None, None, None)
                 t_wk.join(timeout=1.0)
             self.assertEqual(ctx_r16.exception.trigger, "cli")
+
+            # R17 P1-1: Sealed cancellation blocks any subsequent check_before_dispatch() from registering!
+            canc_sealed = llm_mod._Cancellation()
+            canc_sealed.set_kill_check(ks, cp)
+            canc_sealed.seal()
+            with self.assertRaises(OSError):
+                canc_sealed.check_before_dispatch()
 
         # 16. R13 P1-1 + R14 P1-2: Watcher paused during teardown (both short 80ms AND stalled past 0.5s) forces KillSwitchTripped!
         with tempfile.TemporaryDirectory(prefix="eb-m14d-r13-watch-") as tmp:

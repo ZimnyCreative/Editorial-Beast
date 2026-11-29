@@ -459,6 +459,8 @@ class _Cancellation:
     def check_before_dispatch(self) -> None:
         """Recheck killswitch immediately before sending bytes (after TCP/TLS connect)."""
         with self._kill_check_cond:
+            if self._sealed or self.cancelled:
+                raise OSError("Request was cancelled")
             kill_check = self._kill_check
             if kill_check is None:
                 return
@@ -542,22 +544,15 @@ class _Cancellation:
             sock = self._socket
             self._socket = None
             if sock is not None:
-                was_open = False
-                try:
-                    fileno = getattr(sock, "fileno", None)
-                    if callable(fileno):
-                        was_open = fileno() >= 0
-                    else:
-                        was_open = not bool(getattr(sock, "_closed", False))
-                except OSError:
-                    was_open = False
+                closed_by_seal = False
                 try:
                     sock.shutdown(socket.SHUT_RDWR)
+                    closed_by_seal = True
                 except OSError:
-                    pass
+                    closed_by_seal = False
                 finally:
                     sock.close()
-                    if was_open:
+                    if closed_by_seal:
                         self._socket_closed = True
             return dispatched
 

@@ -481,7 +481,7 @@ class _Cancellation:
     def record_watcher_trip(self, reason: str, trigger: str, ts_utc: str) -> None:
         with self._lock:
             self._watcher_trip = (reason, trigger, ts_utc)
-            self._cancelled.set()
+            self._seal_locked()
 
     def get_watcher_trip(self) -> tuple[str, str, str] | None:
         with self._lock:
@@ -536,26 +536,29 @@ class _Cancellation:
         self.dispatch_event.set()
         return True
 
+    def _seal_locked(self) -> bool:
+        self._sealed = True
+        self._cancelled.set()
+        dispatched = self.dispatched
+        sock = self._socket
+        self._socket = None
+        if sock is not None:
+            closed_by_seal = False
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+                closed_by_seal = True
+            except OSError:
+                closed_by_seal = False
+            finally:
+                sock.close()
+                if closed_by_seal:
+                    self._socket_closed = True
+        return dispatched
+
     def seal(self) -> bool:
         """Atomically seal cancellation, close any active socket, and return whether dispatch began."""
         with self._lock:
-            self._sealed = True
-            self._cancelled.set()
-            dispatched = self.dispatched
-            sock = self._socket
-            self._socket = None
-            if sock is not None:
-                closed_by_seal = False
-                try:
-                    sock.shutdown(socket.SHUT_RDWR)
-                    closed_by_seal = True
-                except OSError:
-                    closed_by_seal = False
-                finally:
-                    sock.close()
-                    if closed_by_seal:
-                        self._socket_closed = True
-            return dispatched
+            return self._seal_locked()
 
     def seal_with_status(self) -> tuple[bool, bool]:
         """Atomically seal cancellation and return ``(dispatched, socket_closed)`` without blocking."""
@@ -579,6 +582,8 @@ class _DispatchTracking:
             self.connect()
         self.cancellation.check_before_dispatch()
         first = self.cancellation.begin_dispatch()
+        if self.cancellation.cancelled:
+            raise OSError("Request was cancelled")
         super().send(data)
         if first:
             self.cancellation.notify_dispatched()

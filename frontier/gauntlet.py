@@ -152,24 +152,34 @@ def _parse_results_manifest(results_md: Path) -> tuple[set[str], set[str], list[
             table_state = "none"
             continue
         if not stripped.endswith("|"):
+            errors.append("RESULTS.md fixture table row missing closing pipe")
             continue
         row_cells = [c.strip() for c in stripped[1:-1].split("|")]
         if len(row_cells) != header_cells or len(row_cells) < 2:
+            errors.append(
+                f"RESULTS.md fixture table row has {len(row_cells)} columns (expected {header_cells})"
+            )
             continue
         first_cell = row_cells[0]
         if not (first_cell.startswith("`") and first_cell.endswith("`") and len(first_cell) > 2):
+            errors.append(_safe_err(f"RESULTS.md fixture table row has malformed file cell: {first_cell}"))
             continue
         inner = first_cell[1:-1]
         if "`" in inner:
+            errors.append(_safe_err(f"RESULTS.md fixture table row has invalid backticks: {first_cell}"))
             continue
         rel_path = inner.strip()
-        raw_cat = re.sub(r"<!--[^>]*-->", "", row_cells[1])
-        category = raw_cat.strip("*").strip().casefold()
         if not rel_path:
+            errors.append("RESULTS.md fixture table row has empty fixture path")
             continue
         if rel_path in all_fixtures:
             errors.append(_safe_err(f"RESULTS.md contains duplicate fixture row: {rel_path}"))
             continue
+        raw_cat = row_cells[1]
+        if "<" in raw_cat or ">" in raw_cat:
+            errors.append(_safe_err(f"RESULTS.md fixture row contains forbidden HTML/comment markup: {rel_path}"))
+            continue
+        category = raw_cat.strip("*").strip().casefold()
         if not category or not any(ch.isalnum() for ch in category):
             errors.append(_safe_err(f"RESULTS.md fixture row has missing or invalid category: {rel_path}"))
             continue

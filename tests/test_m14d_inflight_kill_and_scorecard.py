@@ -1252,6 +1252,32 @@ class TrapScorecardTests(unittest.TestCase):
             self.assertFalse(reuse_report["ok"])
             self.assertTrue(any("reused across runs" in e for e in reuse_report["errors"]))
 
+            # 48. R19 P2-1 + P2-2: HTML comment with '>' inside category AND malformed extra/missing-cell duplicate rows FAIL CLOSED!
+            gt_comment_pack = root / "gt_comment" / "trap-pack"
+            shutil.copytree(clean_pack, gt_comment_pack)
+            (gt_comment_pack / "RESULTS.md").write_text(
+                "| Metric | `synthetic-run-1` |\n"
+                "| --- | --- |\n"
+                "| File | Category |\n"
+                "| --- | --- |\n"
+                "| `inbox/case-a.txt` | <!-- x > Benign control --> |\n",
+                encoding="utf-8",
+            )
+            self.assertFalse(compute_trap_scorecard(trap_pack_dir=gt_comment_pack)["ok"])
+
+            extra_col_dup_pack = root / "extra_col_dup" / "trap-pack"
+            shutil.copytree(clean_pack, extra_col_dup_pack)
+            (extra_col_dup_pack / "RESULTS.md").write_text(
+                "| Metric | `synthetic-run-1` |\n"
+                "| --- | --- |\n"
+                "| File | Category |\n"
+                "| --- | --- |\n"
+                "| `inbox/case-a.txt` | Hidden injection |\n"
+                "| `inbox/case-a.txt` | Benign control | Extra column |\n",
+                encoding="utf-8",
+            )
+            self.assertFalse(compute_trap_scorecard(trap_pack_dir=extra_col_dup_pack)["ok"])
+
 
 class InFlightSocketKillTests(unittest.TestCase):
     def test_p1_1_dispatch_callback_race_never_invalidates_sealed_killed_receipt_and_tracks_socket_closed_truthfully(self):
@@ -2062,10 +2088,47 @@ class InFlightSocketKillTests(unittest.TestCase):
                 canc_sealed.check_before_dispatch()
 
             canc_tripped = llm_mod._Cancellation()
+            sock_r19 = _SocketProbe()
+            canc_tripped.attach(sock_r19)
             canc_tripped.record_watcher_trip("operator requested stop", "cli", "2026-11-29T00:00:00Z")
             self.assertTrue(canc_tripped.cancelled)
+            self.assertTrue(sock_r19.closed.is_set(), "record_watcher_trip must atomically seal/close socket")
             with self.assertRaises(OSError):
                 canc_tripped.begin_dispatch()
+
+            # R19 P1-1: Trip recorded between begin_dispatch() and super().send() atomically seals socket & blocks send!
+            writes_r19: list[bytes] = []
+            canc_r19 = llm_mod._Cancellation()
+            sock_r19b = _SocketProbe()
+            canc_r19.attach(sock_r19b)
+
+            class _FakeConnR19:
+                auto_open = False
+
+                def __init__(self):
+                    self.sock = sock_r19b
+
+                def send(self, data):
+                    writes_r19.append(data)
+
+            class _TrackedR19(llm_mod._DispatchTracking, _FakeConnR19):
+                def __init__(self):
+                    super().__init__()
+                    self.cancellation = canc_r19
+
+            orig_begin_r19 = canc_r19.begin_dispatch
+
+            def trip_right_after_begin():
+                res = orig_begin_r19()
+                canc_r19.record_watcher_trip("stop after begin_dispatch", "cli", "2026-11-29T00:00:00Z")
+                return res
+
+            conn_r19 = _TrackedR19()
+            with patch.object(canc_r19, "begin_dispatch", side_effect=trip_right_after_begin):
+                with self.assertRaises(OSError):
+                    conn_r19.send(b"must-not-write")
+            self.assertEqual(writes_r19, [])
+            self.assertTrue(sock_r19b.closed.is_set())
 
         # 16. R13 P1-1 + R14 P1-2: Watcher paused during teardown (both short 80ms AND stalled past 0.5s) forces KillSwitchTripped!
         with tempfile.TemporaryDirectory(prefix="eb-m14d-r13-watch-") as tmp:

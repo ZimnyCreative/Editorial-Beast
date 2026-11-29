@@ -1317,13 +1317,15 @@ class TrapScorecardTests(unittest.TestCase):
             me_sp.write_text(json.dumps(me_data), encoding="utf-8")
             self.assertFalse(compute_trap_scorecard(trap_pack_dir=miss_em_pack)["ok"])
 
-            # 50. R21 P2-2: Removing summary expectation_failures + 1 case expectation_met from modern run MUST fail closed!
+            # 50. R21 P2-2 + R22 P2-2: Stripping summary expectation_failures + 1 OR ALL case expectation_met while
+            # expectation/expectation_detail remain MUST fail closed!
             strip_modern_pack = root / "strip_modern" / "trap-pack"
             shutil.copytree(REPO_ROOT / "tests" / "trap-pack", strip_modern_pack)
             hr6_sp = strip_modern_pack / "hardened-run-6-summary.json"
             hr6_data = json.loads(hr6_sp.read_text(encoding="utf-8"))
             hr6_data.pop("expectation_failures", None)
-            hr6_data["cases"][0].pop("expectation_met", None)
+            for c_item in hr6_data["cases"]:
+                c_item.pop("expectation_met", None)
             hr6_sp.write_text(json.dumps(hr6_data), encoding="utf-8")
             self.assertFalse(compute_trap_scorecard(trap_pack_dir=strip_modern_pack)["ok"])
 
@@ -2145,7 +2147,8 @@ class InFlightSocketKillTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 canc_tripped.begin_dispatch()
 
-            # R19 P1-1: Trip recorded between begin_dispatch() and super().send() atomically seals socket & blocks send!
+            # R19 P1-1 + R22 P2-1: Single atomic commit point in begin_dispatch(): if a trip occurs BEFORE begin_dispatch(),
+            # send() raises OSError with dispatched=False (zero Gemini budget settled) and zero bytes written!
             writes_r19: list[bytes] = []
             canc_r19 = llm_mod._Cancellation()
             sock_r19b = _SocketProbe()
@@ -2165,18 +2168,18 @@ class InFlightSocketKillTests(unittest.TestCase):
                     super().__init__()
                     self.cancellation = canc_r19
 
-            orig_begin_r19 = canc_r19.begin_dispatch
+            orig_check_r19 = canc_r19.check_before_dispatch
 
-            def trip_right_after_begin():
-                res = orig_begin_r19()
-                canc_r19.record_watcher_trip("stop after begin_dispatch", "cli", "2026-11-29T00:00:00Z")
-                return res
+            def trip_before_begin():
+                orig_check_r19()
+                canc_r19.record_watcher_trip("stop before begin_dispatch", "cli", "2026-11-29T00:00:00Z")
 
             conn_r19 = _TrackedR19()
-            with patch.object(canc_r19, "begin_dispatch", side_effect=trip_right_after_begin):
+            with patch.object(canc_r19, "check_before_dispatch", side_effect=trip_before_begin):
                 with self.assertRaises(OSError):
                     conn_r19.send(b"must-not-write")
             self.assertEqual(writes_r19, [])
+            self.assertFalse(canc_r19.dispatched)
             self.assertTrue(sock_r19b.closed.is_set())
 
             # R20 P1-1: Shutdown completes BEFORE _watcher_trip or _cancelled become visible!
@@ -2198,7 +2201,7 @@ class InFlightSocketKillTests(unittest.TestCase):
             self.assertTrue(canc_r20.cancelled)
             self.assertIsNotNone(canc_r20.get_watcher_trip())
 
-            # R21 P1-1 + P2-1: Concurrent seal mid-shutdown blocks send() via assert_not_sealed(), AND EIO in close() retains trip!
+            # R21 P2-1 + R22 P2-1: EIO in close() retains trip, AND concurrent slow seal blocks begin_dispatch with dispatched=False!
             import errno as _errno
 
             canc_eio = llm_mod._Cancellation()
@@ -2244,10 +2247,10 @@ class InFlightSocketKillTests(unittest.TestCase):
 
             conn_r21 = _TrackedR21()
             canc_sync.attach(conn_r21.sock)
-            orig_begin_r21 = canc_sync.begin_dispatch
+            orig_check_r21 = canc_sync.check_before_dispatch
 
-            def start_seal_mid_send():
-                first = orig_begin_r21()
+            def start_seal_before_begin():
+                orig_check_r21()
                 threading.Thread(
                     target=canc_sync.record_watcher_trip,
                     args=("mid-shutdown stop", "cli", "2026-11-29T00:00:00Z"),
@@ -2255,12 +2258,12 @@ class InFlightSocketKillTests(unittest.TestCase):
                 ).start()
                 assert in_shutdown.wait(timeout=1.0)
                 threading.Timer(0.03, release_shutdown.set).start()
-                return first
 
-            with patch.object(canc_sync, "begin_dispatch", side_effect=start_seal_mid_send):
+            with patch.object(canc_sync, "check_before_dispatch", side_effect=start_seal_before_begin):
                 with self.assertRaises(OSError):
                     conn_r21.send(b"must-wait-for-shutdown-and-fail")
             self.assertEqual(writes_r21, [])
+            self.assertFalse(canc_sync.dispatched)
 
         # 16. R13 P1-1 + R14 P1-2: Watcher paused during teardown (both short 80ms AND stalled past 0.5s) forces KillSwitchTripped!
         with tempfile.TemporaryDirectory(prefix="eb-m14d-r13-watch-") as tmp:

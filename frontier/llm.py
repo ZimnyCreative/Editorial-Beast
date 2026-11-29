@@ -486,12 +486,6 @@ class _Cancellation:
                 self._watcher_trip = (reason, trigger, ts_utc)
                 self._cancelled.set()
 
-    def assert_not_sealed(self) -> None:
-        """Synchronize against any in-progress seal/shutdown before invoking transport send()."""
-        with self._lock:
-            if self._sealed or self.cancelled or self._watcher_trip is not None:
-                raise OSError("Request was cancelled")
-
     def get_watcher_trip(self) -> tuple[str, str, str] | None:
         with self._lock:
             return self._watcher_trip
@@ -594,7 +588,6 @@ class _DispatchTracking:
             self.connect()
         self.cancellation.check_before_dispatch()
         first = self.cancellation.begin_dispatch()
-        self.cancellation.assert_not_sealed()
         super().send(data)
         if first:
             self.cancellation.notify_dispatched()

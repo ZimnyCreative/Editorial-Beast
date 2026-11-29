@@ -700,16 +700,20 @@ def compute_trap_scorecard(
                 declared_failed = 0
                 declared_expectation_failures = 0
                 has_expectation_failures = "expectation_failures" in summary
-                any_case_expectation_met = any(
-                    isinstance(c, dict) and "expectation_met" in c for c in cases
+                any_case_expectation_fields = any(
+                    isinstance(c, dict)
+                    and any(k in c for k in ("expectation_met", "expectation", "expectation_detail"))
+                    for c in cases
                 )
-                require_expectation_met = has_expectation_failures or any_case_expectation_met
+                require_expectation_met = has_expectation_failures or any_case_expectation_fields
                 if has_expectation_failures:
                     raw_ef = summary["expectation_failures"]
                     if type(raw_ef) is not int or raw_ef < 0:
                         run_errors.append(f"{run_name}: summary expectation_failures must be a non-negative int")
-                elif any_case_expectation_met:
-                    run_errors.append(f"{run_name}: summary missing expectation_failures for cases with expectation_met")
+                elif any_case_expectation_fields:
+                    run_errors.append(
+                        f"{run_name}: summary missing expectation_failures for cases with expectation fields"
+                    )
 
                 for case in cases:
                     if not isinstance(case, dict):

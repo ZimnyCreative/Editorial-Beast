@@ -8,6 +8,7 @@ import re
 import sys
 import unicodedata
 from collections import Counter, defaultdict
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, replace
 from importlib import resources
 from json import JSONDecodeError
@@ -27,7 +28,7 @@ from frontier._files import (
 )
 from frontier.config import FrontierConfig
 from frontier.contracts import LOW_CONFIDENCE_THRESHOLD, load_reader_profile
-from frontier.corpus import ingest_corpus
+from frontier.corpus import SUPPORTED_EXTENSIONS, ingest_corpus, iter_corpus_entries
 from frontier.freshness import normalize_as_of_utc
 from frontier.intent_before import (
     AssignmentBrief,
@@ -47,6 +48,8 @@ from frontier.memory import (
     is_private_source,
     source_memory_eligible,
 )
+from frontier.research.airlock import AirlockViolation, UserQuery
+from frontier.research.gather import gather_corpus, normalize_gather_backend
 from frontier.safety.discourse import canonical_line_map
 from frontier.trap_checks import INTENT_FLOOR, review_sources, score_intent
 from frontier.safety.audit import AuditTrail, redact_secrets
@@ -522,13 +525,114 @@ def _verify_killed_packet(output: Path, *, audit_path: Path | None = None) -> No
     if actual_files != sorted(expected_files):
         raise ValueError("QUARANTINED_PARTIAL contents do not match KILLED_RECEIPT.json")
     for name in actual_files:
-        with read_file(quarantine_dir / name):
-            pass
+        candidate = quarantine_dir / name
+        if candidate.is_dir() and not candidate.is_symlink() and (name == "gathered_corpus" or name.endswith("_gathered_corpus")):
+            _verify_quarantined_tree(candidate)
+        else:
+            with read_file(candidate):
+                pass
     if audit_path is not None or receipt.get("audit_path"):
         trace = _resolve_audit_trace(output, receipt.get("audit_path"), audit_path)
         verified, records = AuditTrail(trace, output.name).read_verified(lock=False)
         if not verified.ok or not records or receipt.get("audit_head_hash") != verified.head_hash:
             raise ValueError("Killed packet audit chain does not match KILLED_RECEIPT.json")
+
+
+def _verify_quarantined_tree(directory: Path) -> None:
+    """Recursively verify a quarantined gathered_corpus tree has no symlinks or unreadable entries."""
+    root = assert_non_symlink_dir(directory)
+    pending = [root]
+    while pending:
+        current = pending.pop()
+        with directory_fd(current, base=root) as fd, os.scandir(fd) as entries:
+            for entry in entries:
+                child = current / entry.name
+                if entry.is_symlink():
+                    raise ValueError(f"Symlink prohibited inside quarantined directory: {entry.name}")
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(child)
+                else:
+                    with read_file(child):
+                        pass
+
+
+def _verify_gathered_corpus(output: Path, gather_meta: dict) -> None:
+    """Verify gathered_corpus GATHER_RECEIPT.json, SOURCE_MANIFEST.sha256, unlisted files, and merged_corpus."""
+    if not isinstance(gather_meta, dict):
+        raise ValueError("Invalid research_gather receipt metadata")
+    expected_receipt_sha = gather_meta.get("receipt_sha256")
+    expected_manifest_sha = gather_meta.get("manifest_sha256")
+    if (
+        not isinstance(expected_receipt_sha, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", expected_receipt_sha)
+        or not isinstance(expected_manifest_sha, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", expected_manifest_sha)
+    ):
+        raise ValueError("Missing or invalid gathered_corpus SHA-256 digests in evidence_packet.json")
+    gdir = assert_non_symlink_dir(output / "gathered_corpus")
+    with read_file(gdir / "GATHER_RECEIPT.json") as fh:
+        rec_bytes = fh.read(4 * 1024 * 1024 + 1)
+    if hashlib.sha256(rec_bytes).hexdigest() != expected_receipt_sha:
+        raise ValueError("gathered_corpus/GATHER_RECEIPT.json SHA-256 mismatch")
+    with read_file(gdir / "SOURCE_MANIFEST.sha256") as fh:
+        man_bytes = fh.read(1024 * 1024 + 1)
+    if hashlib.sha256(man_bytes).hexdigest() != expected_manifest_sha:
+        raise ValueError("gathered_corpus/SOURCE_MANIFEST.sha256 SHA-256 mismatch")
+
+    expected_files: dict[str, str] = {"SOURCE_MANIFEST.sha256": expected_manifest_sha}
+    for line in man_bytes.decode("utf-8").splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("  ", 1)
+        if len(parts) != 2 or not re.fullmatch(r"[0-9a-f]{64}", parts[0]):
+            raise ValueError("Malformed SOURCE_MANIFEST.sha256 entry")
+        digest, rel = parts
+        rel_path = Path(rel)
+        if rel_path.is_absolute() or ".." in rel_path.parts:
+            raise ValueError("Unsafe relative path in SOURCE_MANIFEST.sha256")
+        norm_rel = rel_path.as_posix()
+        expected_files[norm_rel] = digest
+
+    merged_files = gather_meta.get("merged_files")
+    if merged_files is not None:
+        if not isinstance(merged_files, dict):
+            raise ValueError("Invalid merged_files digest map in research_gather")
+        for mrel, msha in merged_files.items():
+            if (
+                not isinstance(mrel, str)
+                or not isinstance(msha, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", msha)
+                or Path(mrel).is_absolute()
+                or ".." in Path(mrel).parts
+            ):
+                raise ValueError("Invalid merged_files entry in research_gather")
+            expected_files[Path(mrel).as_posix()] = msha
+
+    # Walk every file inside gathered_corpus/ fail-closed (no symlinks, no extra unlisted files, all hashes match).
+    observed_files: set[str] = set()
+    pending = [gdir]
+    while pending:
+        current = pending.pop()
+        with directory_fd(current, base=gdir) as fd, os.scandir(fd) as entries:
+            for entry in entries:
+                child = current / entry.name
+                if entry.is_symlink():
+                    raise ValueError(f"Symlink prohibited inside gathered_corpus: {entry.name}")
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(child)
+                else:
+                    rel_posix = child.relative_to(gdir).as_posix()
+                    observed_files.add(rel_posix)
+                    if rel_posix not in expected_files:
+                        raise ValueError(f"Unlisted file inside gathered_corpus: {rel_posix}")
+                    with read_file(child) as fh:
+                        data = fh.read(4 * 1024 * 1024 + 1)
+                    if hashlib.sha256(data).hexdigest() != expected_files[rel_posix]:
+                        raise ValueError(f"gathered_corpus SHA-256 mismatch: {rel_posix}")
+
+    missing = sorted(set(expected_files) - observed_files)
+    if missing:
+        raise ValueError(f"Missing gathered_corpus file(s): {', '.join(missing)}")
 
 
 def verify_packet(output: Path, *, audit_path: Path | None = None) -> None:
@@ -564,6 +668,21 @@ def verify_packet(output: Path, *, audit_path: Path | None = None) -> None:
     mismatched = [name for name in sorted(files) if actual[name] != expected[name]]
     if mismatched:
         raise ValueError(f"Artifact SHA-256 mismatch: {', '.join(mismatched)}")
+    # P1: Authenticate research_gather strictly from hash-checked evidence_packet.json (never trust receipt.json alone!).
+    with read_file(output / "evidence_packet.json") as ev_fh:
+        ev_packet = strict_json(ev_fh.read(16 * 1024 * 1024 + 1))
+    ev_gather = ev_packet.get("research_gather") if isinstance(ev_packet, dict) else None
+    rec_gather = receipt.get("research_gather")
+    if ev_gather is not None:
+        if (
+            not isinstance(rec_gather, dict)
+            or rec_gather.get("receipt_sha256") != ev_gather.get("receipt_sha256")
+            or rec_gather.get("manifest_sha256") != ev_gather.get("manifest_sha256")
+        ):
+            raise ValueError("Packet receipt research_gather digests do not match authenticated evidence_packet.json")
+        _verify_gathered_corpus(output, ev_gather)
+    elif rec_gather is not None or (output / "gathered_corpus").exists():
+        raise ValueError("Unexpected unauthenticated gathered_corpus metadata or directory")
 
 
 def _rule_ids(reasons):
@@ -621,6 +740,45 @@ def detect_editorial_beat(sources) -> str:
     return infer_beat_from_text(combined, min_hits=2)
 
 
+def _stage_merged_corpus(
+    local_corpus: Path,
+    gathered_sources: Path,
+    dest_dir: Path,
+    killswitch: KillSwitch,
+    checkpoint: int | None,
+) -> tuple[Path, dict[str, str]]:
+    """Safely merge regular local corpus files and gathered sources into one confined directory with SHA-256 map."""
+    resolved_dest = assert_non_symlink_dir(dest_dir)
+    os.makedirs(resolved_dest, mode=0o700, exist_ok=True)
+    max_bytes = 4 * 1024 * 1024
+    merged_hashes: dict[str, str] = {}
+    gathered_root = resolved_dest.parent
+
+    def _copy_tree(src_root: Path, subdir: str) -> None:
+        resolved_src = resolve_trusted_root(src_root)
+        target_root = assert_non_symlink_dir(resolved_dest / subdir)
+        os.makedirs(target_root, mode=0o700, exist_ok=True)
+        for path in sorted(iter_corpus_entries(resolved_src, killswitch, checkpoint=checkpoint)):
+            if path.is_symlink() or path.suffix.casefold() not in SUPPORTED_EXTENSIONS:
+                continue
+            rel = path.relative_to(resolved_src)
+            if ".." in rel.parts:
+                continue
+            with read_file(path) as handle:
+                raw = handle.read(max_bytes + 1)
+            if len(raw) > max_bytes:
+                continue
+            out_path = target_root / rel
+            os.makedirs(out_path.parent, mode=0o700, exist_ok=True)
+            atomic_write(out_path, raw, exclusive=True)
+            rel_from_gather = out_path.relative_to(gathered_root).as_posix()
+            merged_hashes[rel_from_gather] = hashlib.sha256(raw).hexdigest()
+
+    _copy_tree(local_corpus, "local")
+    _copy_tree(gathered_sources, "gathered")
+    return resolved_dest, merged_hashes
+
+
 class FrontierPipeline:
     def __init__(self, config: FrontierConfig, backend=None, killswitch=None, budget=None,
                  audit=None, monitor=None, backend_factory=None, *, enforce_trap_intent=False):
@@ -651,14 +809,23 @@ class FrontierPipeline:
         self._prior_reviews: tuple[PriorReview, ...] = ()
         self._memory_review_attempted: bool = False
         self._has_sanitized_sources: bool = False
+        self._gather_receipt: dict | None = None
+        self._gather_hashes: tuple[str, str] = ("", "")
+        self._gather_merged_files: dict[str, str] | None = None
 
-    def run(self, corpus_dir: Path, *, run_id: str | None = None, replay_file: Path | None = None,
+    def run(self, corpus_dir: Path | None, *, run_id: str | None = None, replay_file: Path | None = None,
             record_file: Path | None = None, as_of_utc: str | None = None,
             supersedes: str | None = None, supersedes_reason: str = "",
-            brief: str | None = None, force_assignment: bool = False) -> RunOutcome:
+            brief: str | None = None, force_assignment: bool = False,
+            search_queries: Sequence[UserQuery] = (),
+            search_include_domains: Sequence[str] = (),
+            search_fetch_top: int = 0,
+            allow_immutable_archive_fetch: bool = False,
+            search_backend_instance=None) -> RunOutcome:
         if self._started:
             raise RuntimeError("Create a new FrontierPipeline for each run")
         self._started = True
+        explicit_as_of_utc = as_of_utc.strip() if isinstance(as_of_utc, str) and as_of_utc.strip() else None
         self._as_of_utc = normalize_as_of_utc(as_of_utc)
         self._lineage: dict | None = None
         configured_id = (self.audit.run_id if self.audit is not None else
@@ -669,6 +836,27 @@ class FrontierPipeline:
         if any(item is not None and item.run_id != run_id for item in (self.audit, self.budget)):
             raise ValueError("Run ID does not match the injected audit or budget")
         cfg = self.config
+        validated_queries: list[UserQuery] = []
+        for q in search_queries:
+            if not isinstance(q, UserQuery):
+                raise AirlockViolation(
+                    "Pipeline search_queries must be UserQuery instances constructed at a CLI/operator boundary"
+                )
+            if not isinstance(q.text, str) or not q.text.strip():
+                raise ValueError("Each search UserQuery must contain non-empty text")
+            validated_queries.append(q)
+        clean_queries = tuple(validated_queries)
+        if cfg.search_backend != "local":
+            if search_backend_instance is None:
+                normalize_gather_backend(cfg.search_backend)
+            if not clean_queries:
+                raise ValueError(
+                    f"--search-backend {cfg.search_backend} requires at least one explicit --search-query"
+                )
+        if cfg.search_backend == "local" and clean_queries:
+            raise ValueError("--search-query requires a non-local --search-backend")
+        if cfg.search_backend == "local" and corpus_dir is None:
+            raise ValueError("Local runs require a corpus directory")
         if supersedes is not None:
             prior_id = safe_component(supersedes.strip())
             if prior_id == run_id:
@@ -703,11 +891,11 @@ class FrontierPipeline:
                 raise ValueError("Keep recordings separate from state, packets, and audit files")
             if record_file.exists():
                 raise ValueError("Recording path already exists. Use a new file for each live run")
-        corpus = Path(corpus_dir).absolute()
+        corpus = Path(corpus_dir).absolute() if corpus_dir is not None else None
         runtime_paths = (cfg.state_dir, cfg.output_dir, cfg.traces_dir) + (
             (record_file,) if record_file is not None else ()
         )
-        if any(path.resolve().is_relative_to(corpus.resolve()) for path in runtime_paths):
+        if corpus is not None and any(path.resolve().is_relative_to(corpus.resolve()) for path in runtime_paths):
             raise ValueError("Keep runtime artifacts outside the corpus directory")
         if cfg.subscription_dir is not None:
             sub_resolved = resolve_trusted_root(cfg.subscription_dir)
@@ -715,10 +903,12 @@ class FrontierPipeline:
                 raise ValueError("Keep runtime artifacts outside the subscription directory")
         if cfg.effective_memory_dir is not None:
             mem_resolved = assert_non_symlink_dir(cfg.effective_memory_dir)
-            corpus_resolved = corpus.resolve()
+            corpus_resolved = corpus.resolve() if corpus is not None else None
             if (mem_resolved == cfg.workspace_root
-                    or mem_resolved.is_relative_to(corpus_resolved)
-                    or corpus_resolved.is_relative_to(mem_resolved)
+                    or (corpus_resolved is not None and (
+                        mem_resolved.is_relative_to(corpus_resolved)
+                        or corpus_resolved.is_relative_to(mem_resolved)
+                    ))
                     or any(mem_resolved.is_relative_to(other) or other.is_relative_to(mem_resolved)
                            for other in (cfg.output_dir, cfg.traces_dir, cfg.site_dir))):
                 raise ValueError("Keep editorial memory directory separate from workspace root, corpus, output, traces, and site")
@@ -738,10 +928,22 @@ class FrontierPipeline:
             return self._run(
                 corpus, run_id, output, trace, replay_file, record_file,
                 brief=brief, force_assignment=force_assignment,
+                explicit_as_of_utc=explicit_as_of_utc,
+                search_queries=clean_queries,
+                search_include_domains=tuple(search_include_domains),
+                search_fetch_top=search_fetch_top,
+                allow_immutable_archive_fetch=allow_immutable_archive_fetch,
+                search_backend_instance=search_backend_instance,
             )
 
     def _run(self, corpus, run_id, output, trace, replay_file, record_file, *,
-             brief: str | None = None, force_assignment: bool = False):
+             brief: str | None = None, force_assignment: bool = False,
+             explicit_as_of_utc: str | None = None,
+             search_queries: tuple[str, ...] = (),
+             search_include_domains: tuple[str, ...] = (),
+             search_fetch_top: int = 0,
+             allow_immutable_archive_fetch: bool = False,
+             search_backend_instance=None):
         cfg = self.config
         self.audit = self.audit or AuditTrail(trace, run_id)
         self.monitor = self.monitor or LiveMonitor(cfg.state_dir, run_id, self.killswitch)
@@ -772,8 +974,43 @@ class FrontierPipeline:
                     self._assignment = expand_headline_brief(brief or "", profile=loaded_profile, audit=self.audit)
                 else:
                     self._raw_brief = validate_assignment_text(brief or "", max_len=2000, label="Editorial brief")
+            if cfg.search_backend != "local":
+                self._step("gather_research")
+                gather_result = gather_corpus(
+                    out_dir=output / "gathered_corpus",
+                    queries=search_queries,
+                    search_backend=cfg.search_backend,
+                    as_of=explicit_as_of_utc,
+                    fetch_top=search_fetch_top,
+                    allow_immutable_archive_fetch=allow_immutable_archive_fetch,
+                    include_domains=search_include_domains,
+                    keenable_api_key=cfg.keenable_api_key,
+                    gemini_api_key=cfg.gemini_api_key,
+                    model=cfg.model,
+                    budget=self.budget,
+                    killswitch=self.killswitch,
+                    audit=self.audit,
+                    workspace_root=cfg.workspace_root,
+                    backend=search_backend_instance,
+                )
+                self._gather_receipt = gather_result.receipt
+                self._gather_hashes = (gather_result.receipt_sha256, gather_result.manifest_sha256)
+                self.monitor.update_budget(self.budget.snapshot())
+                if corpus is not None:
+                    ingest_target, self._gather_merged_files = _stage_merged_corpus(
+                        corpus,
+                        gather_result.sources_dir,
+                        output / "gathered_corpus" / "merged_corpus",
+                        self.killswitch,
+                        self._checkpoint,
+                    )
+                else:
+                    self._gather_merged_files = None
+                    ingest_target = gather_result.sources_dir
+            else:
+                ingest_target = corpus
             report = ingest_corpus(
-                corpus, self._guard, self.killswitch, self.audit, self.monitor,
+                ingest_target, self._guard, self.killswitch, self.audit, self.monitor,
                 checkpoint=self._checkpoint, subscription_dir=cfg.subscription_dir,
             )
             events, _, self._source_conflicts = review_sources(report.sources)
@@ -922,7 +1159,40 @@ class FrontierPipeline:
         return score
 
     def _redact(self, value):
-        return redact_secrets(value, extra_secrets=(self.config.gemini_api_key,))
+        return redact_secrets(
+            value,
+            extra_secrets=(
+                self.config.gemini_api_key,
+                self.config.keenable_api_key,
+                self.config.tavily_api_key,
+            ),
+        )
+
+    def _gather_summary(self, *, include_urls: bool = True) -> dict | None:
+        if self._gather_receipt is None:
+            return None
+        r = self._gather_receipt
+        docs = r.get("documents", [])
+        summary: dict = {
+            "backend": r["backend"],
+            "tier": r["tier"],
+            "as_of": r["as_of"],
+            "search_queries": int(r["search_queries"]),
+            "admitted_count": int(r["admitted_count"]),
+            "quarantined_count": int(r["quarantined_count"]),
+            "fetched_count": int(r["fetched_count"]),
+            "estimated_cost_usd": float(r["estimated_cost_usd"]),
+            "credits_remaining": r["credits_remaining"],
+            "document_count": len(docs),
+            "receipt_rel_path": "gathered_corpus/GATHER_RECEIPT.json",
+            "receipt_sha256": self._gather_hashes[0],
+            "manifest_sha256": self._gather_hashes[1],
+        }
+        if include_urls:
+            summary["source_urls"] = [doc["url"] for doc in docs]
+            if self._gather_merged_files is not None:
+                summary["merged_files"] = dict(self._gather_merged_files)
+        return summary
 
     def _alive(self, action):
         self.killswitch.assert_alive(self._stage, action, since=self._checkpoint)
@@ -1570,17 +1840,23 @@ class FrontierPipeline:
         snap = self.budget.snapshot() if self.budget is not None else None
         cost_usd = round(snap["run_cost_usd"], 6) if snap is not None else 0.0
         llm_calls = snap["llm_calls"] if snap is not None else 0
+        gather_meta = self._gather_summary(include_urls=True)
+        gather_receipt_meta = self._gather_summary(include_urls=False)
+        external_queries = gather_meta["search_queries"] if gather_meta is not None else 0
         self._write_packet_file(output / "evidence_packet.json", {
             "run_id": run_id, "backend": self.config.backend, "model": self.config.model,
             "clean_sources": [_provenance(source) for source in report.sources
                               if source.status != "QUARANTINED"],
             "verified_quotes": [], "evidence": {}, **_quarantine_evidence(report),
+            **({"research_gather": gather_meta} if gather_meta is not None else {}),
         })
         self._event("run_quarantined" if status == "QUARANTINED" else "run_failed",
                     {"reason": reason, "sources": report.quarantined_sources})
         receipt = self._packet_receipt(output, {"evidence_packet.json"}, {
             "run_id": run_id, "status": status, "reason": reason,
             "cost_usd": cost_usd, "llm_calls": llm_calls,
+            "search_queries": external_queries,
+            **({"research_gather": gather_receipt_meta} if gather_receipt_meta is not None else {}),
         })
         self._alive("complete intake receipt")
         self.monitor.update(status=status)
@@ -1609,6 +1885,8 @@ class FrontierPipeline:
                  for s in selected]
         essay = (f"{_PRIVATE}\n\n# {draft['title']}\n\n{draft['deck']}\n\n{draft['body']}\n\n"
                  "## Sources & Provenance\n\n" + "\n".join(lines) + "\n")
+        gather_meta = self._gather_summary(include_urls=True)
+        gather_receipt_meta = self._gather_summary(include_urls=False)
         packet = {
             "run_id": run_id, "backend": cfg.backend, "model": self._usage[-1].model,
             "beat": self._beat,
@@ -1618,6 +1896,7 @@ class FrontierPipeline:
             "verified_quotes": [{"quote_id": quote_id, **quote} for quote_id, quote in quotes.items()],
             **_quarantine_evidence(report),
             "evidence": evidence,
+            **({"research_gather": gather_meta} if gather_meta is not None else {}),
             **({"lineage": self._lineage} if self._lineage is not None else {}),
             **({"assignment_brief": self._assignment.as_dict()} if self._assignment is not None else {}),
             **({"memory_consulted": self._memory_context} if self._memory_context else {}),
@@ -1695,20 +1974,25 @@ class FrontierPipeline:
                     self._event("memory_record_eligible", {"mode": cfg.mode})
         token_fields = ("prompt_tokens", "output_tokens", "thinking_tokens", "cached_tokens",
                         "total_tokens", "search_queries")
+        token_totals = {field: sum(getattr(usage, field) for usage in self._usage)
+                        for field in token_fields}
+        external_queries = gather_meta["search_queries"] if gather_meta is not None else 0
+        token_totals["search_queries"] = int(token_totals["search_queries"]) + external_queries
         self._alive("seal packet")
         receipt = self._packet_receipt(output, _PACKET_FILES, {
             "run_id": run_id, "status": "COMPLETED", "backend": cfg.backend,
             "model": self._usage[-1].model, "beat": self._beat, "mode": cfg.mode,
             "as_of_utc": self._as_of_utc,
             "cost_usd": budget["run_cost_usd"],
-            "tokens": {field: sum(getattr(usage, field) for usage in self._usage)
-                       for field in token_fields},
+            "tokens": token_totals,
+            "search_queries": token_totals["search_queries"],
             "llm_calls": budget["llm_calls"],
             "guardrail_counts": {field: current[field] for field in (
                 "guardrail_blocks", "guardrail_findings", "data_anomalies", "sources_quarantined",
             )},
             "voice_score": voice.score, "voice_passed": voice.passed,
             "pulitzer_craft": voice.pulitzer_craft,
+            **({"research_gather": gather_receipt_meta} if gather_receipt_meta is not None else {}),
             **({"lineage": self._lineage} if self._lineage is not None else {}),
             **({"assignment_brief": self._assignment.as_dict()} if self._assignment is not None else {}),
         })

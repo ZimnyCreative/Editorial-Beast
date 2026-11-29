@@ -486,8 +486,14 @@ class Milestone13EKeenableAirlockTests(unittest.TestCase):
         self.assertIsInstance(backend, KeenableAirlockBackend)
         self.assertEqual(backend.tier, "keyed")
 
+        # M14-A: Historical as_of fails closed on 403 unless allow_live_fallback=True is opted in.
+        with self.assertRaises(RuntimeError):
+            backend.search_with_report(
+                SearchQuery(query=UserQuery("BLS July 2026 payroll"), as_of_date="2026-08-15", mode="pro")
+            )
         tm_rep = backend.search_with_report(
-            SearchQuery(query=UserQuery("BLS July 2026 payroll"), as_of_date="2026-08-15", mode="pro")
+            SearchQuery(query=UserQuery("BLS July 2026 payroll"), as_of_date="2026-08-15", mode="pro"),
+            allow_live_fallback=True,
         )
         self.assertEqual(tm_rep.admitted_count, 1)
         self.assertTrue(tm_rep.hits[0].metadata["time_machine_fallback"])
@@ -906,8 +912,13 @@ class Milestone13EKeenableAirlockTests(unittest.TestCase):
             }).encode("utf-8")
 
         b_pub_tm = KeenableAirlockBackend(key_file="", env={}, transport=cutoff_transport)
+        with self.assertRaises(AirlockViolation):
+            b_pub_tm.search_with_report(
+                SearchQuery(query=UserQuery("bls payroll", published_before="2026-11-01"), as_of_date="2026-09-01")
+            )
         rep_tm = b_pub_tm.search_with_report(
-            SearchQuery(query=UserQuery("bls payroll", published_before="2026-11-01"), as_of_date="2026-09-01")
+            SearchQuery(query=UserQuery("bls payroll", published_before="2026-11-01"), as_of_date="2026-09-01"),
+            allow_live_fallback=True,
         )
         self.assertEqual(seen_pb[-1], "2026-09-01")
         self.assertEqual(rep_tm.admitted_count, 1)

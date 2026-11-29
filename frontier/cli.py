@@ -8,6 +8,7 @@ import sys
 import threading
 from dataclasses import asdict
 from pathlib import Path
+from uuid import uuid4
 
 from frontier._files import assert_non_symlink_dir, resolve_trusted_root
 from frontier.claim_diff import run_claim_diff
@@ -22,10 +23,13 @@ from frontier.memory import EditorialMemory
 from frontier.pipeline import FrontierPipeline, verify_packet
 from frontier.publish import publish_packets
 from frontier.redline import run_recheck, run_redline
+from frontier.research.airlock import UserQuery
+from frontier.research.gather import GATHER_BACKENDS, gather_corpus, normalize_gather_backend
 from frontier.socratic import run_socratic_seminar
-from frontier.safety.audit import AuditVerificationResult, GENESIS, redact_secrets, verify_audit_log
-from frontier.safety.budget import BudgetController, ModelPricing
-from frontier.safety.killswitch import KillSwitch
+from frontier.safety.audit import AuditTrail, AuditVerificationResult, GENESIS, redact_secrets, verify_audit_log
+from frontier.safety.budget import BudgetController, BudgetExceededError, ModelPricing, default_pricing_for_model
+from frontier.safety.guardrails import FirewallBlocked
+from frontier.safety.killswitch import KillSwitch, KillSwitchTripped
 from frontier.safety.monitor import LiveMonitor, MonitorServer
 from frontier.trap_runner import run_trap_pack, run_trap_suite
 from frontier.watchdog import main as _watchdog_main, register_watchdog_subparser
@@ -35,12 +39,16 @@ def _parser():
     parser = argparse.ArgumentParser(prog="frontier", description="The Frontier private editorial writer")
     subcommands = parser.add_subparsers(dest="command", required=True)
     run = subcommands.add_parser("run", help="Prepare a private editorial review packet")
-    run.add_argument("--corpus", type=Path, default=Path("examples/corpus"))
+    run.add_argument("--corpus", type=Path, default=None)
     run.add_argument("--subscription-dir", type=Path, default=None, help="Optional local subscriber clips directory (Private-Brief-Only default)")
     run.add_argument("--backend", choices=BACKENDS)
     run.add_argument("--model")
     run.add_argument("--api-base", help="OpenAI-compatible / Ollama chat completions URL")
     run.add_argument("--search-backend", choices=SEARCH_BACKENDS)
+    run.add_argument("--search-query", action="append", default=[], dest="search_queries", help="Explicit operator search query (required when --search-backend != local)")
+    run.add_argument("--include-domain", action="append", default=[], dest="include_domains", help="Restrict live search results to domain (repeatable)")
+    run.add_argument("--fetch-top", type=int, default=0, help="Index-Only fetch top N admitted search hits (max_age_hours=-1)")
+    run.add_argument("--allow-immutable-archive-fetch", action="store_true", default=False, help="Allow Index-Only fetch of dated archive URLs under --as-of")
     run.add_argument("--searxng-url", help="Loopback SearXNG base URL")
     run.add_argument("--thinking-level")
     run.add_argument("--max-cost-usd", type=float, dest="max_run_cost_usd")
@@ -150,12 +158,16 @@ def _parser():
 
     ask = subcommands.add_parser("ask", help="Headline-to-Brief Assignment Desk: expand a working headline and run an editorial")
     ask.add_argument("headline", help="Working headline or short editorial brief")
-    ask.add_argument("--corpus", type=Path, default=Path("examples/corpus"))
+    ask.add_argument("--corpus", type=Path, default=None)
     ask.add_argument("--subscription-dir", type=Path, default=None)
     ask.add_argument("--backend", choices=BACKENDS)
     ask.add_argument("--model")
     ask.add_argument("--api-base")
     ask.add_argument("--search-backend", choices=SEARCH_BACKENDS)
+    ask.add_argument("--search-query", action="append", default=[], dest="search_queries", help="Explicit operator search query (required when --search-backend != local)")
+    ask.add_argument("--include-domain", action="append", default=[], dest="include_domains", help="Restrict live search results to domain (repeatable)")
+    ask.add_argument("--fetch-top", type=int, default=0, help="Index-Only fetch top N admitted search hits (max_age_hours=-1)")
+    ask.add_argument("--allow-immutable-archive-fetch", action="store_true", default=False, help="Allow Index-Only fetch of dated archive URLs under --as-of")
     ask.add_argument("--searxng-url")
     ask.add_argument("--thinking-level")
     ask.add_argument("--max-cost-usd", type=float, dest="max_run_cost_usd")
@@ -261,6 +273,24 @@ def _parser():
     vdis.add_argument("--audit-trace", type=Path, default=None)
     vdis.add_argument("--json", action="store_true")
 
+    gat = subcommands.add_parser("gather", help="Gather airlocked web or .gov sources into an immutable corpus directory")
+    gat.add_argument("--out-dir", required=True, type=Path, help="Output directory for sanitized sources, GATHER_RECEIPT.json, and SOURCE_MANIFEST.sha256")
+    gat.add_argument("--search-backend", choices=GATHER_BACKENDS, default="keenable-airlock", help="Airlocked research backend")
+    gat.add_argument("--query", action="append", required=True, dest="queries", help="Explicit operator search query (repeatable)")
+    gat.add_argument("--as-of", dest="as_of", default=None, help="Historical cutoff (YYYY-MM-DD or RFC 3339 UTC)")
+    gat.add_argument("--fetch-top", type=int, default=0, help="Index-Only fetch (max_age_hours=-1) for top N admitted hits (default: 0)")
+    gat.add_argument("--allow-immutable-archive-fetch", action="store_true", default=False, help="Permit Index-Only fetch of dated immutable archive URLs under --as-of")
+    gat.add_argument("--include-domain", action="append", default=[], dest="include_domains", help="Restrict results to domain (repeatable)")
+    gat.add_argument("--exclude-domain", action="append", default=[], dest="exclude_domains", help="Exclude domain (repeatable)")
+    gat.add_argument("--max-results", type=int, default=8)
+    gat.add_argument("--mode", choices=("pro", "realtime"), default="pro")
+    gat.add_argument("--corrections-only", action="store_true", default=False, help="Federal Register corrections/errata filter")
+    gat.add_argument("--max-cost-usd", type=float, default=None, dest="max_run_cost_usd")
+    gat.add_argument("--max-total-cost-usd", type=float, default=None)
+    gat.add_argument("--state-dir", type=Path, default=Path("state"))
+    gat.add_argument("--env-file", type=Path, default=None)
+    gat.add_argument("--json", action="store_true")
+
     register_watchdog_subparser(subcommands)
     return parser
 
@@ -328,13 +358,42 @@ def _run(args):
         )
     if args.command == "ask" and not (args.headline or "").strip():
         raise ValueError("frontier ask requires a non-empty working headline")
+    raw_queries = tuple(q.strip() for q in (args.search_queries or ()) if q and q.strip())
+    if config.search_backend != "local":
+        try:
+            normalize_gather_backend(config.search_backend)
+        except ValueError as error:
+            print(f"frontier: {_safe_text(error)}", file=sys.stderr)
+            return 2
+        if not raw_queries:
+            print(
+                f"frontier: --search-backend {config.search_backend} requires at least one explicit --search-query",
+                file=sys.stderr,
+            )
+            return 2
+    if config.search_backend == "local" and raw_queries:
+        print(
+            "frontier: --search-query requires a non-local --search-backend",
+            file=sys.stderr,
+        )
+        return 2
+    # Construct typed UserQuery objects strictly at the explicit CLI operator boundary.
+    search_include_domains = tuple(args.include_domains or ())
+    search_queries = tuple(
+        UserQuery(text=q, include_domains=search_include_domains) for q in raw_queries
+    )
     if (config.backend == "replay") != (args.replay_file is not None):
         raise ValueError("Use --replay-file with --backend replay")
     if args.record_file is not None and config.backend != "gemini-api":
         raise ValueError("--record-file requires --backend gemini-api")
+    corpus_target = (
+        args.corpus
+        if args.corpus is not None
+        else (Path("examples/corpus") if config.search_backend == "local" else None)
+    )
     killswitch = KillSwitch(config.state_dir, cwd)
     outcome = FrontierPipeline(config, killswitch=killswitch).run(
-        args.corpus, run_id=args.run_id,
+        corpus_target, run_id=args.run_id,
         replay_file=resolve_trusted_root(args.replay_file) if args.replay_file is not None else None,
         record_file=resolve_trusted_root(args.record_file) if args.record_file is not None else None,
         as_of_utc=args.as_of_utc,
@@ -342,6 +401,10 @@ def _run(args):
         supersedes_reason=args.supersedes_reason,
         brief=getattr(args, "brief", None) or getattr(args, "headline", None),
         force_assignment=(args.command == "ask"),
+        search_queries=search_queries,
+        search_include_domains=search_include_domains,
+        search_fetch_top=int(args.fetch_top or 0),
+        allow_immutable_archive_fetch=bool(args.allow_immutable_archive_fetch),
     )
     if args.json:
         _print_json(asdict(outcome))
@@ -508,6 +571,110 @@ def _dissent(args):
     return outcome.exit_code
 
 
+def _gather(args) -> int:
+    cwd = resolve_trusted_root(Path.cwd())
+    root, state_dir, output_dir, traces_dir = _resolve_workspace(
+        cwd, args.state_dir, None, None, (args.out_dir,),
+    )
+    env_file = resolve_trusted_root(args.env_file) if args.env_file is not None else None
+    if env_file is not None and not env_file.is_relative_to(root) and not env_file.is_relative_to(cwd):
+        raise ValueError("The environment file must be within the configured workspace")
+    norm_backend = normalize_gather_backend(args.search_backend)
+    config = FrontierConfig.load(
+        workspace_root=root,
+        env_file=env_file,
+        backend="mock",
+        search_backend=norm_backend,
+        max_run_cost_usd=args.max_run_cost_usd,
+        max_total_cost_usd=args.max_total_cost_usd,
+        state_dir=state_dir,
+        output_dir=output_dir,
+        traces_dir=traces_dir,
+    )
+    gather_run_id = f"gather-{uuid4().hex[:12]}"
+    killswitch = KillSwitch(config.state_dir, cwd)
+    pricing = config.pricing or (
+        default_pricing_for_model(config.model)
+        if norm_backend == "google-grounding"
+        else ModelPricing(0, 0, 0, 0)
+    )
+    budget = BudgetController(
+        config.state_dir,
+        gather_run_id,
+        config.max_run_cost_usd,
+        config.max_total_cost_usd,
+        config.max_run_tokens,
+        config.max_llm_calls,
+        pricing,
+        use_model_schedule=(config.pricing is None and norm_backend == "google-grounding"),
+    )
+    audit = AuditTrail(config.traces_dir / f"{gather_run_id}.jsonl", gather_run_id)
+    include_domains = tuple(args.include_domains or ())
+    exclude_domains = tuple(args.exclude_domains or ())
+    operator_queries = tuple(
+        UserQuery(
+            text=q.strip(),
+            include_domains=include_domains,
+            exclude_domains=exclude_domains,
+        )
+        for q in (args.queries or ())
+        if isinstance(q, str) and q.strip()
+    )
+    if not operator_queries:
+        print("frontier: gather requires at least one non-empty --query", file=sys.stderr)
+        return 2
+    try:
+        result = gather_corpus(
+            out_dir=args.out_dir,
+            queries=operator_queries,
+            search_backend=norm_backend,
+            as_of=args.as_of,
+            fetch_top=args.fetch_top,
+            allow_immutable_archive_fetch=args.allow_immutable_archive_fetch,
+            include_domains=include_domains,
+            exclude_domains=exclude_domains,
+            max_results=args.max_results,
+            mode=args.mode,
+            corrections_only=args.corrections_only,
+            keenable_api_key=config.keenable_api_key,
+            gemini_api_key=config.gemini_api_key,
+            model=config.model,
+            budget=budget,
+            killswitch=killswitch,
+            audit=audit,
+            workspace_root=root,
+            env_file=env_file,
+        )
+    except KillSwitchTripped as error:
+        print(f"frontier: {_safe_text(error)}", file=sys.stderr)
+        return 130
+    except BudgetExceededError as error:
+        print(f"frontier: {_safe_text(error)}", file=sys.stderr)
+        return 42
+    except FirewallBlocked as error:
+        print(f"frontier: {_safe_text(error)}", file=sys.stderr)
+        return 1
+    if args.json:
+        _print_json({
+            "out_dir": str(result.out_dir),
+            "sources_dir": str(result.sources_dir),
+            "receipt_path": str(result.receipt_path),
+            "manifest_path": str(result.manifest_path),
+            "audit_path": str(audit.path),
+            **result.receipt,
+        })
+    else:
+        print(
+            f"GATHERED · {result.backend} · {result.search_queries} query(ies) · "
+            f"{result.admitted_count} admitted · {result.quarantined_count} quarantined · "
+            f"{result.fetched_count} fetched · ${result.estimated_cost_usd:.4f}"
+        )
+        print(f"Receipt:  {_safe_text(result.receipt_path)}")
+        print(f"Manifest: {_safe_text(result.manifest_path)}")
+        print(f"Audit:    {_safe_text(audit.path)}")
+    return 0
+
+
 def main(argv=None) -> int:
     try:
         args = _parser().parse_args(argv)
@@ -516,6 +683,8 @@ def main(argv=None) -> int:
     try:
         if args.command in {"run", "ask"}:
             return _run(args)
+        if args.command == "gather":
+            return _gather(args)
         if args.command == "desk-run":
             return _desk_run(args)
         if args.command == "check-falsifiers":

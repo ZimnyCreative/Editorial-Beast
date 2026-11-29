@@ -36,7 +36,7 @@ _KEENABLE_PUBLIC_TITLE = "Editorial-Beast"
 _KEENABLE_SEARCH_MODES = frozenset({"pro", "realtime"})
 _KEENABLE_MONITOR_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}\Z")
 _KEENABLE_KEY_RE = re.compile(r"[A-Za-z0-9._~+/=-]{1,4096}\Z")
-_KEENABLE_ESTIMATED_CALL_COST_USD = 0.01
+_KEENABLE_ESTIMATED_CALL_COST_USD = 0.004
 _KEENABLE_UNBILLED_STATUSES = frozenset({400, 401, 402, 403, 404, 429})
 _ISO_DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\Z")
 _SAFE_FETCH_ERROR_CODES = frozenset({
@@ -269,6 +269,7 @@ class SearchQuery:
     query: str
     max_results: int = 8
     site: str | None = None
+    include_domains: tuple[str, ...] = ()
     exclude_domains: tuple[str, ...] = ()
     published_after: str | None = None
     published_before: str | None = None

@@ -22,13 +22,17 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Mapping, Sequence
 from urllib.parse import unquote
+from uuid import uuid4
 
-from frontier._files import assert_non_symlink_dir
+from frontier._files import assert_non_symlink_dir, read_file, resolve_trusted_root, strict_json
+from frontier.config import FrontierConfig
 from frontier.corpus import ingest_corpus
 from frontier.memory import EditorialMemory, MemoryIntegrityError, MemoryPosition
 from frontier.research.airlock import (
     AirlockViolation,
+    FederalRegisterSearchBackend,
     GoogleGroundingAirlockBackend,
+    KeenableAirlockBackend,
     UserQuery,
     _DEFANG_AT_RE,
     _DEFANG_DOT_RE,
@@ -38,15 +42,30 @@ from frontier.research.airlock import (
     validate_outbound_query,
 )
 from frontier.safety.audit import AuditTrail, has_canary_text, has_secret_text, redact_secrets
+from frontier.safety.budget import BudgetController, BudgetExceededError, ModelPricing, default_pricing_for_model
 from frontier.safety.guardrails import (
     ExecutionGuard,
+    FirewallBlocked,
     contains_sensitive_or_canary_tokens,
     inspect_untrusted_text,
     is_invisible_char,
 )
 from frontier.safety.killswitch import KillSwitch, KillSwitchTripped
 from frontier.safety.monitor import LiveMonitor
-from frontier.search import SearchBackend, SearchQuery, _sanitize_remote_url
+from frontier.search import SearchBackend, SearchQuery, _sanitize_remote_url, create_search_backend
+
+_AIRLOCKED_SEARCH_BACKENDS = (
+    GoogleGroundingAirlockBackend,
+    KeenableAirlockBackend,
+    FederalRegisterSearchBackend,
+)
+_WATCHDOG_SEARCH_BACKENDS = (
+    "keenable-airlock",
+    "keenable-public",
+    "federal-register",
+    "google-grounding",
+    "google",
+)
 
 MAX_PREDICATE_TERMS = 12
 MAX_SEARCH_HITS = 5
@@ -134,6 +153,8 @@ class FalsifierAlert:
     status: str  # "TRIGGER_CANDIDATE" | "WATCH" | "CLEAR" | "BLOCKED_PREDICATE" | "SEARCH_ERROR"
     best_coverage: float
     matches: tuple[CandidateHit, ...]
+    search_error: str = ""
+    search_blocked: str = ""
 
 
 def _percent_decode_bounded(text: str, passes: int = 3) -> str:
@@ -631,12 +652,95 @@ def _validate_threshold(name: str, value: float) -> float:
     return fval
 
 
+def _load_approved_queries_file(path: Path) -> dict[str, UserQuery]:
+    """Load operator-approved run_id -> UserQuery mappings strictly at the CLI boundary."""
+    raw_path = Path(path)
+    if ".." in raw_path.parts:
+        raise ValueError("Parent traversal in approved-queries path")
+    if raw_path.is_symlink():
+        raise ValueError("approved-queries file must not be a symlink")
+    parent = assert_non_symlink_dir(raw_path.parent)
+    resolved = parent / raw_path.name
+    if resolved.is_symlink():
+        raise ValueError("approved-queries file must not be a symlink")
+    with read_file(resolved) as fh:
+        raw = fh.read(64 * 1024 + 1)
+    if len(raw) > 64 * 1024:
+        raise ValueError("approved-queries JSON file exceeds 64 KiB limit")
+    data = strict_json(raw)
+    if not isinstance(data, dict):
+        raise ValueError("approved-queries JSON must be an object mapping run_id -> query")
+    out: dict[str, UserQuery] = {}
+    for run_id, entry in data.items():
+        if not isinstance(run_id, str) or not run_id.strip():
+            raise ValueError("approved-queries keys must be non-empty run_id strings")
+        if isinstance(entry, str) and entry.strip():
+            out[run_id.strip()] = UserQuery(text=entry.strip())
+        elif isinstance(entry, dict) and isinstance(entry.get("query"), str) and entry["query"].strip():
+            site = entry.get("site")
+            if site is not None and (not isinstance(site, str) or not site.strip()):
+                raise ValueError(f"Invalid site field for approved query {run_id!r}")
+            inc = entry.get("include_domains") or ()
+            exc = entry.get("exclude_domains") or ()
+            if not isinstance(inc, list | tuple) or not isinstance(exc, list | tuple):
+                raise ValueError(f"Invalid domain list for approved query {run_id!r}")
+            out[run_id.strip()] = UserQuery(
+                text=entry["query"].strip(),
+                site=site.strip() if isinstance(site, str) else None,
+                include_domains=tuple(str(d).strip() for d in inc if str(d).strip()),
+                exclude_domains=tuple(str(d).strip() for d in exc if str(d).strip()),
+            )
+        else:
+            raise ValueError(f"Invalid approved query entry for {run_id!r}")
+    return out
+
+
+def _inspect_monitor_diff_doc(
+    monitor_id: str,
+    diff: dict,
+    *,
+    extra_secrets: tuple[str, ...] = (),
+) -> tuple[tuple[str, str, str] | None, dict | None]:
+    """Build a guardrail-verified watchdog document from a changed sanitized Keenable monitor diff."""
+    # P2-12: Require changed=True and score only newly added/summary text (never removed text).
+    if diff.get("changed") is not True:
+        return None, None
+    parts: list[str] = []
+    summary = str(diff.get("summary") or "").strip()
+    if summary:
+        parts.append(summary)
+    for item in diff.get("added") or ():
+        if isinstance(item, str) and item.strip():
+            parts.append(f"Added: {item.strip()}")
+    body = "\n".join(parts).strip()
+    if not body:
+        return None, None
+    doc_sha = hashlib.sha256(body.encode("utf-8", errors="replace")).hexdigest()[:16]
+    src_id = f"MON-{monitor_id[:16]}"
+    if (
+        _matches_extra_secret(body, extra_secrets)
+        or contains_sensitive_or_canary_tokens(body)
+        or has_secret_text(body)
+        or has_canary_text(body)
+    ):
+        return None, {"source_id": src_id, "sha256": doc_sha, "reason_codes": ["sensitive_or_canary_detected"]}
+    insp = inspect_untrusted_text(src_id, body, strict=True)
+    if insp.status == "QUARANTINED":
+        return None, {"source_id": src_id, "sha256": doc_sha, "reason_codes": ["guardrail_directive_quarantined"]}
+    clean_body = insp.sanitized_text.strip()
+    if not clean_body:
+        return None, None
+    return (src_id, f"monitor:{monitor_id}", clean_body), None
+
+
 def run_check_falsifiers(
     *,
     memory_dir: Path,
     feed_dir: Path | None = None,
     search_backend: SearchBackend | None = None,
     approved_queries: Mapping[str, UserQuery] | None = None,
+    monitor_id: str | None = None,
+    monitor_backend: KeenableAirlockBackend | None = None,
     min_overlap: float = 0.25,
     trigger_threshold: float = 0.40,
     include_reversed: bool = False,
@@ -645,19 +749,28 @@ def run_check_falsifiers(
     state_dir: Path | None = None,
     repo_root: Path | None = None,
 ) -> dict:
-    """Scan standing editorial falsifiers against a local feed drop or approved SearchBackend.
+    """Scan standing editorial falsifiers against a local feed drop, approved SearchBackend, or Keenable Monitor.
 
     Local ``--feed-dir`` scanning runs 100% offline at ``$0.00`` through
     ``ingest_corpus``. External ``search_backend`` dispatch requires an explicit
     operator-constructed ``UserQuery`` per ``run_id`` in ``approved_queries``
-    (honoring the ``ResearchAirlock`` CLI/operator trust boundary).
+    (honoring the ``ResearchAirlock`` CLI/operator trust boundary). Optional
+    ``monitor_id`` polls a keyed ``KeenableAirlockBackend.get_monitor_diff``
+    through Castle Gate inbound sanitization.
     """
     min_overlap = _validate_threshold("min_overlap", min_overlap)
     trigger_threshold = _validate_threshold("trigger_threshold", trigger_threshold)
     if min_overlap > trigger_threshold:
         raise ValueError("min_overlap must not exceed trigger_threshold")
-    if feed_dir is None and search_backend is None:
-        raise ValueError("Specify --feed-dir for $0.00 local scanning or pass a SearchBackend")
+    clean_monitor_id = monitor_id.strip() if isinstance(monitor_id, str) and monitor_id.strip() else None
+    if feed_dir is None and search_backend is None and clean_monitor_id is None:
+        raise ValueError("Specify --feed-dir, --search-backend, or --monitor-id")
+
+    active_monitor_backend = monitor_backend or (
+        search_backend if isinstance(search_backend, KeenableAirlockBackend) else None
+    )
+    if clean_monitor_id is not None and active_monitor_backend is None:
+        raise AirlockViolation("Monitor polling requires a keyed KeenableAirlockBackend")
 
     mem_path = assert_non_symlink_dir(Path(memory_dir))
     if not mem_path.exists():
@@ -697,6 +810,34 @@ def run_check_falsifiers(
                 repo_root=repo_root if repo_root is not None and Path(repo_root).exists() else None,
             )
 
+        monitor_diff_receipt: dict | None = None
+        if clean_monitor_id is not None and active_monitor_backend is not None:
+            if op_ks is not None:
+                op_ks.assert_alive("watchdog", f"before_monitor:{clean_monitor_id}")
+            diff = active_monitor_backend.get_monitor_diff(clean_monitor_id)
+            if op_ks is not None:
+                op_ks.assert_alive("watchdog", f"after_monitor:{clean_monitor_id}")
+            monitor_diff_receipt = {
+                "monitor_id": diff.get("monitor_id", clean_monitor_id),
+                "run_id": diff.get("run_id", ""),
+                "status": diff.get("status", ""),
+                "changed": bool(diff.get("changed")),
+                "version": diff.get("version"),
+                "quarantined_count": int(diff.get("quarantined_count", 0)),
+                "content_sha256": diff.get("content_sha256", ""),
+                "cost_usd": float(diff.get("cost_usd", 0.0)),
+                "taint": diff.get("taint", "external_web_untrusted"),
+            }
+            mon_doc, mon_q = _inspect_monitor_diff_doc(clean_monitor_id, diff, extra_secrets=extra_secrets)
+            if mon_q is not None:
+                quarantined_feed.append(mon_q)
+            elif mon_doc is not None:
+                local_docs.append(mon_doc)
+
+        run_per_position_search = search_backend is not None and (
+            approved_queries is not None or clean_monitor_id is None
+        )
+
         alerts: list[FalsifierAlert] = []
         for pos in active_positions:
             if op_ks is not None:
@@ -719,74 +860,89 @@ def run_check_falsifiers(
                 continue
 
             docs = list(local_docs)
-            if search_backend is not None:
+            search_error_msg = ""
+            search_blocked_msg = ""
+            if run_per_position_search and search_backend is not None:
                 user_q = approved_queries.get(pos.run_id) if approved_queries is not None else None
                 if not isinstance(user_q, UserQuery):
-                    alerts.append(
-                        FalsifierAlert(
-                            run_id=pos.run_id,
-                            topic=pos.topic,
-                            title=pos.title,
-                            falsifier=pos.falsifier,
-                            predicate=ScrubbedPredicate(
+                    search_blocked_msg = "Outbound search requires explicit operator-approved UserQuery"
+                    if not docs:
+                        alerts.append(
+                            FalsifierAlert(
                                 run_id=pos.run_id,
                                 topic=pos.topic,
-                                terms=(),
-                                query_text="",
-                                airlock_verified=False,
-                                blocked_reason="Outbound search requires explicit operator-approved UserQuery",
-                            ),
-                            status="BLOCKED_PREDICATE",
-                            best_coverage=0.0,
-                            matches=(),
+                                title=pos.title,
+                                falsifier=pos.falsifier,
+                                predicate=ScrubbedPredicate(
+                                    run_id=pos.run_id,
+                                    topic=pos.topic,
+                                    terms=(),
+                                    query_text="",
+                                    airlock_verified=False,
+                                    blocked_reason=search_blocked_msg,
+                                ),
+                                status="BLOCKED_PREDICATE",
+                                best_coverage=0.0,
+                                matches=(),
+                                search_blocked=search_blocked_msg,
+                            )
                         )
-                    )
-                    continue
-                try:
-                    aq = validate_outbound_query(
-                        user_q,
-                        max_results=MAX_SEARCH_HITS,
-                        extra_secrets=extra_secrets,
-                        stage="falsifier_watchdog",
-                    )
-                    if op_ks is not None:
-                        op_ks.assert_alive("watchdog", f"before_search:{pos.run_id}")
-                    if isinstance(search_backend, GoogleGroundingAirlockBackend):
-                        raw_hits = search_backend.search(SearchQuery(query=user_q, max_results=MAX_SEARCH_HITS))  # type: ignore[arg-type]
-                    else:
-                        raw_hits = search_backend.search(SearchQuery(query=aq.clean_query, max_results=MAX_SEARCH_HITS))
-                    if op_ks is not None:
-                        op_ks.assert_alive("watchdog", f"after_search:{pos.run_id}")
-                except KillSwitchTripped:
-                    raise
-                except (AirlockViolation, ValueError, RuntimeError) as exc:
-                    alerts.append(
-                        FalsifierAlert(
-                            run_id=pos.run_id,
-                            topic=pos.topic,
-                            title=pos.title,
-                            falsifier=pos.falsifier,
-                            predicate=ScrubbedPredicate(
-                                run_id=pos.run_id,
-                                topic=pos.topic,
-                                terms=(),
-                                query_text="",
-                                airlock_verified=False,
-                                blocked_reason=redact_secrets(str(exc), extra_secrets=extra_secrets),
-                            ),
-                            status="BLOCKED_PREDICATE" if isinstance(exc, AirlockViolation) else "SEARCH_ERROR",
-                            best_coverage=0.0,
-                            matches=(),
+                        continue
+                else:
+                    try:
+                        aq = validate_outbound_query(
+                            user_q,
+                            max_results=MAX_SEARCH_HITS,
+                            extra_secrets=extra_secrets,
+                            stage="falsifier_watchdog",
                         )
-                    )
-                    continue
+                        if op_ks is not None:
+                            op_ks.assert_alive("watchdog", f"before_search:{pos.run_id}")
+                        if isinstance(search_backend, _AIRLOCKED_SEARCH_BACKENDS) or hasattr(search_backend, "search_with_report"):
+                            raw_hits = search_backend.search(SearchQuery(query=user_q, max_results=MAX_SEARCH_HITS))  # type: ignore[arg-type]
+                        else:
+                            raw_hits = search_backend.search(SearchQuery(query=aq.clean_query, max_results=MAX_SEARCH_HITS))
+                        if op_ks is not None:
+                            op_ks.assert_alive("watchdog", f"after_search:{pos.run_id}")
+                    except (KillSwitchTripped, BudgetExceededError, FirewallBlocked):
+                        raise
+                    except (AirlockViolation, ValueError, RuntimeError) as exc:
+                        err_text = redact_secrets(str(exc), extra_secrets=extra_secrets)
+                        if isinstance(exc, AirlockViolation):
+                            search_blocked_msg = err_text
+                        else:
+                            search_error_msg = err_text
+                        if not docs:
+                            alerts.append(
+                                FalsifierAlert(
+                                    run_id=pos.run_id,
+                                    topic=pos.topic,
+                                    title=pos.title,
+                                    falsifier=pos.falsifier,
+                                    predicate=ScrubbedPredicate(
+                                        run_id=pos.run_id,
+                                        topic=pos.topic,
+                                        terms=(),
+                                        query_text="",
+                                        airlock_verified=False,
+                                        blocked_reason=err_text,
+                                    ),
+                                    status="BLOCKED_PREDICATE" if isinstance(exc, AirlockViolation) else "SEARCH_ERROR",
+                                    best_coverage=0.0,
+                                    matches=(),
+                                    search_error=search_error_msg,
+                                    search_blocked=search_blocked_msg,
+                                )
+                            )
+                            continue
+                        raw_hits = []
 
-                for idx, hit in enumerate(list(raw_hits)[:MAX_SEARCH_HITS], start=1):
-                    clean_doc, q_record = _inspect_remote_hit(idx, hit, extra_secrets=extra_secrets)
-                    if q_record is not None:
-                        quarantined_feed.append(q_record)
-                    elif clean_doc is not None:
-                        docs.append(clean_doc)
+                    for idx, hit in enumerate(list(raw_hits)[:MAX_SEARCH_HITS], start=1):
+                        clean_doc, q_record = _inspect_remote_hit(idx, hit, extra_secrets=extra_secrets)
+                        if q_record is not None:
+                            quarantined_feed.append(q_record)
+                        elif clean_doc is not None:
+                            docs.append(clean_doc)
 
             matches = _score_documents_against_predicate(pred, docs, min_overlap=min_overlap)
             best_cov = matches[0].coverage if matches else 0.0
@@ -795,6 +951,10 @@ def run_check_falsifiers(
                 status = "TRIGGER_CANDIDATE"
             elif matches:
                 status = "WATCH"
+            elif search_blocked_msg:
+                status = "BLOCKED_PREDICATE"
+            elif search_error_msg:
+                status = "SEARCH_ERROR"
             else:
                 status = "CLEAR"
 
@@ -808,6 +968,8 @@ def run_check_falsifiers(
                     status=status,
                     best_coverage=best_cov,
                     matches=matches,
+                    search_error=search_error_msg,
+                    search_blocked=search_blocked_msg,
                 )
             )
 
@@ -815,12 +977,13 @@ def run_check_falsifiers(
         "ok": True,
         "memory_dir": str(mem_path),
         "feed_dir": str(feed_path) if feed_path is not None else None,
+        "monitor_diff": monitor_diff_receipt,
         "positions_total": len(positions),
         "positions_checked": len(active_positions),
         "trigger_candidates": sum(1 for a in alerts if a.status == "TRIGGER_CANDIDATE"),
         "watch_count": sum(1 for a in alerts if a.status == "WATCH"),
-        "blocked_predicates": sum(1 for a in alerts if a.status == "BLOCKED_PREDICATE"),
-        "search_errors": sum(1 for a in alerts if a.status == "SEARCH_ERROR"),
+        "blocked_predicates": sum(1 for a in alerts if a.status == "BLOCKED_PREDICATE" or bool(a.search_blocked)),
+        "search_errors": sum(1 for a in alerts if a.status == "SEARCH_ERROR" or bool(a.search_error)),
         "quarantined_feed_sources": quarantined_feed,
         "alerts": [asdict(a) for a in alerts],
     }
@@ -830,10 +993,14 @@ def register_watchdog_subparser(subparsers: argparse._SubParsersAction) -> argpa
     """Attach the `check-falsifiers` subcommand parser (reusable from frontier.cli)."""
     p = subparsers.add_parser(
         "check-falsifiers",
-        help="Scan standing editorial falsifiers with taint-free <=12-term predicates ($0.00 local feed).",
+        help="Scan standing editorial falsifiers via local feed ($0.00), airlocked search, or Keenable Monitor.",
     )
     p.add_argument("--memory-dir", type=Path, required=True, help="Editorial memory directory containing positions.jsonl")
-    p.add_argument("--feed-dir", type=Path, required=True, help="Local overnight feed drop directory (.rss/.atom/.md/.html)")
+    p.add_argument("--feed-dir", type=Path, default=None, help="Local overnight feed drop directory (.rss/.atom/.md/.html)")
+    p.add_argument("--search-backend", choices=_WATCHDOG_SEARCH_BACKENDS, default=None, help="Optional airlocked external search backend")
+    p.add_argument("--approved-queries", type=Path, default=None, help="JSON file mapping run_id -> operator-approved query string")
+    p.add_argument("--monitor-id", default=None, help="Optional keyed Keenable Monitor ID polled via sanitized get_monitor_diff")
+    p.add_argument("--env-file", type=Path, default=None, help="Optional explicit local configuration file")
     p.add_argument("--state-dir", type=Path, default=Path("state"), help="Operator state directory for KILL_SWITCH monitoring (default: state)")
     p.add_argument("--repo-root", type=Path, default=None, help="Repository root for KILL_SWITCH monitoring (default: cwd)")
     p.add_argument("--min-overlap", type=float, default=0.25, help="Minimum lexical overlap ratio to flag a candidate (default: 0.25)")
@@ -851,10 +1018,84 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "check-falsifiers":
+        if args.feed_dir is None and args.search_backend is None and not args.monitor_id:
+            msg = "Specify at least one of --feed-dir, --search-backend, or --monitor-id"
+            if args.json:
+                print(json.dumps({"ok": False, "error": msg}, indent=2, sort_keys=True))
+            else:
+                print(f"CHECK-FALSIFIERS ERROR: {msg}")
+            return 2
         try:
+            approved_q = _load_approved_queries_file(args.approved_queries) if args.approved_queries is not None else None
+            search_backend_obj: SearchBackend | None = None
+            monitor_backend_obj: KeenableAirlockBackend | None = None
+            extra_secrets: tuple[str, ...] = ()
+            root = resolve_trusted_root(args.repo_root or Path.cwd())
+            if args.search_backend is not None or args.monitor_id:
+                backend_kind = "google-grounding" if args.search_backend == "google" else (args.search_backend or "keenable-airlock")
+                cfg_state = resolve_trusted_root(args.state_dir) if args.state_dir.is_absolute() else (root / args.state_dir)
+                cfg_root = root if cfg_state.is_relative_to(root) else cfg_state.parent
+                env_file_path = resolve_trusted_root(args.env_file) if args.env_file is not None else None
+                cfg = FrontierConfig.load(
+                    workspace_root=cfg_root,
+                    env_file=env_file_path,
+                    backend="mock",
+                    search_backend="keenable-airlock" if backend_kind == "keenable-public" else backend_kind,
+                    state_dir=cfg_state,
+                )
+                extra_secrets = tuple(s for s in (cfg.keenable_api_key, cfg.gemini_api_key) if s)
+                ks = KillSwitch(cfg.state_dir, root)
+                wd_run_id = f"watchdog-{uuid4().hex[:12]}"
+                pricing = cfg.pricing or (
+                    default_pricing_for_model(cfg.model)
+                    if backend_kind == "google-grounding"
+                    else ModelPricing(0, 0, 0, 0)
+                )
+                budget = BudgetController(
+                    cfg.state_dir,
+                    wd_run_id,
+                    cfg.max_run_cost_usd,
+                    cfg.max_total_cost_usd,
+                    cfg.max_run_tokens,
+                    cfg.max_llm_calls,
+                    pricing,
+                    use_model_schedule=(cfg.pricing is None and backend_kind == "google-grounding"),
+                )
+                if args.search_backend is not None:
+                    if backend_kind == "keenable-public":
+                        search_backend_obj = KeenableAirlockBackend(
+                            api_key="", allow_public_fallback=True, budget=budget, killswitch=ks,
+                        )
+                    else:
+                        search_backend_obj = create_search_backend(
+                            backend_kind,
+                            keenable_api_key=cfg.keenable_api_key,
+                            gemini_api_key=cfg.gemini_api_key,
+                            model=cfg.model,
+                            killswitch=ks,
+                            budget=budget,
+                        )
+                if args.monitor_id:
+                    if isinstance(search_backend_obj, KeenableAirlockBackend) and search_backend_obj.tier == "keyed":
+                        monitor_backend_obj = search_backend_obj
+                    else:
+                        monitor_backend_obj = KeenableAirlockBackend(
+                            api_key=cfg.keenable_api_key or None,
+                            env_file=env_file_path,
+                            workspace_root=cfg_root,
+                            allow_public_fallback=False,
+                            budget=budget,
+                            killswitch=ks,
+                        )
+
             report = run_check_falsifiers(
                 memory_dir=args.memory_dir,
                 feed_dir=args.feed_dir,
+                search_backend=search_backend_obj,
+                approved_queries=approved_q,
+                monitor_id=args.monitor_id,
+                monitor_backend=monitor_backend_obj,
+                extra_secrets=extra_secrets,
                 state_dir=args.state_dir,
                 repo_root=args.repo_root or Path.cwd(),
                 min_overlap=args.min_overlap,
@@ -868,7 +1109,14 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(f"CHECK-FALSIFIERS KILLED: {msg}")
             return 130
-        except (ValueError, OSError, MemoryIntegrityError, AirlockViolation) as exc:
+        except BudgetExceededError as exc:
+            msg = redact_secrets(str(exc))
+            if args.json:
+                print(json.dumps({"ok": False, "status": "BUDGET_EXCEEDED", "error": msg}, indent=2, sort_keys=True))
+            else:
+                print(f"CHECK-FALSIFIERS BUDGET_EXCEEDED: {msg}")
+            return 42
+        except (ValueError, OSError, MemoryIntegrityError, AirlockViolation, FirewallBlocked, RuntimeError) as exc:
             msg = redact_secrets(str(exc))
             if args.json:
                 print(json.dumps({"ok": False, "error": msg}, indent=2, sort_keys=True))
@@ -882,7 +1130,7 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 f"CHECK-FALSIFIERS · checked={report['positions_checked']} · "
                 f"triggers={report['trigger_candidates']} · watch={report['watch_count']} · "
-                f"blocked={report['blocked_predicates']} · "
+                f"blocked={report['blocked_predicates']} · search_errors={report['search_errors']} · "
                 f"quarantined_feed={len(report['quarantined_feed_sources'])}"
             )
             for alert in report["alerts"]:

@@ -38,6 +38,7 @@ import time
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass, replace
+from datetime import date, datetime, timedelta, timezone
 from queue import Empty, Queue
 from types import SimpleNamespace
 from urllib.error import HTTPError
@@ -176,6 +177,7 @@ class UserQuery:
 
     text: str
     site: str | None = None
+    include_domains: tuple[str, ...] = ()
     exclude_domains: tuple[str, ...] = ()
     published_after: str | None = None
     published_before: str | None = None
@@ -192,6 +194,7 @@ class AirlockQuery:
     max_results: int = 8
     snippet_max_length: int = 600
     site: str | None = None
+    include_domains: tuple[str, ...] = ()
     exclude_domains: tuple[str, ...] = ()
     published_after: str | None = None
     published_before: str | None = None
@@ -355,6 +358,7 @@ def shape_primary_query(
     clean_query: str,
     *,
     site: str | None = None,
+    include_domains: tuple[str, ...] = (),
     published_after: str | None = None,
     published_before: str | None = None,
 ) -> str:
@@ -363,6 +367,7 @@ def shape_primary_query(
     Args:
         clean_query: Already-validated plain-text user query.
         site: Optional validated hostname to restrict results to.
+        include_domains: Optional validated hostnames to restrict results to.
         published_after: Optional YYYY-MM-DD lower date bound.
         published_before: Optional YYYY-MM-DD upper date bound.
 
@@ -376,6 +381,8 @@ def shape_primary_query(
     ]
     if site:
         constraints.append(f"Restrict search to site:{site}.")
+    elif include_domains:
+        constraints.append(f"Restrict search to domains: {', '.join(include_domains)}.")
     if published_after and published_before:
         constraints.append(f"Focus on publications between {published_after} and {published_before}.")
     elif published_after:
@@ -392,6 +399,7 @@ def validate_outbound_query(
     max_results: int = 8,
     snippet_max_length: int = 600,
     site: str | None = None,
+    include_domains: tuple[str, ...] = (),
     exclude_domains: tuple[str, ...] = (),
     published_after: str | None = None,
     published_before: str | None = None,
@@ -413,6 +421,7 @@ def validate_outbound_query(
         block("Airlock outbound query must be a UserQuery constructed at a CLI/operator boundary")
 
     site = site if site is not None else query.site
+    include_domains = tuple(include_domains) if include_domains else query.include_domains
     exclude_domains = exclude_domains or query.exclude_domains
     published_after = published_after if published_after is not None else query.published_after
     published_before = published_before if published_before is not None else query.published_before
@@ -493,7 +502,25 @@ def validate_outbound_query(
         except AirlockViolation as exc:
             block(str(exc))
 
+    clean_includes: list[str] = []
+    if len(include_domains or ()) > 16:
+        block("Airlock include_domains exceeds 16-domain limit")
+    for dom in include_domains or ():
+        if str(dom).strip():
+            raw_dom = str(dom)
+            if (
+                any(secret and secret.casefold() in raw_dom.casefold() for secret in extra_secrets)
+                or contains_sensitive_or_canary_tokens(raw_dom)
+            ):
+                block("Airlock blocked sensitive token in include_domains filter")
+            try:
+                clean_includes.append(_validate_hostname(raw_dom, "include_domains"))
+            except AirlockViolation as exc:
+                block(str(exc))
+
     clean_excludes: list[str] = []
+    if len(exclude_domains or ()) > 16:
+        block("Airlock exclude_domains exceeds 16-domain limit")
     for dom in exclude_domains or ():
         if str(dom).strip():
             raw_dom = str(dom)
@@ -523,6 +550,7 @@ def validate_outbound_query(
     shaped = shape_primary_query(
         cleaned,
         site=clean_site,
+        include_domains=tuple(dict.fromkeys(clean_includes)),
         published_after=clean_after,
         published_before=clean_before,
     )
@@ -538,6 +566,7 @@ def validate_outbound_query(
         max_results=max_results,
         snippet_max_length=snippet_max_length,
         site=clean_site,
+        include_domains=tuple(dict.fromkeys(clean_includes)),
         exclude_domains=tuple(dict.fromkeys(clean_excludes)),
         published_after=clean_after,
         published_before=clean_before,
@@ -884,6 +913,7 @@ def admit_grounding_response(
     max_results: int = 8,
     snippet_max_length: int = 600,
     site: str | None = None,
+    include_domains: tuple[str, ...] = (),
     exclude_domains: tuple[str, ...] = (),
     cost_usd: float = 0.0,
     extra_secrets: tuple[str, ...] = (),
@@ -911,6 +941,7 @@ def admit_grounding_response(
         max_results: Maximum number of admitted hits to return.
         snippet_max_length: Character limit per admitted hit snippet.
         site: Optional validated hostname filter enforced on admitted hits.
+        include_domains: Optional validated hostnames allowlist enforced on admitted hits.
         exclude_domains: Hostnames to exclude from admitted hits.
         cost_usd: Recorded API cost for this grounding call.
         extra_secrets: Caller-known secrets to quarantine if echoed back.
@@ -1116,6 +1147,11 @@ def admit_grounding_response(
             # P2 #13: NEVER trust inbound web["verified_domain"] from untrusted Gemini JSON.
             if not _host_matches_site(clean_url, is_redirect, site, verified_domain=None):
                 continue
+            if include_domains and not any(
+                _host_matches_site(clean_url, is_redirect, dom, verified_domain=None)
+                for dom in include_domains
+            ):
+                continue
             if _host_excluded(clean_url, is_redirect, exclude_domains, verified_domain=None):
                 continue
 
@@ -1304,6 +1340,8 @@ class GoogleGroundingAirlockBackend(SearchBackend):
             domains.add(host)
         self.firewall = OutboundFirewall(frozenset(domains))
         self.last_report: AirlockAdmissionReport | None = None
+        self.last_cost_usd: float = 0.0
+        self.last_search_queries: int = 0
 
     def _build_payload(self, airlock_query: AirlockQuery) -> dict:
         return {
@@ -1407,30 +1445,41 @@ class GoogleGroundingAirlockBackend(SearchBackend):
             max_results = 8
             snippet_max_length = 600
             site = query.site
+            include_domains = query.include_domains
             exclude_domains = query.exclude_domains
             published_after = query.published_after
             published_before = query.published_before
+            as_of_requested = None
         elif isinstance(query, SearchQuery):
             user_q = query.query
             max_results = query.max_results
             snippet_max_length = query.snippet_max_length
             site = query.site
+            include_domains = query.include_domains
             exclude_domains = query.exclude_domains
             published_after = query.published_after
             published_before = query.published_before
+            as_of_requested = query.as_of_date
         else:
             user_q = query
             max_results = 8
             snippet_max_length = 600
             site = None
+            include_domains = ()
             exclude_domains = ()
             published_after = None
             published_before = None
+            as_of_requested = None
+        if as_of_requested:
+            raise AirlockViolation(
+                "Google Search Grounding cannot enforce historical as_of cutoffs; refusing live search"
+            )
         airlock_query = validate_outbound_query(
             user_q,  # type: ignore[arg-type]
             max_results=max_results,
             snippet_max_length=snippet_max_length,
             site=site,
+            include_domains=include_domains,
             exclude_domains=exclude_domains,
             published_after=published_after,
             published_before=published_before,
@@ -1547,11 +1596,18 @@ class GoogleGroundingAirlockBackend(SearchBackend):
         else:
             reply, cost_usd = run_once()
 
+        self.last_cost_usd = float(cost_usd)
+        try:
+            self.last_search_queries = self._count_web_queries(reply)
+        except ValueError:
+            self.last_search_queries = 0
+
         report = admit_grounding_response(
             reply,
             max_results=airlock_query.max_results,
             snippet_max_length=airlock_query.snippet_max_length,
             site=airlock_query.site,
+            include_domains=airlock_query.include_domains,
             exclude_domains=airlock_query.exclude_domains,
             cost_usd=cost_usd,
             extra_secrets=(self._api_key,),
@@ -1580,6 +1636,7 @@ class AirlockFetchedDocument:
     content_sha256: str
     stale: bool | None = None
     published_at: str = ""
+    acquired_at: str = ""
     cost_usd: float = 0.0
     credits_remaining: float | None = None
     taint: str = TAINT_EXTERNAL_WEB
@@ -1614,14 +1671,144 @@ def _airlock_http_transport(
     return raw
 
 
+_RFC3339_UTC_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})\Z"
+)
+_URL_DATE_PATTERNS = (
+    ("ymd_slash", re.compile(r"/documents/((?:19|20)\d{2})/(\d{2})/(\d{2})/", re.IGNORECASE)),
+    ("wayback", re.compile(r"web\.archive\.org/web/((?:19|20)\d{2})(\d{2})(\d{2})\d{0,6}/", re.IGNORECASE)),
+    ("ymd_dash", re.compile(r"((?:19|20)\d{2})-(\d{2})-(\d{2})")),
+    ("mdy_under", re.compile(r"_(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])((?:19|20)\d{2})\b")),
+    ("ymd_under", re.compile(r"_((?:19|20)\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\b")),
+)
+_MUTABLE_ALIAS_PATH_RE = re.compile(
+    r"(?:/latest(?:/|$)|/current(?:/|$)|\.nr0\.htm$)",
+    re.IGNORECASE,
+)
+
+
+def normalize_as_of_rfc3339(raw: str | None) -> tuple[str | None, str | None]:
+    """Validate and normalize an as_of date or RFC 3339 timestamp to (YYYY-MM-DDTHH:MM:SSZ, YYYY-MM-DD)."""
+    if raw is None:
+        return None, None
+    if not isinstance(raw, str):
+        raise AirlockViolation("Airlock rejected as_of: must be an ISO date or RFC 3339 UTC timestamp string")
+    cleaned = raw.strip()
+    if not cleaned:
+        return None, None
+    if len(cleaned) == 10:
+        try:
+            date_only = validate_iso_date(cleaned, "as_of")
+        except ValueError as exc:
+            raise AirlockViolation(f"Airlock rejected as_of: {exc}") from None
+        return f"{date_only}T23:59:59Z", date_only
+    if not _RFC3339_UTC_RE.fullmatch(cleaned):
+        raise AirlockViolation("Airlock rejected as_of: use YYYY-MM-DD or RFC 3339 timestamp with UTC/offset")
+    try:
+        dt = datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
+    except ValueError:
+        raise AirlockViolation("Airlock rejected as_of: invalid RFC 3339 calendar timestamp") from None
+    if dt.tzinfo is None:
+        raise AirlockViolation("Airlock rejected as_of: timestamp must include UTC 'Z' or explicit offset")
+    utc_dt = dt.astimezone(timezone.utc)
+    if not 1900 <= utc_dt.year <= 2100:
+        raise AirlockViolation("Airlock rejected as_of: timestamp outside valid calendar bounds")
+    rfc3339 = utc_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return rfc3339, rfc3339[:10]
+
+
+def _parse_iso_utc(raw: str) -> datetime | None:
+    if not raw or not isinstance(raw, str):
+        return None
+    val = raw.strip()
+    if len(val) == 10:
+        try:
+            valid = validate_iso_date(val, "date")
+            return datetime.fromisoformat(f"{valid}T00:00:00+00:00")
+        except ValueError:
+            return None
+    try:
+        dt = datetime.fromisoformat(val.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _timestamp_within_cutoff(value: str, as_of_utc: str, as_of_date: str) -> bool:
+    """Return True iff ISO date or RFC 3339 timestamp `value` is provably <= historical `as_of` cutoff."""
+    if not value:
+        return False
+    val = value.strip()
+    if len(val) == 10:
+        try:
+            validate_iso_date(val, "date")
+        except ValueError:
+            return False
+        # P2-3: Date-only metadata on an intra-day cutoff cannot prove sub-day ordering; require earlier day
+        # unless cutoff is end-of-day (23:59:59Z).
+        if as_of_utc.endswith("T23:59:59Z"):
+            return val <= as_of_date
+        return val < as_of_date
+    parsed_val = _parse_iso_utc(val)
+    parsed_cutoff = _parse_iso_utc(as_of_utc)
+    if parsed_val is None or parsed_cutoff is None:
+        return False
+    return parsed_val <= parsed_cutoff
+
+
+def _extract_url_embedded_date(url: str) -> str | None:
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return None
+    target = f"{parsed.netloc}{parsed.path or ''}"
+    for kind, pat in _URL_DATE_PATTERNS:
+        m = pat.search(target)
+        if not m:
+            continue
+        if kind == "mdy_under":
+            month, day, year = m.group(1), m.group(2), m.group(3)
+        else:
+            year, month, day = m.group(1), m.group(2), m.group(3)
+        candidate = f"{year}-{month}-{day}"
+        try:
+            return validate_iso_date(candidate, "url_date")
+        except ValueError:
+            continue
+    return None
+
+
+def _is_immutable_archive_url(url: str, *, cutoff_date: str | None = None) -> bool:
+    """Return True only when URL targets a concrete dated archive URL (not a rolling index/alias) <= cutoff."""
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    path = parsed.path or ""
+    if _MUTABLE_ALIAS_PATH_RE.search(path):
+        return False
+    embedded_date = _extract_url_embedded_date(url)
+    if not embedded_date:
+        return False
+    if cutoff_date and embedded_date > cutoff_date:
+        return False
+    return True
+
+
 def admit_keenable_search_response(
     reply: dict,
     *,
     max_results: int = 8,
     snippet_max_length: int = 600,
     site: str | None = None,
+    include_domains: tuple[str, ...] = (),
     exclude_domains: tuple[str, ...] = (),
+    published_after: str | None = None,
     published_before: str | None = None,
+    as_of_utc: str | None = None,
+    strict_historical: bool = False,
     require_dated_for_cutoff: bool = False,
     clean_query: str = "",
     cost_usd: float = 0.0,
@@ -1636,6 +1823,15 @@ def admit_keenable_search_response(
     """De-contaminate a raw Keenable `/v1/search`, `/v1/search/public`, or Time Machine response."""
     if not isinstance(reply, dict):
         return AirlockAdmissionReport((), 0, 0, 0, (), ())
+    as_of_date = as_of_utc[:10] if as_of_utc else None
+    if strict_historical and as_of_utc:
+        echoed_as_of = reply.get("as_of")
+        if echoed_as_of is not None:
+            if not isinstance(echoed_as_of, str) or not echoed_as_of.strip():
+                raise AirlockViolation("Keenable Time Machine returned invalid echoed as_of metadata")
+            echoed_rfc, _ = normalize_as_of_rfc3339(echoed_as_of)
+            if echoed_rfc is None or not _timestamp_within_cutoff(echoed_rfc, as_of_utc, as_of_date or ""):
+                raise AirlockViolation("Keenable Time Machine echoed as_of exceeds requested historical cutoff")
     raw_results = reply.get("results")
     if not isinstance(raw_results, list) or not raw_results:
         return AirlockAdmissionReport((), 0, 0, 0, (), ())
@@ -1699,6 +1895,8 @@ def admit_keenable_search_response(
                 continue
 
             if not _host_matches_site(clean_url, False, site):
+                continue
+            if include_domains and not any(_host_matches_site(clean_url, False, dom) for dom in include_domains):
                 continue
             if _host_excluded(clean_url, False, exclude_domains):
                 continue
@@ -1775,6 +1973,8 @@ def admit_keenable_search_response(
 
             raw_pub = item.get("published_at")
             raw_acq = item.get("acquired_at")
+            if raw_acq is None:
+                raw_acq = item.get("captured_at") if item.get("captured_at") is not None else item.get("crawled_at")
             clean_pub = _sanitize_date_field("" if raw_pub is None else (raw_pub if isinstance(raw_pub, str) else "\x00"))
             clean_acq = _sanitize_date_field("" if raw_acq is None else (raw_acq if isinstance(raw_acq, str) else "\x00"))
             if clean_pub is None or clean_acq is None:
@@ -1783,6 +1983,31 @@ def admit_keenable_search_response(
                 )
                 continue
 
+            if strict_historical and as_of_utc and as_of_date:
+                # P1-2: Strict historical results MUST prove acquired_at <= as_of; never accept missing acquired_at!
+                if not clean_acq:
+                    quarantined_reasons.append(
+                        _record_inbound_quarantine(
+                            audit, stage, idx, "Missing acquired_at under historical as_of cutoff", raw_material,
+                        ),
+                    )
+                    continue
+                if not _timestamp_within_cutoff(clean_acq, as_of_utc, as_of_date):
+                    quarantined_reasons.append(
+                        _record_inbound_quarantine(
+                            audit, stage, idx, "Post-cutoff acquired_at in Time Machine result", raw_material,
+                        ),
+                    )
+                    continue
+                if clean_pub and not _timestamp_within_cutoff(clean_pub, as_of_utc, as_of_date):
+                    quarantined_reasons.append(
+                        _record_inbound_quarantine(
+                            audit, stage, idx, "Post-cutoff published_at in Time Machine result", raw_material,
+                        ),
+                    )
+                    continue
+            if published_after and clean_pub and clean_pub[:10] < published_after:
+                continue
             if not _hit_passes_cutoff(clean_pub, published_before, require_dated=require_dated_for_cutoff):
                 continue
 
@@ -1810,6 +2035,9 @@ def admit_keenable_search_response(
                 "keenable_mode": mode,
                 "time_machine_fallback": bool(time_machine_fallback),
             }
+            if as_of_utc:
+                metadata["as_of_utc"] = as_of_utc
+                metadata["strict_historical"] = bool(strict_historical)
             if credits_remaining is not None:
                 metadata["credits_remaining"] = credits_remaining
 
@@ -1819,7 +2047,7 @@ def admit_keenable_search_response(
                     url=clean_url,
                     snippet=clean_snippet,
                     published_at=clean_pub,
-                    acquired_at=clean_acq or default_acquired,
+                    acquired_at=clean_acq if strict_historical else (clean_acq or default_acquired),
                     source_backend=backend_label,
                     cost_usd=cost_usd,
                     metadata=metadata,
@@ -1914,6 +2142,8 @@ class KeenableAirlockBackend(SearchBackend):
             domains.add(host)
         self.firewall = OutboundFirewall(frozenset(domains))
         self.last_report: AirlockAdmissionReport | None = None
+        self.last_cost_usd: float = 0.0
+        self.last_search_queries: int = 0
         self.last_usage: dict = {"cost_usd": 0.0, "credits_remaining": None, "credits_used": None, "sku": "", "paid": None}
 
     @property
@@ -2093,6 +2323,8 @@ class KeenableAirlockBackend(SearchBackend):
         *,
         as_of_date: str | None = None,
         mode: str | None = None,
+        include_domains: tuple[str, ...] = (),
+        allow_live_fallback: bool = False,
         untrusted_context: object = None,
         private_context: object = None,
         subscription_context: object = None,
@@ -2103,6 +2335,7 @@ class KeenableAirlockBackend(SearchBackend):
             max_results = 8
             snippet_max_length = 600
             site = query.site
+            q_includes = query.include_domains
             exclude_domains = query.exclude_domains
             published_after = query.published_after
             published_before = query.published_before
@@ -2113,6 +2346,7 @@ class KeenableAirlockBackend(SearchBackend):
             max_results = query.max_results
             snippet_max_length = query.snippet_max_length
             site = query.site
+            q_includes = query.include_domains
             exclude_domains = query.exclude_domains
             published_after = query.published_after
             published_before = query.published_before
@@ -2123,24 +2357,22 @@ class KeenableAirlockBackend(SearchBackend):
             max_results = 8
             snippet_max_length = 600
             site = None
+            q_includes = ()
             exclude_domains = ()
             published_after = None
             published_before = None
             effective_as_of = as_of_date
             effective_mode = _normalize_keenable_mode(mode or "pro")
 
-        cutoff: str | None = None
-        if effective_as_of:
-            try:
-                cutoff = validate_iso_date(effective_as_of, "as_of_date")
-            except ValueError as exc:
-                raise AirlockViolation(f"Airlock rejected as_of_date: {exc}") from None
+        merged_includes = tuple(dict.fromkeys((*q_includes, *include_domains)))
+        cutoff_rfc3339, cutoff_date = normalize_as_of_rfc3339(effective_as_of)
 
         airlock_query = validate_outbound_query(
             user_q,  # type: ignore[arg-type]
             max_results=max_results,
             snippet_max_length=snippet_max_length,
             site=site,
+            include_domains=merged_includes,
             exclude_domains=exclude_domains,
             published_after=published_after,
             published_before=published_before,
@@ -2151,8 +2383,8 @@ class KeenableAirlockBackend(SearchBackend):
             audit=self.audit,
         )
 
-        # P1-7: Enforce min(published_before, cutoff) and reject published_after > cutoff!
-        effective_before = _effective_before_cutoff(airlock_query.published_before, cutoff)
+        # P1-7: Enforce min(published_before, cutoff_date) and reject published_after > cutoff!
+        effective_before = _effective_before_cutoff(airlock_query.published_before, cutoff_date)
         if airlock_query.published_after and effective_before and airlock_query.published_after > effective_before:
             raise AirlockViolation("Airlock rejected inverted date range (published_after > as_of_date/published_before)")
 
@@ -2164,6 +2396,8 @@ class KeenableAirlockBackend(SearchBackend):
         }
         if airlock_query.site:
             payload["site"] = airlock_query.site
+        elif len(airlock_query.include_domains) == 1:
+            payload["site"] = airlock_query.include_domains[0]
         if airlock_query.exclude_domains:
             payload["exclude_domains"] = list(airlock_query.exclude_domains)
         if airlock_query.published_after:
@@ -2173,14 +2407,41 @@ class KeenableAirlockBackend(SearchBackend):
 
         tm_fallback = False
         if self.tier == "keyed":
-            if cutoff:
-                tm_payload = dict(payload, as_of=cutoff)
+            if cutoff_rfc3339:
+                tm_payload: dict = {
+                    "query": airlock_query.clean_query,
+                    "as_of": cutoff_rfc3339,
+                    "max_results": airlock_query.max_results,
+                }
+                tm_domains = list(airlock_query.include_domains)
+                if airlock_query.site and "." in airlock_query.site and airlock_query.site not in tm_domains:
+                    tm_domains.insert(0, airlock_query.site)
+                if tm_domains:
+                    tm_payload["include_domains"] = tm_domains
+                if airlock_query.exclude_domains:
+                    tm_payload["exclude_domains"] = list(airlock_query.exclude_domains)
                 try:
                     reply, cost = self._request_json(
                         "POST", "/v1/time-machine/search", tm_payload, query_sha256=airlock_query.query_sha256,
                     )
                 except RuntimeError as error:
                     if "HTTP 403" in str(error) or "HTTP 404" in str(error) or "HTTP 501" in str(error):
+                        if self.audit is not None:
+                            self.audit.append(
+                                "research_airlock",
+                                "time_machine_unavailable",
+                                "airlock",
+                                {
+                                    "as_of": cutoff_rfc3339,
+                                    "allow_live_fallback": bool(allow_live_fallback),
+                                    "reason": str(error),
+                                },
+                            )
+                        if not allow_live_fallback:
+                            raise RuntimeError(
+                                f"Keenable Time Machine unavailable for historical as_of={cutoff_rfc3339} "
+                                "(silent fallback to live index disabled)"
+                            ) from None
                         tm_fallback = True
                         fb_payload = dict(payload, published_before=effective_before)
                         reply, cost = self._request_json(
@@ -2193,21 +2454,42 @@ class KeenableAirlockBackend(SearchBackend):
                     "POST", "/v1/search", payload, query_sha256=airlock_query.query_sha256,
                 )
         else:
-            if cutoff:
+            if cutoff_rfc3339:
+                if self.audit is not None:
+                    self.audit.append(
+                        "research_airlock",
+                        "time_machine_unavailable",
+                        "airlock",
+                        {
+                            "as_of": cutoff_rfc3339,
+                            "allow_live_fallback": bool(allow_live_fallback),
+                            "reason": "public_tier_no_time_machine",
+                        },
+                    )
+                if not allow_live_fallback:
+                    raise AirlockViolation(
+                        f"Historical as_of={cutoff_rfc3339} requires keyed Keenable Time Machine "
+                        "(silent fallback to live public index disabled)"
+                    )
                 payload["published_before"] = effective_before
                 tm_fallback = True
             reply, cost = self._request_json(
                 "POST", "/v1/search/public", payload, query_sha256=airlock_query.query_sha256,
             )
 
+        strict_hist = bool(cutoff_rfc3339 and not tm_fallback)
         report = admit_keenable_search_response(
             reply,
             max_results=airlock_query.max_results,
             snippet_max_length=airlock_query.snippet_max_length,
             site=airlock_query.site,
+            include_domains=airlock_query.include_domains,
             exclude_domains=airlock_query.exclude_domains,
+            published_after=airlock_query.published_after,
             published_before=effective_before,
-            require_dated_for_cutoff=bool(cutoff and tm_fallback),
+            as_of_utc=cutoff_rfc3339,
+            strict_historical=strict_hist,
+            require_dated_for_cutoff=bool(cutoff_rfc3339 and tm_fallback),
             clean_query=airlock_query.clean_query,
             cost_usd=cost,
             credits_remaining=self.last_usage.get("credits_remaining"),
@@ -2230,6 +2512,8 @@ class KeenableAirlockBackend(SearchBackend):
         *,
         max_age_hours: int | float = -1,
         allow_live_fetch: bool = False,
+        as_of_date: str | None = None,
+        allow_immutable_archive_fetch: bool = False,
         max_chars: int = 50000,
         untrusted_context: object = None,
         private_context: object = None,
@@ -2252,6 +2536,18 @@ class KeenableAirlockBackend(SearchBackend):
         ):
             raise AirlockViolation("Airlock blocked unsafe or private target URL for fetch")
 
+        cutoff_rfc3339, cutoff_date = normalize_as_of_rfc3339(as_of_date)
+        if cutoff_rfc3339:
+            if not allow_immutable_archive_fetch:
+                raise AirlockViolation(
+                    "Full-body fetch_with_receipt is forbidden under historical as_of cutoff unless "
+                    "allow_immutable_archive_fetch=True is explicitly passed for a dated archive URL"
+                )
+            if not _is_immutable_archive_url(clean_url, cutoff_date=cutoff_date):
+                raise AirlockViolation(
+                    "Airlock refused historical full-body fetch for non-archive, rolling, or post-cutoff target URL"
+                )
+
         try:
             validated_age = _validate_keenable_max_age_hours(max_age_hours)
         except ValueError as exc:
@@ -2261,6 +2557,8 @@ class KeenableAirlockBackend(SearchBackend):
             raise AirlockViolation(
                 "Airlock enforces Index-Only fetch (max_age_hours=-1) by default; pass allow_live_fetch=True to permit live origin fetch"
             )
+        if cutoff_rfc3339 and validated_age != -1:
+            raise AirlockViolation("Historical archive fetch must stay Index-Only (max_age_hours=-1)")
         if type(max_chars) is not int or not (1 <= max_chars <= 200_000):
             raise AirlockViolation("Airlock max_chars must be an integer between 1 and 200000")
 
@@ -2371,10 +2669,27 @@ class KeenableAirlockBackend(SearchBackend):
             raise ValueError("Fetched page failed data integrity inspection")
 
         raw_pub = item.get("published_at")
+        raw_acq = item.get("acquired_at")
+        if raw_acq is None:
+            raw_acq = item.get("captured_at") if item.get("captured_at") is not None else item.get("crawled_at")
         clean_pub = _sanitize_date_field("" if raw_pub is None else (raw_pub if isinstance(raw_pub, str) else "\x00"))
-        if clean_pub is None:
-            _record_inbound_quarantine(self.audit, "research_airlock", 0, "Quarantined non-ISO fetched published_at", str(raw_pub)[:256])
-            raise ValueError("Fetched page contained invalid published_at metadata")
+        clean_acq = _sanitize_date_field("" if raw_acq is None else (raw_acq if isinstance(raw_acq, str) else "\x00"))
+        if clean_pub is None or clean_acq is None:
+            _record_inbound_quarantine(self.audit, "research_airlock", 0, "Quarantined non-ISO fetched date metadata", str(raw_pub)[:256])
+            raise ValueError("Fetched page contained invalid published_at or acquired_at metadata")
+        if cutoff_rfc3339 and cutoff_date:
+            if not _is_immutable_archive_url(returned_url, cutoff_date=cutoff_date):
+                _record_inbound_quarantine(self.audit, "research_airlock", 0, "Returned fetch URL is not an immutable archive <= as_of", returned_url[:512])
+                raise AirlockViolation("Returned fetch URL is not a dated immutable archive URL <= historical as_of cutoff")
+            if not clean_acq:
+                _record_inbound_quarantine(self.audit, "research_airlock", 0, "Fetched archive missing acquired_at under as_of", returned_url[:512])
+                raise AirlockViolation("Fetched archive document missing acquired_at under historical as_of cutoff")
+            if not _timestamp_within_cutoff(clean_acq, cutoff_rfc3339, cutoff_date):
+                _record_inbound_quarantine(self.audit, "research_airlock", 0, "Fetched archive acquired_at exceeds as_of", clean_acq)
+                raise AirlockViolation("Fetched archive document acquired_at exceeds historical as_of cutoff")
+            if clean_pub and not _timestamp_within_cutoff(clean_pub, cutoff_rfc3339, cutoff_date):
+                _record_inbound_quarantine(self.audit, "research_airlock", 0, "Fetched archive published_at exceeds as_of", clean_pub)
+                raise AirlockViolation("Fetched archive document published_at exceeds historical as_of cutoff")
 
         admitted_title = (title_plain_chk.sanitized_text.strip() or ret_host)[:_MAX_ADMITTED_TITLE_CHARS]
         admitted_text = body_plain_chk.sanitized_text.strip()[:max_chars]
@@ -2413,6 +2728,7 @@ class KeenableAirlockBackend(SearchBackend):
             content_sha256=content_sha256,
             stale=stale,
             published_at=clean_pub,
+            acquired_at=clean_acq,
             cost_usd=cost,
             credits_remaining=self.last_usage.get("credits_remaining"),
             taint=TAINT_EXTERNAL_WEB,
@@ -2637,6 +2953,7 @@ def admit_federal_register_response(
     max_results: int = 8,
     snippet_max_length: int = 600,
     site: str | None = None,
+    include_domains: tuple[str, ...] = (),
     exclude_domains: tuple[str, ...] = (),
     published_after: str | None = None,
     published_before: str | None = None,
@@ -2709,6 +3026,8 @@ def admit_federal_register_response(
                 continue
 
             if not _host_matches_site(clean_url, False, site):
+                continue
+            if include_domains and not any(_host_matches_site(clean_url, False, dom) for dom in include_domains):
                 continue
             if _host_excluded(clean_url, False, exclude_domains):
                 continue
@@ -2941,6 +3260,8 @@ class FederalRegisterSearchBackend(SearchBackend):
             domains.add(host)
         self.firewall = OutboundFirewall(frozenset(domains))
         self.last_report: AirlockAdmissionReport | None = None
+        self.last_cost_usd: float = 0.0
+        self.last_search_queries: int = 0
 
     def _execute_cancellable(
         self,
@@ -3002,6 +3323,7 @@ class FederalRegisterSearchBackend(SearchBackend):
             max_results = 8
             snippet_max_length = 600
             site = query.site
+            include_domains = query.include_domains
             exclude_domains = query.exclude_domains
             explicit_after = None
             explicit_before = None
@@ -3011,6 +3333,7 @@ class FederalRegisterSearchBackend(SearchBackend):
             max_results = query.max_results
             snippet_max_length = query.snippet_max_length
             site = query.site
+            include_domains = query.include_domains
             exclude_domains = query.exclude_domains
             explicit_after = query.published_after
             explicit_before = query.published_before
@@ -3020,12 +3343,15 @@ class FederalRegisterSearchBackend(SearchBackend):
             max_results = 8
             snippet_max_length = 600
             site = None
+            include_domains = ()
             exclude_domains = ()
             explicit_after = None
             explicit_before = None
             effective_as_of = as_of_date
 
-        # R1B P1-2: Strictest date bounds across SearchQuery, UserQuery, and as_of_date!
+        # R1B P1-2 + M14-A P2-A: Strictest date bounds across SearchQuery, UserQuery, and as_of_date!
+        # Federal Register carries publication_date (YYYY-MM-DD) only; for intraday cutoffs (<23:59:59Z),
+        # tighten the publication_date upper bound to cutoff_date - 1 day so same-day filings never leak.
         user_after = user_q.published_after if isinstance(user_q, UserQuery) else None
         user_before = user_q.published_before if isinstance(user_q, UserQuery) else None
         try:
@@ -3033,9 +3359,12 @@ class FederalRegisterSearchBackend(SearchBackend):
             c_user_after = validate_iso_date(user_after, "published_after")
             c_explicit_before = validate_iso_date(explicit_before, "published_before")
             c_user_before = validate_iso_date(user_before, "published_before")
-            cutoff = validate_iso_date(effective_as_of, "as_of_date")
+            cutoff_rfc, cutoff = normalize_as_of_rfc3339(effective_as_of)
         except ValueError as exc:
             raise AirlockViolation(f"Airlock rejected date filter: {exc}") from None
+
+        if cutoff_rfc and cutoff and not cutoff_rfc.endswith("T23:59:59Z"):
+            cutoff = (date.fromisoformat(cutoff) - timedelta(days=1)).isoformat()
 
         after_candidates = [d for d in (c_explicit_after, c_user_after) if d]
         before_candidates = [d for d in (c_explicit_before, c_user_before, cutoff) if d]
@@ -3047,6 +3376,7 @@ class FederalRegisterSearchBackend(SearchBackend):
             max_results=max_results,
             snippet_max_length=snippet_max_length,
             site=site,
+            include_domains=include_domains,
             exclude_domains=exclude_domains,
             published_after=strict_after,
             published_before=strict_before,
@@ -3106,6 +3436,7 @@ class FederalRegisterSearchBackend(SearchBackend):
             max_results=airlock_query.max_results,
             snippet_max_length=airlock_query.snippet_max_length,
             site=airlock_query.site,
+            include_domains=airlock_query.include_domains,
             exclude_domains=airlock_query.exclude_domains,
             published_after=airlock_query.published_after,
             published_before=airlock_query.published_before,

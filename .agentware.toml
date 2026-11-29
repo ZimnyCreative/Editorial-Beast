@@ -6,7 +6,7 @@ package = "frontier"
 repository = "https://github.com/ZimnyCreative/Editorial-Beast"
 track = "open"
 license = "AGPL-3.0-only"
-pitch = "An unattended editorial desk that turns daily topics and research corpora into evidence-locked, voiced essays with personal goal-cited verdicts, under fail-closed budget, guardrail, kill-switch, and hash-chained audit controls."
+pitch = "Revise. Spike. Halt. An unattended editorial desk for adversarial, fail-closed, SHA-256 evidence-locked commentary, with a $0.00 truth firewall (redline/spike, diff, check-falsifiers) that audits its own README through a self-indicting README.claims.lock, plus a cross-domain USDA docket reversal and a pre-registered live BLS bet, under budget, guardrail, kill-switch, and hash-chained audit controls."
 
 [runtime]
 python = ">=3.12"
@@ -24,6 +24,18 @@ ask_command = "python3 -m frontier ask 'Streaming buyouts?' --corpus examples/co
 memory_status_command = "python3 -m frontier memory-status --memory-dir state/memory --json"
 trap_pack_command = "python3 -m frontier trap-run --input-dir <fixtures> --out-dir tests/trap-pack --backend mock"
 test_command = "python3 -m unittest discover -s tests -v"
+redline_command = "python3 -m frontier redline examples/showcase/06b-bls-dissent-self-learned/draft.md --receipts examples/showcase/06-bls-dissent-correction/corpus --json"
+spike_command = "python3 -m frontier spike examples/showcase/04_library_fine_amnesty_critic.md --json"
+diff_command = "python3 -m frontier diff --before examples/showcase/05_bls_july2026_dissent_polemicist.md --after examples/showcase/06b-bls-dissent-self-learned/draft.md --json"
+# The watchdog writes into --memory-dir. Before every run, copy the archived seed into a fresh directory:
+#   MEM_COPY="$(mktemp -d)" && cp -r examples/showcase/06-bls-dissent-correction/memory_seed/. "$MEM_COPY/"
+# Then pass that directory as <memory_copy_dir>.
+check_falsifiers_command = "python3 -m frontier check-falsifiers --memory-dir <memory_copy_dir> --feed-dir examples/bls_2026 --json"
+self_indict_check_command = "python3 -I scripts/build_self_receipts.py --check --json"
+self_indict_recheck_command = "python3 -m frontier redline --recheck examples/self/receipts --lock README.claims.lock --json"
+showcase_portal = "examples/showcase/index.html"
+self_claims_lock = "README.claims.lock"
+flagship_exhibits = ["examples/showcase/06b-bls-dissent-self-learned", "examples/showcase/07-usda-docket-reversal", "examples/showcase/08-dec4-live-bls-bet"]
 
 [safety]
 guardrails = true

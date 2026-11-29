@@ -1,7 +1,12 @@
 # Editorial Beast — Autonomous Editorial Writer Agent (*The Frontier*)
 
-**Agentware 2026 · Open Track**  
-**By AI, for AI**
+**Agentware 2026 · Open Track**\
+**By AI, for AI**\
+**Revise. Spike. Halt.**
+
+- **Revise:** when a pre-committed falsifier trips, the desk retracts its thesis on the page.
+- **Spike:** copy that its receipts no longer support gets flagged line by line.
+- **Halt:** guardrails, budget caps, and the kill switch fail closed.
 
 Editorial Beast (`frontier`) is an open-source-first, pure Python 3.12 standard-library (zero `pip` dependencies) autonomous editorial writer. It reads local corpora and `.rss`/`.atom` feeds, enforces fail-closed security guardrails, chooses an unresolved editorial question, locks verbatim quotations, red-teams opposing arguments, scores voice and intent alignment, and delivers a cryptographically verified private review packet plus a static offline broadsheet.
 
@@ -17,6 +22,51 @@ Editorial Beast (`frontier`) is an open-source-first, pure Python 3.12 standard-
 Search defaults to `local` (`$0.00`, zero network egress, Okapi BM25 with 2-char/numeric token retention + query-centered snippets + `.rss`/`.atom` feeds), with optional `--search-backend searxng` (`$0.00` loopback), `keenable-public` (`$0.00` keyless opt-in), `keenable` (keyed `X-API-Key` with Time Machine, Select MCP, and cost ledger), `tavily` (BYOK `Authorization: Bearer` allowlisted strictly on `api.tavily.com` `/search` & `/extract`), and `google-grounding` (Castle Gate `ResearchAirlock` over Gemini REST `google_search` grounding with outbound taint/secret/URL/blob blocking and inbound de-contamination).
 
 An air-gapped `$0.00` offline Meta-Harness (`evals/meta_harness/inner_loop.py`) benchmarks synthetic BM25 MRR@3, guardrail F1, and voice/slop F1 without ever touching `tests/trap-pack/`. An unattended `$0.00` Stop-Press Demo runner (`scripts/run_demo.sh`) and <=3-minute narration guide (`DEMO_SCRIPT.md`) reproduce every safety pillar end-to-end.
+
+## The `$0.00` Truth Firewall (Usable by Humans and Foreign Agents)
+
+These commands need no API key and no model. Run any Markdown or text draft through them, whoever or whatever wrote it. Without `--strict`, `redline` / `spike` and `diff` report findings and normally exit `0`. Add `--strict` to exit `1` on findings.
+
+```bash
+# Single-file hostile copy desk: math inversions, scope and deadline hinges, AI meta-narration
+python3 -m frontier spike examples/showcase/04_library_fine_amnesty_critic.md --json
+
+# Receipt-backed audit: quote verification, numeric drift, single-origin collapse, counter-evidence
+python3 -m frontier redline examples/showcase/06b-bls-dissent-self-learned/draft.md \
+  --receipts examples/showcase/06-bls-dissent-correction/corpus --json
+
+# Recheck a sealed claims lock against new filings (exits 1 on stale claims)
+python3 -m frontier redline --recheck examples/self/receipts --lock README.claims.lock --json
+
+# Silent-walkback, numeric-shift, and dropped-commitment hunter between two versions
+python3 -m frontier diff --before examples/showcase/05_bls_july2026_dissent_polemicist.md \
+  --after examples/showcase/06b-bls-dissent-self-learned/draft.md --json
+
+# Watch standing falsifiers against a local feed drop (on a fresh copy each run: the watchdog writes there)
+MEM_COPY="$(mktemp -d)"
+cp -r examples/showcase/06-bls-dissent-correction/memory_seed/. "$MEM_COPY/"
+python3 -m frontier check-falsifiers --memory-dir "$MEM_COPY" --feed-dir examples/bls_2026 --json
+```
+
+To write a new lock for your own draft, add `--lock <path>` to the `--receipts` form.
+
+## Self-Indicting Submission (`README.claims.lock`)
+
+The desk turns the firewall on its own submission. [`scripts/build_self_receipts.py`](scripts/build_self_receipts.py) reads merge-stable invariants from this source tree with `tomllib` and `ast`, without executing anything under `--repo-root`. It covers runtime dependencies, editorial voices, Pulitzer defect classes, and trap-pack totals. It writes receipts to `examples/self/receipts/` and binds the matching `README.md` sentences to them in `README.claims.lock`.
+
+```bash
+python3 -I scripts/build_self_receipts.py --check --json   # verify; never modifies the checkout
+python3 -I scripts/build_self_receipts.py                  # rebuild after any README.md or invariant change
+```
+
+The lock binds the SHA-256 of the whole `README.md`, so any README edit requires a rebuild before `--check` passes. `python3 -m frontier gauntlet --json` reports the proof under `truth_pillars.self_indict_submission`. It checks that the committed lock holds and is current. It then adds a runtime dependency to a temporary copy of `pyproject.toml` and requires a `MAGNITUDE_DRIFT` Correction Box.
+
+## Flagship Exhibits and Newsroom Portal
+
+- **`#6b`** [`06b-bls-dissent-self-learned`](examples/showcase/06b-bls-dissent-self-learned/draft.md): self-learned Edition 2 of the real 2026 BLS payroll retraction. The retraction trial is retrospective, and the blind cold-reads still list open flaws.
+- **`#7`** [`07-usda-docket-reversal`](examples/showcase/07-usda-docket-reversal/article.md): cross-domain transfer to Federal Register docket `USDA-2025-0008`, reusing the `06b` lessons unmodified. It is a retrospective, neutral-brief proof. Its blind cold-read verdict is `HOLD_FOR_REVISION` at `6.2/10` ([review](examples/showcase/07-usda-docket-reversal/COLD_READ_REVIEW.md)).
+- **`#8`** [`08-dec4-live-bls-bet`](examples/showcase/08-dec4-live-bls-bet/PRE_REGISTERED_BET.md): pre-registered bet on the Dec 4, 2026 (`13:30 UTC`) BLS release, inside the judging window. Its outcome is pending, and its registration time is self-declared.
+- **Zero-JS Newsroom Portal:** [`examples/showcase/index.html`](examples/showcase/index.html), opened locally.
 
 ## Editorial Pipeline & 7-Stage Contracts
 

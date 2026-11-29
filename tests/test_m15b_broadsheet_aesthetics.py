@@ -339,8 +339,8 @@ class TestM15BBroadsheetAesthetics(unittest.TestCase):
             "freshness": {
                 "summary": {"current": 2, "stale": 1, "missing": 3, "unverifiable": 0},
                 "sources": [
-                    {"source_id": "S001", "freshness_status": "Stale", "source_missing": False},
-                    {"source_id": "S004", "freshness_status": "Missing", "source_missing": False},
+                    {"source_id": "S001", "freshness_status": "Stale", "source_missing": False, "published_at": "2026-08-28", "age_days": 70},
+                    {"source_id": "S004", "freshness_status": "Missing", "source_missing": False, "published_at": None, "age_days": None},
                 ],
             },
         }
@@ -354,21 +354,49 @@ class TestM15BBroadsheetAesthetics(unittest.TestCase):
                 self.assertNotIn('<span class="pill">VERIFIED</span>', html_out)
                 self.assertNotIn("EDITORIAL REVIEW: PASSED", html_out)
 
+        self.assertIn("1 Hash-Verified Article(s)", priv_idx)
         self.assertIn('class="draft-banner"', priv_art)
         self.assertIn("PRIVATE DRAFT — UNREVIEWED GALLEY", priv_art)
         self.assertNotIn("PRIVATE DRAFT — FOR HUMAN EDITORIAL REVIEW ONLY", priv_art)
         self.assertIn("Freshness: 2 Current · 1 Stale · 3 Undated", priv_art)
         self.assertNotIn("3 Missing", priv_art)
 
-        # 2. Published flagship (no PRIVATE DRAFT header) shows EDITORIAL REVIEW: PASSED and no draft banner.
+        # 2. Fail-closed: missing, REJECTED, PENDING, or XSS status with private_draft=False MUST stay UNREVIEWED GALLEY.
+        for bad_status in (None, "", "REJECTED", "FAILED", "PENDING", "<script>alert(1)</script>"):
+            with self.subTest(bad_status=bad_status):
+                pkt = {**_sample_packet(), "private_draft": False}
+                if bad_status is not None:
+                    pkt["editorial_review_status"] = bad_status
+                art = render_broadsheet_html(pkt)
+                idx = _render_edition_index_html([pkt])
+                self.assertIn("EDITORIAL REVIEW: UNREVIEWED GALLEY", art)
+                self.assertIn("EDITORIAL REVIEW: UNREVIEWED GALLEY", idx)
+                self.assertNotIn("EDITORIAL REVIEW: PASSED", art)
+                self.assertIn('class="draft-banner"', art)
+                self.assertNotIn("<script>", art)
+
+        # 3. Private draft with conflicting PASSED status stays UNREVIEWED GALLEY so pill and banner always agree.
+        conflict_pkt = {**_sample_packet(), "private_draft": True, "editorial_review_status": "PASSED"}
+        conflict_art = render_broadsheet_html(conflict_pkt)
+        self.assertIn("EDITORIAL REVIEW: UNREVIEWED GALLEY", conflict_art)
+        self.assertNotIn("EDITORIAL REVIEW: PASSED", conflict_art)
+        self.assertIn("PRIVATE DRAFT — UNREVIEWED GALLEY", conflict_art)
+
+        # 4. Blockquoted `> PRIVATE DRAFT` header is also recognized as private draft.
+        from frontier.publish import _has_private_draft_header
+
+        self.assertTrue(_has_private_draft_header("> PRIVATE DRAFT — INTERNAL\n\n# Title\n"))
+        self.assertFalse(_has_private_draft_header("# Published Title\n\nBody text.\n"))
+
+        # 5. Explicitly attested published flagship (private_draft=False + editorial_review_status="PASSED") shows PASSED and no draft banner.
         published_pkt = {
             **_sample_packet(),
             "private_draft": False,
+            "editorial_review_status": "PASSED",
             "freshness": {
-                "summary": {"current": 4, "stale": 0, "missing": 2, "unverifiable": 0},
+                "summary": {"current": 4, "stale": 0, "missing": 0, "unverifiable": 0},
                 "sources": [
-                    {"source_id": "S001", "freshness_status": "Missing", "source_missing": False},
-                    {"source_id": "S002", "freshness_status": "Missing", "source_missing": True},
+                    {"source_id": "S001", "freshness_status": "Current", "source_missing": False, "published_at": "2026-11-05", "age_days": 1},
                 ],
             },
         }
@@ -380,26 +408,81 @@ class TestM15BBroadsheetAesthetics(unittest.TestCase):
                 self.assertIn("EDITORIAL REVIEW: PASSED", html_out)
                 self.assertNotIn("UNREVIEWED GALLEY", html_out)
         self.assertNotIn('class="draft-banner"', pub_art)
-        # Deleted file stays truthfully surfaced as Missing File alongside Undated count.
-        self.assertIn("Freshness: 4 Current · 0 Stale · 1 Undated · 1 Missing File", pub_art)
+        self.assertIn('<span class="pill">Freshness: 4 Current · 0 Stale · 0 Undated</span>', pub_art)
 
-        # 3. Untrusted editorial_review_status fails closed to allowlist (zero XSS).
-        xss_pkt = {
+        # 6. Freshness breakdown: deleted stale file never hides undated source; future-dated & invalid dates are separated and warned.
+        mixed_pkt = {
             **_sample_packet(),
-            "private_draft": True,
-            "editorial_review_status": "<script>alert(1)</script>",
+            "private_draft": False,
+            "editorial_review_status": "PASSED",
+            "freshness": {
+                "summary": {"current": 0, "stale": 1, "missing": 4, "unverifiable": 0},
+                "sources": [
+                    {"source_id": "S1", "freshness_status": "Stale", "source_missing": True, "published_at": "2026-08-01", "age_days": 97},
+                    {"source_id": "S2", "freshness_status": "Missing", "source_missing": False, "published_at": None, "age_days": None},
+                    {"source_id": "S3", "freshness_status": "Missing", "source_missing": False, "published_at": "2026-12-01", "age_days": -25},
+                    {"source_id": "S4", "freshness_status": "Missing", "source_missing": False, "published_at": "not-a-date", "age_days": None},
+                    {"source_id": "S5", "freshness_status": "Missing", "source_missing": True, "published_at": "2026-11-05", "age_days": 1},
+                ],
+            },
         }
-        xss_art = render_broadsheet_html(xss_pkt)
-        self.assertIn("EDITORIAL REVIEW: UNREVIEWED GALLEY", xss_art)
-        self.assertNotIn("<script>", xss_art)
+        mixed_art = render_broadsheet_html(mixed_pkt)
+        self.assertIn(
+            '<span class="pill-warn">Freshness: 0 Current · 1 Stale (1 Missing File) · '
+            '1 Undated · 1 Future-dated · 1 Invalid Date · 1 Missing File</span>',
+            mixed_art,
+        )
 
-        # 4. Committed Flagship #6 site/ reflects split pills, draft banner, and Undated label.
+        # All-undated packet gets pill-warn (never green pill).
+        undated_only_pkt = {
+            **_sample_packet(),
+            "freshness": {
+                "summary": {"current": 0, "stale": 0, "missing": 2, "unverifiable": 0},
+                "sources": [
+                    {"source_id": "S1", "freshness_status": "Missing", "source_missing": False, "published_at": None, "age_days": None},
+                    {"source_id": "S2", "freshness_status": "Missing", "source_missing": False, "published_at": None, "age_days": None},
+                ],
+            },
+        }
+        self.assertIn('<span class="pill-warn">Freshness: 0 Current · 0 Stale · 2 Undated</span>', render_broadsheet_html(undated_only_pkt))
+
+        # 7. Unauthenticated receipt.json cannot forge EDITORIAL REVIEW: PASSED during publish_packets.
+        with tempfile.TemporaryDirectory(prefix="eb-m15b-unauth-") as tmp:
+            root = Path(tmp).resolve()
+            pkt_dir = root / "out" / "run-1"
+            pkt_dir.mkdir(parents=True)
+            draft_text = "# Clean Headline\n\nClean deck.\n\nClean body paragraph.\n"
+            ev_bytes = json.dumps({"verified_quotes": [], "counts": {"clean_sources": 0, "quarantined_sources": 0}}).encode("utf-8")
+            (pkt_dir / "draft.md").write_text(draft_text, encoding="utf-8")
+            (pkt_dir / "evidence_packet.json").write_bytes(ev_bytes)
+            receipt = {
+                "run_id": "run-1",
+                "status": "COMPLETED",
+                "editorial_review_status": "PASSED",  # Unauthenticated field in receipt.json must be ignored!
+                "artifact_hashes": {
+                    "draft.md": hashlib.sha256(draft_text.encode("utf-8")).hexdigest(),
+                    "evidence_packet.json": hashlib.sha256(ev_bytes).hexdigest(),
+                },
+            }
+            (pkt_dir / "receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
+            site_out = root / "site"
+            publish_packets(root / "out", site_out, workspace_root=root)
+            rendered = (site_out / "articles" / "01-run-1.html").read_text(encoding="utf-8")
+            self.assertIn("EDITORIAL REVIEW: UNREVIEWED GALLEY", rendered)
+            self.assertNotIn("EDITORIAL REVIEW: PASSED", rendered)
+
+        # 8. Long 64-char sandbox reader_id stays wrapped cleanly via CSS rules.
+        self.assertIn(".masthead-actions{display:flex;align-items:center;gap:14px;flex-shrink:1;min-width:0;", BROADSHEET_CSS)
+        self.assertIn(".masthead-actions .meta{max-width:100%;overflow-wrap:anywhere}", BROADSHEET_CSS)
+
+        # 9. Committed Flagship #6 site/ reflects split pills, draft banner, Hash-Verified count, and Undated label.
         f6_index = (F6_DIR / "site" / "index.html").read_text(encoding="utf-8")
         f6_article = (
             F6_DIR / "site" / "articles" / "01-flagship-06-bls-dissent-correction.html"
         ).read_text(encoding="utf-8")
         self.assertIn("PACKET HASHES VERIFIED", f6_index)
         self.assertIn("EDITORIAL REVIEW: UNREVIEWED GALLEY", f6_index)
+        self.assertIn("1 Hash-Verified Article(s)", f6_index)
         self.assertIn("PRIVATE DRAFT — UNREVIEWED GALLEY", f6_article)
         self.assertIn("3 Undated", f6_article)
         self.assertNotIn("3 Missing", f6_article)

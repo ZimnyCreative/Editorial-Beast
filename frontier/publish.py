@@ -150,13 +150,13 @@ def slugify_topic(topic: str, index: int = 1) -> str:
 
 
 _PRIVATE_BANNER = "PRIVATE DRAFT — FOR HUMAN EDITORIAL REVIEW ONLY — NOT PUBLISHED"
-_ALLOWED_EDITORIAL_REVIEW_STATUSES = frozenset({"UNREVIEWED GALLEY", "PASSED"})
+_PASSED_EDITORIAL_REVIEW_STATUSES = frozenset({"PASSED", "APPROVED", "REVIEWED"})
 
 
 def _has_private_draft_header(markdown: str) -> bool:
-    """Return True when draft markdown begins with a PRIVATE DRAFT header banner."""
+    """Return True when draft markdown begins with a PRIVATE DRAFT header banner (plain or blockquoted)."""
     for line in markdown.splitlines():
-        stripped = line.strip()
+        stripped = line.lstrip("> \t").strip()
         if not stripped:
             continue
         return stripped == _PRIVATE_BANNER or stripped.upper().startswith("PRIVATE DRAFT")
@@ -164,36 +164,78 @@ def _has_private_draft_header(markdown: str) -> bool:
 
 
 def _resolve_editorial_review_status(packet: dict) -> tuple[bool, str]:
-    """Return (is_private_draft, allowlisted_editorial_review_status)."""
+    """Fail-closed editorial status: PASSED only on explicit hash-verified pass without PRIVATE DRAFT header."""
     is_private = bool(packet.get("private_draft"))
+    if is_private:
+        return True, "UNREVIEWED GALLEY"
     raw = str(packet.get("editorial_review_status") or "").strip().upper()
-    if raw in _ALLOWED_EDITORIAL_REVIEW_STATUSES:
-        return is_private, raw
-    if raw in {"APPROVED", "REVIEWED"}:
-        return is_private, "PASSED"
-    return is_private, ("UNREVIEWED GALLEY" if is_private else "PASSED")
+    if raw in _PASSED_EDITORIAL_REVIEW_STATUSES:
+        return False, "PASSED"
+    return False, "UNREVIEWED GALLEY"
 
 
 def _format_freshness_display_badge(freshness: dict | None) -> str:
-    """Render HTML freshness pill, mapping undated 'Missing' counts to 'Undated' on screen."""
+    """Render HTML freshness pill from per-row fields without altering freshness.py status enums."""
     if not freshness or not isinstance(freshness.get("summary"), dict):
         return ""
     s = freshness["summary"]
     current = int(s.get("current", 0) or 0)
     stale = int(s.get("stale", 0) or 0)
     missing_total = int(s.get("missing", 0) or 0)
-    sources = freshness.get("sources") if isinstance(freshness.get("sources"), list) else []
-    file_missing = sum(
-        1 for src in sources if isinstance(src, dict) and bool(src.get("source_missing"))
-    )
-    undated = max(0, missing_total - file_missing)
-    pill_cls = "pill-warn" if (stale > 0 or file_missing > 0) else "pill"
-    parts = [f"{current} Current", f"{stale} Stale", f"{undated} Undated"]
-    if file_missing > 0:
-        parts.append(f"{file_missing} Missing File")
     unverifiable = int(s.get("unverifiable", 0) or 0)
+    sources = freshness.get("sources") if isinstance(freshness.get("sources"), list) else []
+
+    undated = 0
+    future_dated = 0
+    invalid_date = 0
+    missing_file = 0
+    stale_file_missing = 0
+    for src in sources:
+        if not isinstance(src, dict):
+            continue
+        status = str(src.get("freshness_status") or "")
+        if status == "Missing":
+            if bool(src.get("source_missing")):
+                missing_file += 1
+            elif isinstance(src.get("age_days"), int) and src["age_days"] < 0:
+                future_dated += 1
+            elif str(src.get("published_at") or "").strip():
+                invalid_date += 1
+            else:
+                undated += 1
+        elif status == "Stale" and bool(src.get("source_missing")):
+            stale_file_missing += 1
+
+    classified_missing = undated + future_dated + invalid_date + missing_file
+    if missing_total > classified_missing:
+        undated += missing_total - classified_missing
+
+    stale_part = (
+        f"{stale} Stale ({stale_file_missing} Missing File)"
+        if stale_file_missing > 0
+        else f"{stale} Stale"
+    )
+    parts = [f"{current} Current", stale_part]
+    if undated > 0 or (future_dated == 0 and invalid_date == 0 and missing_file == 0):
+        parts.append(f"{undated} Undated")
+    if future_dated > 0:
+        parts.append(f"{future_dated} Future-dated")
+    if invalid_date > 0:
+        parts.append(f"{invalid_date} Invalid Date")
+    if missing_file > 0:
+        parts.append(f"{missing_file} Missing File")
     if unverifiable > 0:
         parts.append(f"{unverifiable} Unverifiable")
+
+    has_warn = (
+        stale > 0
+        or undated > 0
+        or future_dated > 0
+        or invalid_date > 0
+        or missing_file > 0
+        or stale_file_missing > 0
+    )
+    pill_cls = "pill-warn" if has_warn else "pill"
     return f' <span class="{pill_cls}">Freshness: {" · ".join(parts)}</span>'
 
 
@@ -1359,14 +1401,22 @@ def _render_packet_article_html(
         f'<span class="pill">PACKET HASHES VERIFIED</span> '
         f'<span class="{ed_pill_cls}">EDITORIAL REVIEW: {esc(ed_status)}</span>'
     )
-    draft_banner_html = (
-        '<div class="draft-banner" role="status">'
-        "<strong>PRIVATE DRAFT — UNREVIEWED GALLEY</strong> · "
-        "Packet artifact hashes are cryptographically verified; human editorial review has not cleared this draft for publication."
-        "</div>"
-        if (is_private_draft or ed_status == "UNREVIEWED GALLEY")
-        else ""
-    )
+    if is_private_draft:
+        draft_banner_html = (
+            '<div class="draft-banner" role="status">'
+            "<strong>PRIVATE DRAFT — UNREVIEWED GALLEY</strong> · "
+            "Packet artifact hashes are cryptographically verified; human editorial review has not cleared this draft for publication."
+            "</div>"
+        )
+    elif ed_status == "UNREVIEWED GALLEY":
+        draft_banner_html = (
+            '<div class="draft-banner" role="status">'
+            "<strong>UNREVIEWED GALLEY</strong> · "
+            "Packet artifact hashes are cryptographically verified; no hash-verified human editorial review pass is recorded."
+            "</div>"
+        )
+    else:
+        draft_banner_html = ""
     dateline = f" · As of {esc(as_of_str)}" if as_of_str else ""
     socratic_items = []
     for ch in packet.get("socratic_challenges") or []:
@@ -1508,7 +1558,7 @@ def _render_edition_index_html(packets: list[dict]) -> str:
   {_render_masthead_brand_html("The Frontier · Private Offline Broadsheet")}
   <div class="masthead-actions">
     <label for="eb-xray-toggle" class="xray-switch"><span class="xray-dot"></span><span class="lbl-reader">Reader Galley &rarr; Editor's X-Ray</span><span class="lbl-xray">Editor's X-Ray ON &rarr; Reader Galley</span></label>
-    <div class="meta" style="margin:0">{len(packets)} Verified Article(s)</div>
+    <div class="meta" style="margin:0">{len(packets)} Hash-Verified Article(s)</div>
   </div>
 </header>
 <div class="banner">LOCAL STATIC BROADSHEET · ZERO EXTERNAL JS / ZERO CDN / ZERO TRACKING</div>
@@ -1606,10 +1656,15 @@ def publish_packets(
                 loaded = strict_json(fh.read())
                 if isinstance(loaded, dict):
                     evidence_data = loaded
-        private_draft = _has_private_draft_header(draft_md) or bool(receipt.get("private_draft"))
-        raw_editorial_review = str(
-            receipt.get("editorial_review_status") or evidence_data.get("editorial_review_status") or ""
-        ).strip().upper()
+        private_draft = _has_private_draft_header(draft_md) or bool(evidence_data.get("private_draft"))
+        # Read editorial_review_status strictly from hash-verified evidence_packet.json (never unauthenticated receipt.json).
+        artifact_hashes = receipt.get("artifact_hashes") if isinstance(receipt.get("artifact_hashes"), dict) else {}
+        ev_hash_verified = ev_path.is_file() and "evidence_packet.json" in artifact_hashes
+        raw_editorial_review = (
+            str(evidence_data.get("editorial_review_status") or "").strip().upper()
+            if ev_hash_verified
+            else ""
+        )
         title, deck, paragraphs = _parse_draft_markdown(draft_md)
         raw_quotes = evidence_data.get("verified_quotes", [])
         quotes_list: list[dict] = []

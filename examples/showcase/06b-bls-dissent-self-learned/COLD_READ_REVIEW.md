@@ -21,7 +21,7 @@
 | `NUMERIC_DRIFT` (after T1 fix; down from 37 false hits) | **1** (genuine sign-flip on `"178,000 ... sit missing"`) | **0** |
 | Total Redline Findings (All Rule-Based Tiers)* | 16 | **0** |
 | Learned Hard Blocks (`SPIKE`) | N/A (source of lessons) | **0** |
-| Cryptographically Locked Claims | 30 | **52** |
+| Cryptographically Locked Claims | 49 (fresh audit; original sealed report: 30) | **52** |
 
 *\*Note on "0 findings": Deterministic redline checks verify zero repeats across the 5 promoted Pulitzer defect classes and zero rule-based findings; they do **not** claim the sealed essay is free of prose or analytical imperfections. As both independent blind reviewers flag verbatim below, Take 2 still carries two open M16 targets (closing falsifier arithmetic `-85k` vs `-118k` and household-vs-payroll scope on the October 2025 shutdown note).*
 

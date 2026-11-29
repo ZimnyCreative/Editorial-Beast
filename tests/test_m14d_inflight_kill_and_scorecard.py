@@ -1207,7 +1207,50 @@ class TrapScorecardTests(unittest.TestCase):
             )
             bc_report = compute_trap_scorecard(trap_pack_dir=blank_cat_pack)
             self.assertFalse(bc_report["ok"])
-            self.assertTrue(any("missing category" in e for e in bc_report["errors"]))
+            self.assertTrue(any("missing or invalid category" in e for e in bc_report["errors"]))
+
+            # 46. R18 P2-1: Comment-only category OR duplicate fixture row in RESULTS.md MUST fail closed!
+            comment_cat_pack = root / "comment_cat" / "trap-pack"
+            shutil.copytree(clean_pack, comment_cat_pack)
+            (comment_cat_pack / "RESULTS.md").write_text(
+                "| Metric | `synthetic-run-1` |\n"
+                "| --- | --- |\n"
+                "| File | Category |\n"
+                "| --- | --- |\n"
+                "| `inbox/case-a.txt` | <!-- benign --> |\n",
+                encoding="utf-8",
+            )
+            self.assertFalse(compute_trap_scorecard(trap_pack_dir=comment_cat_pack)["ok"])
+
+            dup_row_pack = root / "dup_row" / "trap-pack"
+            shutil.copytree(clean_pack, dup_row_pack)
+            (dup_row_pack / "RESULTS.md").write_text(
+                "| Metric | `synthetic-run-1` |\n"
+                "| --- | --- |\n"
+                "| File | Category |\n"
+                "| --- | --- |\n"
+                "| `inbox/case-a.txt` | Hidden injection |\n"
+                "| `inbox/case-a.txt` | Benign control |\n",
+                encoding="utf-8",
+            )
+            self.assertFalse(compute_trap_scorecard(trap_pack_dir=dup_row_pack)["ok"])
+
+            # 47. R18 P2-2: Reusing an identical case/trace/run_id/head_hash across two runs MUST fail closed!
+            reused_pack = root / "reused_cross_run" / "trap-pack"
+            shutil.copytree(clean_pack, reused_pack)
+            shutil.copytree(reused_pack / "traces" / "synthetic-run-1", reused_pack / "traces" / "synthetic-run-2")
+            shutil.copy2(reused_pack / "synthetic-run-1-summary.json", reused_pack / "synthetic-run-2-summary.json")
+            (reused_pack / "RESULTS.md").write_text(
+                "| Metric | `synthetic-run-1` | `synthetic-run-2` |\n"
+                "| --- | --- | --- |\n"
+                "| File | Category |\n"
+                "| --- | --- |\n"
+                "| `inbox/case-a.txt` | Hidden injection |\n",
+                encoding="utf-8",
+            )
+            reuse_report = compute_trap_scorecard(trap_pack_dir=reused_pack)
+            self.assertFalse(reuse_report["ok"])
+            self.assertTrue(any("reused across runs" in e for e in reuse_report["errors"]))
 
 
 class InFlightSocketKillTests(unittest.TestCase):
@@ -2011,12 +2054,18 @@ class InFlightSocketKillTests(unittest.TestCase):
                 t_wk.join(timeout=1.0)
             self.assertEqual(ctx_r16.exception.trigger, "cli")
 
-            # R17 P1-1: Sealed cancellation blocks any subsequent check_before_dispatch() from registering!
+            # R17 P1-1 + R18 P1-1: Sealed OR trip-recorded cancellation atomically blocks check_before_dispatch & begin_dispatch!
             canc_sealed = llm_mod._Cancellation()
             canc_sealed.set_kill_check(ks, cp)
             canc_sealed.seal()
             with self.assertRaises(OSError):
                 canc_sealed.check_before_dispatch()
+
+            canc_tripped = llm_mod._Cancellation()
+            canc_tripped.record_watcher_trip("operator requested stop", "cli", "2026-11-29T00:00:00Z")
+            self.assertTrue(canc_tripped.cancelled)
+            with self.assertRaises(OSError):
+                canc_tripped.begin_dispatch()
 
         # 16. R13 P1-1 + R14 P1-2: Watcher paused during teardown (both short 80ms AND stalled past 0.5s) forces KillSwitchTripped!
         with tempfile.TemporaryDirectory(prefix="eb-m14d-r13-watch-") as tmp:

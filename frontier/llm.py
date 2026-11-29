@@ -481,6 +481,7 @@ class _Cancellation:
     def record_watcher_trip(self, reason: str, trigger: str, ts_utc: str) -> None:
         with self._lock:
             self._watcher_trip = (reason, trigger, ts_utc)
+            self._cancelled.set()
 
     def get_watcher_trip(self) -> tuple[str, str, str] | None:
         with self._lock:
@@ -519,7 +520,7 @@ class _Cancellation:
 
     def begin_dispatch(self) -> bool:
         with self._lock:
-            if self._sealed or self.cancelled:
+            if self._sealed or self.cancelled or self._watcher_trip is not None:
                 raise OSError("Request was cancelled")
             # sendall can fail after writing an unknown number of bytes.
             if not self.dispatched:

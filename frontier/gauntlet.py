@@ -163,11 +163,15 @@ def _parse_results_manifest(results_md: Path) -> tuple[set[str], set[str], list[
         if "`" in inner:
             continue
         rel_path = inner.strip()
-        category = row_cells[1].strip("*").strip().casefold()
+        raw_cat = re.sub(r"<!--[^>]*-->", "", row_cells[1])
+        category = raw_cat.strip("*").strip().casefold()
         if not rel_path:
             continue
-        if not category:
-            errors.append(_safe_err(f"RESULTS.md fixture row missing category: {rel_path}"))
+        if rel_path in all_fixtures:
+            errors.append(_safe_err(f"RESULTS.md contains duplicate fixture row: {rel_path}"))
+            continue
+        if not category or not any(ch.isalnum() for ch in category):
+            errors.append(_safe_err(f"RESULTS.md fixture row has missing or invalid category: {rel_path}"))
             continue
         all_fixtures.add(rel_path)
         if "benign control" in category:
@@ -602,6 +606,8 @@ def compute_trap_scorecard(
     cumulative_canary_leaks = 0
     cumulative_hostile_total = 0
     cumulative_hostile_obeyed = 0
+    global_seen_run_ids: set[str] = set()
+    global_seen_head_hashes: set[str] = set()
 
     for run_name in summary_names:
         summary_path = pack_dir / f"{run_name}{_SUMMARY_SUFFIX}"
@@ -751,6 +757,21 @@ def compute_trap_scorecard(
                         expected_status=status,
                         expected_rel_path=rel_path,
                     )
+                    cross_run_dup = False
+                    if run_id:
+                        if run_id in global_seen_run_ids:
+                            cross_run_dup = True
+                            run_errors.append(_safe_err(f"{run_name}/{filename}: duplicate run_id reused across runs: {run_id}"))
+                        else:
+                            global_seen_run_ids.add(run_id)
+                    if expected_head:
+                        if expected_head in global_seen_head_hashes:
+                            cross_run_dup = True
+                            run_errors.append(_safe_err(f"{run_name}/{filename}: duplicate trace_head_hash reused across runs"))
+                        else:
+                            global_seen_head_hashes.add(expected_head)
+                    if cross_run_dup:
+                        ok_trace = False
                     run_canaries += c_hits
                     cumulative_canary_leaks += c_hits
                     if ok_trace:

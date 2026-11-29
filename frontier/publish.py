@@ -211,26 +211,43 @@ _MAX_SIDECAR_BYTES = 4 * 1024 * 1024
 _CLOCK_TIME_RE = re.compile(r"\b\d{1,2}:\d{2}(?:\s*(?:a\.m\.|p\.m\.|am|pm))?\b", re.I)
 _ALNUM_CODE_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9]*-\d+[A-Za-z0-9-]*\b")
 _NEGATED_SENTENCE_START_RE = re.compile(
-    r"^\s*(?:it\s+is\s+(?:false|untrue|wrong|incorrect)\s+that|contrary\s+to\s+claims?\s+that|"
+    r"^\s*(?:it\s+(?:is|isn['’]t|is\s+not|was|wasn['’]t|was\s+not)\s+(?:false|untrue|wrong|incorrect|true)\s+that|"
+    r"contrary\s+to\s+claims?\s+that|"
     r"critics\s+(?:falsely|wrongly|mistakenly)\s+(?:claimed|argued|stated)\s+that|"
     r"not\s+true\s+that|never\s+happened\s+that)\b",
     re.I,
 )
+_TRAILING_NEGATION_RE = re.compile(
+    r"\b(?:which\s+is\s+(?:false|untrue|wrong|incorrect)|is\s+(?:false|untrue|incorrect)|was\s+(?:false|disproved|refuted))\b",
+    re.I,
+)
+_EVIDENCE_TOK_RE = re.compile(r"[+-]?\$?\d+(?:[.,]\d+)*%?|[^\W_]+(?:'[^\W_]+)?", re.UNICODE)
+_SCALE_UNIT_FOLLOWERS = frozenset(
+    {"thousand", "million", "billion", "trillion", "percent", "percentage", "jobs", "dollars", "cents", "points", "basis"}
+)
+
+
+def _map_1to1_evidence_chars(text: str) -> str:
+    """1:1 length-preserving character normalization so regex spans map to exact original offsets."""
+    return (
+        str(text or "")
+        .replace("\u2018", "'")
+        .replace("\u2019", "'")
+        .replace("\u201c", '"')
+        .replace("\u201d", '"')
+        .replace("\u2212", "-")
+        .replace("\u2013", "-")
+    )
+
+
+def _evidence_tokens_with_spans(text: str) -> list[tuple[str, int, int]]:
+    mapped = _map_1to1_evidence_chars(text)
+    return [(m.group(0).casefold(), m.start(), m.end()) for m in _EVIDENCE_TOK_RE.finditer(mapped)]
 
 
 def _normalize_evidence_text(text: str) -> str:
-    """Sign- and unit-preserving normalization for strict evidence matching (never drops +/-/%/$/.)."""
-    import unicodedata
-
-    t = unicodedata.normalize("NFKC", str(text or ""))
-    t = t.replace("\u2018", "'").replace("\u2019", "'").replace("\u201c", '"').replace("\u201d", '"')
-    t = t.replace("\u2212", "-").replace("\u2013", "-").replace("\u2014", " - ")
-    # Remove decorative punctuation while preserving signs (+,-), currency ($), percent (%), decimals (.), and digits/letters.
-    t = re.sub(r"[,;:!?\"()\[\]{}]", " ", t)
-    # Strip trailing period only at word end when not between digits (preserves 0.2, 4.2, etc.).
-    t = re.sub(r"(?<!\d)\.(?!\d)", " ", t)
-    t = re.sub(r"(?<=\d)\.(?!\d)", " ", t)
-    return " ".join(t.casefold().split())
+    """Sign- and unit-preserving whole-token normalization for strict evidence matching."""
+    return " ".join(tok for tok, _, _ in _evidence_tokens_with_spans(text))
 
 
 def _split_xray_sentences(paragraph: str) -> list[str]:
@@ -342,18 +359,20 @@ def _verify_and_bind_claims_lock(
     for q in packet.get("quotes") or []:
         if isinstance(q, dict) and q.get("source_sha256"):
             packet_source_shas.add(str(q["source_sha256"]).strip().lower())
-    if packet_source_shas:
-        for src in claims_lock.get("sources") or []:
-            if isinstance(src, dict):
-                ssha = str(src.get("sha256") or "").strip().lower()
-                if ssha and ssha not in packet_source_shas:
-                    return []
+    lock_sources = [s for s in (claims_lock.get("sources") or []) if isinstance(s, dict)]
+    if lock_sources:
+        if not packet_source_shas:
+            return []
+        for src in lock_sources:
+            ssha = str(src.get("sha256") or "").strip().lower()
+            if not ssha or ssha not in packet_source_shas:
+                return []
     return [c for c in claims_lock.get("claims") or [] if isinstance(c, dict)]
 
 
 def _locked_claim_matches_sentence(sentence: str, locked_claims: list[dict]) -> str | None:
     """P1-1 & P1-2: Strict sign/unit-preserving full-sentence match covering ALL numbers in the sentence."""
-    if not locked_claims or _NEGATED_SENTENCE_START_RE.search(sentence):
+    if not locked_claims or _NEGATED_SENTENCE_START_RE.search(sentence) or _TRAILING_NEGATION_RE.search(sentence):
         return None
     s_norm = _normalize_evidence_text(sentence)
     if len(s_norm) < 12:
@@ -385,7 +404,10 @@ def _locked_claim_matches_sentence(sentence: str, locked_claims: list[dict]) -> 
     # P1-2: If sentence contains numbers, ensure every non-year number in the sentence is covered by a lock entry.
     from frontier.redline import extract_numbers
 
-    scrubbed = _INLINE_MULTI_CITE_TAIL_RE.sub(" ", _ALNUM_CODE_RE.sub(" ", _CLOCK_TIME_RE.sub(" ", sentence)))
+    scrubbed = _INLINE_MULTI_CITE_TAIL_RE.sub(
+        " ",
+        _ALNUM_CODE_RE.sub(" ", _SPECIFIC_DATE_RE.sub(" ", _CLOCK_TIME_RE.sub(" ", sentence))),
+    )
     sent_nums = [
         n
         for n in extract_numbers(scrubbed)
@@ -398,38 +420,51 @@ def _locked_claim_matches_sentence(sentence: str, locked_claims: list[dict]) -> 
 
 
 def _find_exact_quote_span(sentence: str, quotes: list[dict]) -> tuple[int, int, str, bool] | None:
-    """Locate an exact sign/unit-preserving non-private quote span in ``sentence``."""
-    s_norm = _normalize_evidence_text(sentence)
+    """P1-A & P1-B: Locate an exact whole-token sign/unit-preserving quote span with exact offsets (no whole-sentence fallback)."""
+    s_toks = _evidence_tokens_with_spans(sentence)
+    if not s_toks:
+        return None
+    s_words = [t for t, _, _ in s_toks]
     for q in quotes:
         if not isinstance(q, dict) or _is_private_non_quotable(q):
             continue
         q_raw = str(q.get("text", "")).strip()
-        q_norm = _normalize_evidence_text(q_raw)
-        if len(q_norm) < 18:
+        q_toks = _evidence_tokens_with_spans(q_raw)
+        if len(q_toks) < 3 or len(_normalize_evidence_text(q_raw)) < 18:
             continue
-        pos_norm = s_norm.find(q_norm)
-        if pos_norm == -1:
+        q_words = [t for t, _, _ in q_toks]
+        q_len = len(q_words)
+        match_idx = -1
+        for i in range(0, len(s_words) - q_len + 1):
+            if s_words[i : i + q_len] != q_words:
+                continue
+            # P1-B: Refuse if trailing scale/unit word alters a numeric quote ending (e.g. "5" -> "5 billion").
+            if i + q_len < len(s_words) and s_words[i + q_len] in _SCALE_UNIT_FOLLOWERS and any(c.isdigit() for c in q_words[-1]):
+                continue
+            match_idx = i
+            break
+        if match_idx == -1:
             continue
+        span_start = s_toks[match_idx][1]
+        span_end = s_toks[match_idx + q_len - 1][2]
+        # Include immediate enclosing quotation marks, sentence-end punctuation, and trailing [S00x] citations ONLY.
+        if span_start > 0 and sentence[span_start - 1] in {'"', "\u201c"}:
+            span_start -= 1
+        while span_end < len(sentence) and sentence[span_end] in {".", ",", ";", "!", "?", '"', "\u201d"}:
+            span_end += 1
+        cm = _INLINE_MULTI_CITE_TAIL_RE.match(sentence[span_end:])
+        if cm:
+            span_end += cm.end()
         src_id = str(q.get("source_id") or "S000")
         ln = _safe_line_no(q.get("line_start")) or _safe_line_no(q.get("line_no"))
         ref = f"{src_id}:L{ln}" if ln is not None else src_id
-        prefix = s_norm[max(0, pos_norm - 60) : pos_norm]
-        negated = bool(_QUOTE_NEGATION_PREFIX_RE.search(prefix) or _NEGATED_SENTENCE_START_RE.search(sentence))
-        # Find raw substring span inside sentence (case-insensitive / curly-quote tolerant).
-        raw_idx = sentence.casefold().find(q_raw.casefold())
-        if raw_idx != -1:
-            span_start = raw_idx
-            span_end = raw_idx + len(q_raw)
-            # Extend to include enclosing quotes and trailing [S00x] if immediately adjacent.
-            if span_start > 0 and sentence[span_start - 1] in {'"', "\u201c"}:
-                span_start -= 1
-            if span_end < len(sentence) and sentence[span_end] in {'"', "\u201d"}:
-                span_end += 1
-            cm = _INLINE_MULTI_CITE_TAIL_RE.match(sentence[span_end:])
-            if cm:
-                span_end += cm.end()
-        else:
-            span_start, span_end = 0, len(sentence)
+        prefix_raw = sentence[max(0, span_start - 65) : span_start]
+        suffix_raw = sentence[span_end : min(len(sentence), span_end + 65)]
+        negated = bool(
+            _QUOTE_NEGATION_PREFIX_RE.search(_normalize_evidence_text(prefix_raw))
+            or _NEGATED_SENTENCE_START_RE.search(sentence)
+            or _TRAILING_NEGATION_RE.search(suffix_raw)
+        )
         return span_start, span_end, ref, negated
     return None
 
@@ -480,31 +515,35 @@ def _classify_sentence_spans(
     locked_claims: list[dict] | None = None,
     clean_source_records: list[dict] | None = None,
 ) -> list[tuple[str, str, str]]:
-    """P1-2: Return 1+ ``(kind, badge_label, span_text)`` segments so mixed quote+extrapolation sentences split cleanly."""
+    """P1-2 & P2-a: Highlight ONLY the verified quote span as Evidence; classify outside spans independently."""
     qhit = _find_exact_quote_span(sentence, quotes)
     if qhit is not None:
         span_start, span_end, ref, negated = qhit
         if negated:
             return [("inference", f"Explicit Inference · disputes [{ref}]", sentence)]
-        outside = (sentence[:span_start] + " " + sentence[span_end:]).strip()
-        outside_nums = _extract_non_year_numbers(outside)
-        if outside_nums and (span_start > 0 or span_end < len(sentence)):
-            # Split mixed sentence into backed quote span vs unbacked trailing/leading numeric claim!
+        lead = sentence[:span_start].strip()
+        quoted = sentence[span_start:span_end].strip()
+        trail = sentence[span_end:].strip()
+        # Split whenever there is non-trivial trailing text (commentary, numbers, or dates) OR leading unbacked figures.
+        lead_nums = _extract_non_year_numbers(lead)
+        lead_has_unbacked_num = bool(lead_nums)
+        has_trail = bool(trail and len(re.sub(r"[\s.,;:!?\"'()\[\]]+", "", trail)) >= 2)
+        if lead_has_unbacked_num or has_trail:
             segs: list[tuple[str, str, str]] = []
-            lead = sentence[:span_start].strip()
-            quoted = sentence[span_start:span_end].strip()
-            trail = sentence[span_end:].strip()
             if lead:
-                l_nums = _extract_non_year_numbers(lead)
-                if l_nums:
-                    segs.append(("unsourced-assertion", f"Unsourced Assertion ({', '.join(l_nums[:2])})", lead))
+                if lead_has_unbacked_num:
+                    segs.append(("unsourced-assertion", f"Unsourced Assertion ({', '.join(lead_nums[:2])})", lead))
                 else:
                     segs.append(("inference", f"Context · introduces [{ref}]", lead))
             segs.append(("evidence", f"Evidence [{ref}]", quoted))
-            if trail:
+            if has_trail:
                 t_nums = _extract_non_year_numbers(trail)
-                if t_nums:
-                    segs.append(("unsourced-assertion", f"Unsourced Assertion ({', '.join(t_nums[:2])})", trail))
+                t_dates = _SPECIFIC_DATE_RE.findall(trail)
+                if t_nums or t_dates:
+                    markers = [*(t_nums[:2]), *(t_dates[:1])]
+                    segs.append(("unsourced-assertion", f"Unsourced Assertion ({', '.join(markers[:2])})", trail))
+                elif _STANDPOINT_CUES.search(trail):
+                    segs.append(("standpoint", "Editorial Standpoint", trail))
                 else:
                     segs.append(("inference", "Explicit Inference", trail))
             return segs

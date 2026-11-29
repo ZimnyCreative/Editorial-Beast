@@ -198,6 +198,45 @@ class SentenceSpanXRayTests(unittest.TestCase):
         k_frag, _ = _classify_sentence_epistemic("Employment fell.", [], [], locked_claims=locked)
         self.assertNotEqual(k_frag, "evidence")
 
+        # P1-A (R2): Punctuation change at quote end (period->comma) + trailing fabricated figure MUST still split!
+        mixed_comma = (
+            '"The change in total nonfarm payroll employment for July was revised down to -10,000," BLS said, '
+            "as the economy lost 5,000,000 jobs."
+        )
+        spans_c = _classify_sentence_spans(mixed_comma, quotes, [])
+        self.assertTrue(any(k == "evidence" for k, _, _ in spans_c), spans_c)
+        self.assertTrue(any(k == "unsourced-assertion" and "5,000,000" in txt for k, _, txt in spans_c), spans_c)
+
+        # P1-B (R2): Whole-token & adjacent-unit boundaries block -10,0000, sign-prepended -10,000, unable, and 5 billion!
+        q_pos = [{"quote_id": "S003-L30", "source_id": "S003", "line_start": 30, "text": "10,000 jobs were added in July across the survey."}]
+        q_able = [{"quote_id": "S003-L31", "source_id": "S003", "line_start": 31, "text": "Firms were able to meet the filing requirement."}]
+        self.assertNotEqual(_classify_sentence_epistemic("The change in total nonfarm payroll employment for July was revised down to -10,0000.", quotes, [])[0], "evidence")
+        self.assertNotEqual(_classify_sentence_epistemic("-10,000 jobs were added in July across the survey.", q_pos, [])[0], "evidence")
+        self.assertNotEqual(_classify_sentence_epistemic("Firms were unable to meet the filing requirement.", q_able, [])[0], "evidence")
+
+        # P2-a & P2-b (R2): Trailing commentary ("which is false") & negated locked sentence (matching text!) rejected!
+        spans_false = _classify_sentence_spans(
+            '"The change in total nonfarm payroll employment for July was revised down to -10,000," which is false.',
+            quotes,
+            [],
+        )
+        self.assertTrue(all(k != "evidence" for k, _, _ in spans_false), spans_false)
+        neg_exact_lock = [
+            {
+                "claim_type": "numeric",
+                "source_id": "S003",
+                "line_start": 10,
+                "sentence": "It isn't true that payrolls fell -10,000 in July 2026.",
+                "sentence_sha256": hashlib.sha256(b"It isn't true that payrolls fell -10,000 in July 2026.").hexdigest(),
+                "signed_value": "-10000",
+                "unit": "count",
+            }
+        ]
+        self.assertNotEqual(
+            _classify_sentence_epistemic("It isn't true that payrolls fell -10,000 in July 2026.", [], [], locked_claims=neg_exact_lock)[0],
+            "evidence",
+        )
+
         # P1-2: Real quote + fabricated trailing figure splits into Evidence span + Unsourced Assertion span!
         mixed = (
             '"The change in total nonfarm payroll employment for July was revised down to -10,000." [S003] '
@@ -401,6 +440,49 @@ class ScheduleVsCompletionAndErratumTests(unittest.TestCase):
         )
         rep_bp = run_redline(d_bypass, receipts_dir=receipts)
         self.assertIn("UNSOURCED_NUMERIC_ASSERTION", {f["kind"] for f in rep_bp["findings"]}, rep_bp["findings"])
+
+        # P1-C (R2): Verified quoted percentage is exempt (with em-dash before it), while outside figure is flagged!
+        (receipts / "02_pct.txt").write_text(
+            "The absolute average benchmark revision for total nonfarm employment over the prior 10 years is 0.2 percent.\n",
+            encoding="utf-8",
+        )
+        d_qpct = self.root / "quoted_pct.md"
+        d_qpct.write_text(
+            '# Quoted Pct\n\nAnother claim has a cite [S001].\n\n'
+            'Intro — "The absolute average benchmark revision for total nonfarm employment over the prior 10 years is 0.2 percent."\n',
+            encoding="utf-8",
+        )
+        rep_qpct = run_redline(d_qpct, receipts_dir=receipts)
+        self.assertNotIn("UNSOURCED_NUMERIC_ASSERTION", {f["kind"] for f in rep_qpct["findings"]}, rep_qpct["findings"])
+
+        d_qpct_plus = self.root / "quoted_pct_plus.md"
+        d_qpct_plus.write_text(
+            '# Quoted Pct Plus\n\nAnother claim has a cite [S001].\n\n'
+            'Intro — "The absolute average benchmark revision for total nonfarm employment over the prior 10 years is 0.2 percent." Yet inflation hit 99.9%.\n',
+            encoding="utf-8",
+        )
+        rep_qpct_plus = run_redline(d_qpct_plus, receipts_dir=receipts)
+        self.assertIn("UNSOURCED_NUMERIC_ASSERTION", {f["kind"] for f in rep_qpct_plus["findings"]}, rep_qpct_plus["findings"])
+
+        # P2-d & P2-e (R2): "would publish", "hasn't been published", "U.S. Bureau", and "$50M" after citation
+        d_would = self.root / "would.md"
+        d_would.write_text(
+            "# Would\n\nOn August 7, the Bureau announced it would publish the preliminary benchmark revision on August 28, 2026 [S001].\n",
+            encoding="utf-8",
+        )
+        self.assertNotIn("SCHEDULE_VS_COMPLETION_TENSE", {f["kind"] for f in run_redline(d_would, receipts_dir=receipts)["findings"]})
+        d_hasnt = self.root / "hasnt.md"
+        d_hasnt.write_text(
+            "# Hasnt\n\nThe August 28, 2026 preliminary benchmark revision hasn't been published [S001].\n",
+            encoding="utf-8",
+        )
+        self.assertNotIn("SCHEDULE_VS_COMPLETION_TENSE", {f["kind"] for f in run_redline(d_hasnt, receipts_dir=receipts)["findings"]})
+        d_us = self.root / "us_bureau.md"
+        d_us.write_text(
+            "# US\n\nOn August 28, 2026, the U.S. Bureau published the preliminary benchmark revision.\n",
+            encoding="utf-8",
+        )
+        self.assertIn("SCHEDULE_VS_COMPLETION_TENSE", {f["kind"] for f in run_redline(d_us, receipts_dir=receipts)["findings"]})
 
         # P1-8 [S001:L1] citation format MUST be accepted as inline attribution (no false positive)!
         d_cite = self.root / "cite_line.md"

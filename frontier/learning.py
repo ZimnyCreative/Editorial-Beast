@@ -312,10 +312,10 @@ def verify_lessons_chain(
         if isinstance(hit_count, bool) or not isinstance(hit_count, int) or hit_count < 0:
             errors.append(f"line {line_idx}: invalid hit_count {hit_count!r}")
         severity = obj.get("severity")
-        if severity not in {"warn", "hard_block", "retired"}:
+        if not isinstance(severity, str) or severity not in {"warn", "hard_block", "retired"}:
             errors.append(f"line {line_idx}: invalid severity {severity!r}")
         status = obj.get("status")
-        if status not in {"active", "retired"}:
+        if not isinstance(status, str) or status not in {"active", "retired"}:
             errors.append(f"line {line_idx}: invalid status {status!r}")
         prev_hash = obj.get("prev_hash")
         if prev_hash != expected_prev:
@@ -496,7 +496,13 @@ def load_active_lessons(
     """Verify and aggregate active cross-run lessons keyed by ``defect_class``."""
     if isinstance(escalation_threshold, bool) or not isinstance(escalation_threshold, int) or escalation_threshold < 1:
         raise ValueError("escalation_threshold must be a positive integer")
-    ok, errors, entries = verify_lessons_chain(lessons_path, checkpoint_path=checkpoint_path)
+    path = _validate_lessons_path(lessons_path)
+    head_path = checkpoint_path if checkpoint_path is not None else _default_head_path(path)
+    if path.exists() or head_path.exists():
+        with _lessons_file_lock(path):
+            ok, errors, entries = verify_lessons_chain(path, checkpoint_path=checkpoint_path)
+    else:
+        ok, errors, entries = verify_lessons_chain(path, checkpoint_path=checkpoint_path)
     if not ok:
         raise ValueError(f"Lessons ledger failed integrity verification: {'; '.join(errors)}")
 

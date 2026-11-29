@@ -592,7 +592,8 @@ def _line_for_offset(starts: list[int], line_nos: list[int], offset: int) -> int
 
 _SENT_SPLIT_BOUNDARY_RE = re.compile(
     r'(?<!\bJan\.)(?<!\bFeb\.)(?<!\bMar\.)(?<!\bApr\.)(?<!\bAug\.)(?<!\bSep\.)(?<!\bOct\.)(?<!\bNov\.)(?<!\bDec\.)(?<!\bSept\.)'
-    r'(?<=[.!?])(?:["”’\)\]]+)?(?:\s*\[S\d{3,}(?::L\d+)?(?:\s*,\s*S\d{3,}(?::L\d+)?)*\])*(\s+)(?=[A-Z0-9"“\(])'
+    r'(?<!\bU\.S\.)(?<!\bU\.K\.)'
+    r'(?<=[.!?])(?:["”’\)\]]+)?(?:\s*\[S\d{3,}(?::L\d+)?(?:\s*,\s*S\d{3,}(?::L\d+)?)*\])*(\s+)(?=[A-Z0-9$"“\(])'
 )
 
 
@@ -1389,13 +1390,17 @@ _PROSPECTIVE_MODAL_BEFORE_RE = re.compile(
 )
 _NEGATED_PAST_BEFORE_RE = re.compile(
     r"\b(?:(?:has|have|had|was|were|is|are)\s+not(?:\s+yet)?(?:\s+been)?|"
+    r"(?:hasn['’]t|haven['’]t|hadn['’]t|wasn['’]t|weren['’]t|isn['’]t|aren['’]t|didn['’]t)(?:\s+yet)?(?:\s+been)?|"
     r"did\s+not|never|not\s+yet|neither|nor)\s+(?:\w+\s+){0,3}$",
     re.I,
 )
-_CLAUSE_SPLIT_RE = re.compile(r"(?:[;—]|\s+that\s+|\s+while\s+|\s+although\s+|\s+though\s+|\s+but\s+)", re.I)
+_CLAUSE_SPLIT_RE = re.compile(
+    r"(?:[;—]|,\s+and\s+|\s+that\s+|\s+while\s+|\s+although\s+|\s+though\s+|\s+but\s+)",
+    re.I,
+)
 _CORPUS_PROSPECTIVE_SCHEDULE_RE = re.compile(
     r"\b(?:"
-    r"will\s+(?:be\s+)?(?:publish(?:ed)?|releas(?:e|ed)|issu(?:e|ed)|report(?:ed)?|announc(?:e|ed)|post(?:ed)?)"
+    r"(?:will|would)\s+(?:be\s+)?(?:publish(?:ed)?|releas(?:e|ed)|issu(?:e|ed)|report(?:ed)?|announc(?:e|ed)|post(?:ed)?)"
     r"|to\s+be\s+(?:published|released|issued|reported|announced)"
     r"|scheduled\s+(?:to\s+be\s+(?:published|released|issued|reported)|for)"
     r"|expected\s+to\s+be\s+(?:published|released|issued|reported)"
@@ -1538,11 +1543,12 @@ def detect_unsourced_numeric_assertions(
             para_has_cite[ln] = cited
         para_has_cite.setdefault(start_ln, cited)
 
-    # P1-8: Associate verified quotes by normalized text span inside each sentence (not by physical line_no).
+    # P1-C: Read actual verified quote key ("quote") and subtract directly from normalized sentence text
+    # (same string for search and cut so em-dash/curly-quote length changes never shift slice indices).
     verified_quote_texts: list[str] = [
-        _normalize_quotes(str(vq.get("draft_quote") or "")).casefold()
+        _normalize_quotes(str(vq.get("quote") or vq.get("draft_quote") or "")).strip()
         for vq in verified_quotes
-        if str(vq.get("draft_quote") or "").strip()
+        if str(vq.get("quote") or vq.get("draft_quote") or "").strip()
     ]
     locked_values_by_sent_sha: dict[str, set[tuple[str, str]]] = {}
     for lc in locked_claims:
@@ -1557,14 +1563,14 @@ def detect_unsourced_numeric_assertions(
     for sent in sentences:
         if _CITATION_ID_RE.search(sent.text):
             continue
-        norm_sent = _normalize_quotes(sent.text).casefold()
-        # Strip any verified verbatim quote span inside THIS sentence before checking remaining figures.
-        outside_text = sent.text
+        outside_text = _normalize_quotes(sent.text)
+        outside_low = outside_text.casefold()
         for vqt in verified_quote_texts:
-            if vqt and vqt in norm_sent:
-                idx = norm_sent.find(vqt)
-                outside_text = (outside_text[:idx] + " " + outside_text[idx + len(vqt) :]).strip()
-                norm_sent = _normalize_quotes(outside_text).casefold()
+            vqt_low = vqt.casefold()
+            if vqt_low and vqt_low in outside_low:
+                idx = outside_low.find(vqt_low)
+                outside_text = (outside_text[:idx] + " " + outside_text[idx + len(vqt_low) :]).strip()
+                outside_low = outside_text.casefold()
         nums = [
             n
             for n in extract_numbers(outside_text)
@@ -2177,12 +2183,27 @@ def run_redline(
         )
     safe_lessons: Path | None = None
     if lessons_path is not None:
+        # P2-f: Check lessons_path AND its .head/.lock sidecars against all inputs/outputs regardless of record_lessons.
+        l_raw = Path(lessons_path)
+        l_abs = l_raw if l_raw.is_absolute() else (Path.cwd().resolve() / l_raw)
+        l_sidecars = (
+            l_abs,
+            l_abs.with_name(l_abs.name + ".head"),
+            l_abs.with_name(l_abs.name + ".lock"),
+        )
+        for lp in l_sidecars:
+            if lp in seen_outputs or lp == resolved_draft:
+                raise ValueError(f"Lessons path or sidecar collides with draft/output path: {lp}")
         if record_lessons:
             safe_lessons = _assert_safe_output_path(
                 lessons_path, forbidden_inputs=(resolved_draft,), forbidden_dirs=forbidden_dirs, seen_outputs=seen_outputs
             )
+            for sc in l_sidecars[1:]:
+                _assert_safe_output_path(
+                    sc, forbidden_inputs=(resolved_draft,), forbidden_dirs=forbidden_dirs, seen_outputs=seen_outputs
+                )
         else:
-            safe_lessons = Path(lessons_path)
+            safe_lessons = l_abs
 
     raw_bytes = _read_bounded_bytes(resolved_draft, _MAX_DRAFT_BYTES)
     if b"\x00" in raw_bytes:

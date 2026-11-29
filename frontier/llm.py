@@ -170,6 +170,7 @@ class _Cancellation:
         self._lock = threading.Lock()
         self._telemetry_lock = threading.Lock()
         self._cancelled = threading.Event()
+        self._telemetry_abort = threading.Event()
         self._sealed = False
         self._telemetry_sealed = False
         self._socket: socket.socket | None = None
@@ -222,14 +223,20 @@ class _Cancellation:
 
     def notify_dispatched(self) -> bool:
         """Fire on_dispatch telemetry at most once, strictly before telemetry sealing."""
-        with self._telemetry_lock:
-            if self._telemetry_sealed or self.cancelled:
+        if self._telemetry_abort.is_set() or self.cancelled:
+            return False
+        if not self._telemetry_lock.acquire(blocking=False):
+            return False
+        try:
+            if self._telemetry_sealed or self._telemetry_abort.is_set() or self.cancelled:
                 return False
             callback = self._on_dispatch
             if callback is not None:
                 callback()
                 return True
-        return False
+            return False
+        finally:
+            self._telemetry_lock.release()
 
     def seal(self) -> bool:
         """Atomically seal cancellation, close any active socket, and return whether dispatch began."""
@@ -249,11 +256,16 @@ class _Cancellation:
                     self._socket_closed = True
             return dispatched
 
-    def seal_telemetry(self) -> tuple[bool, bool]:
-        """Close any active socket immediately, then wait for any in-flight dispatch callback to finish."""
+    def seal_telemetry(self, *, timeout: float = 0.25) -> tuple[bool, bool]:
+        """Close any active socket immediately, then wait boundedly for an active dispatch callback."""
+        self._telemetry_abort.set()
         dispatched = self.seal()
-        with self._telemetry_lock:
-            self._telemetry_sealed = True
+        acquired = self._telemetry_lock.acquire(timeout=max(0.01, float(timeout)))
+        if acquired:
+            try:
+                self._telemetry_sealed = True
+            finally:
+                self._telemetry_lock.release()
         with self._lock:
             socket_closed = self._socket_closed
         return dispatched, socket_closed

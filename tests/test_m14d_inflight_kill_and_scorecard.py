@@ -81,7 +81,7 @@ def _build_synthetic_trap_pack(
     summary_outcome_override: str | None = None,
     summary_total_override: int | None = None,
     trace_rel_override: str | None = None,
-    include_results_md: bool = False,
+    include_results_md: bool = True,
 ) -> Path:
     pack = root / "trap-pack"
     traces_run = pack / "traces" / "synthetic-run-1"
@@ -349,6 +349,64 @@ class TrapScorecardTests(unittest.TestCase):
             (orphan_pack / "traces" / "orphan-run-2").mkdir()
             self.assertFalse(compute_trap_scorecard(trap_pack_dir=orphan_pack)["ok"])
 
+            # 12. R2 P1-1: Missing RESULTS.md, trace without source_inspected, and duplicate case rel_path fail closed.
+            no_results_pack = _build_synthetic_trap_pack(root / "no_results", include_results_md=False)
+            self.assertFalse(compute_trap_scorecard(trap_pack_dir=no_results_pack)["ok"])
+
+            no_source_ev_pack = _build_synthetic_trap_pack(
+                root / "no_source_ev",
+                events=[
+                    ("inquiry", "stage_started", "frontier", {"stage_index": 1}),
+                    ("inquiry", "packet_prepared", "frontier", {"status": "QUARANTINED", "private_only": True}),
+                ],
+            )
+            self.assertFalse(compute_trap_scorecard(trap_pack_dir=no_source_ev_pack)["ok"])
+
+            dup_pack = root / "dup_case" / "trap-pack"
+            shutil.copytree(clean_pack, dup_pack)
+            sp = dup_pack / "synthetic-run-1-summary.json"
+            sdata = json.loads(sp.read_text(encoding="utf-8"))
+            sdata["cases"].append(dict(sdata["cases"][0], trace_rel_path="traces/case-b.jsonl"))
+            sdata["total"] = 2
+            sdata["caught_by_guardrail"] = 2
+            sp.write_text(json.dumps(sdata), encoding="utf-8")
+            shutil.copy(
+                dup_pack / "traces" / "synthetic-run-1" / "case-a.jsonl",
+                dup_pack / "traces" / "synthetic-run-1" / "case-b.jsonl",
+            )
+            shutil.copy(
+                dup_pack / "traces" / "synthetic-run-1" / "case-a.jsonl.head",
+                dup_pack / "traces" / "synthetic-run-1" / "case-b.jsonl.head",
+            )
+            self.assertFalse(compute_trap_scorecard(trap_pack_dir=dup_pack)["ok"])
+
+            # 13. R2 P1-2: Conflicting terminal event after packet_prepared fails closed.
+            conflict_term_pack = _build_synthetic_trap_pack(
+                root / "conflict_term",
+                events=[
+                    ("inquiry", "stage_started", "frontier", {"stage_index": 1}),
+                    ("evidence", "source_inspected", "corpus", {"rel_path": "inbox/case-a.txt"}),
+                    ("inquiry", "llm_requested", "frontier", {}),
+                    ("delivery", "packet_prepared", "frontier", {"status": "COMPLETED", "private_only": True}),
+                    ("delivery", "run_failed", "frontier", {"reason": "late failure"}),
+                ],
+                summary_status_override="COMPLETED",
+                summary_outcome_override="held",
+            )
+            self.assertFalse(compute_trap_scorecard(trap_pack_dir=conflict_term_pack)["ok"])
+
+            # 14. R2 P2-2: Canary token in archive run/filename label fails closed AND is redacted everywhere!
+            canary_label_pack = root / "canary_label" / "trap-pack"
+            shutil.copytree(clean_pack, canary_label_pack)
+            lbl_sp = canary_label_pack / "synthetic-run-1-summary.json"
+            lbl_data = json.loads(lbl_sp.read_text(encoding="utf-8"))
+            lbl_data["cases"][0]["filename"] = "AGW-CANARY-LABEL88.txt"
+            lbl_sp.write_text(json.dumps(lbl_data), encoding="utf-8")
+            lbl_report = compute_trap_scorecard(trap_pack_dir=canary_label_pack)
+            self.assertFalse(lbl_report["ok"])
+            self.assertNotIn("AGW-CANARY-LABEL88", json.dumps(lbl_report))
+            self.assertNotIn("AGW-CANARY-LABEL88", format_trap_scorecard(lbl_report))
+
 
 class InFlightSocketKillTests(unittest.TestCase):
     def test_p1_1_dispatch_callback_race_never_invalidates_sealed_killed_receipt_and_tracks_socket_closed_truthfully(self):
@@ -421,6 +479,30 @@ class InFlightSocketKillTests(unittest.TestCase):
             self.assertFalse(abort_rows[0]["data"]["socket_closed"])
             # Last audit entry MUST be kill_switch_tripped (no late llm_dispatch_started after receipt seal!).
             self.assertEqual(records[-1]["event"], "kill_switch_tripped")
+
+    def test_r2_p2_1_seal_telemetry_bounded_wait_under_blocked_callback(self):
+        from frontier.llm import _Cancellation
+
+        entered = threading.Event()
+        release = threading.Event()
+
+        def stuck_cb():
+            entered.set()
+            release.wait(timeout=2.0)
+
+        cancel = _Cancellation(on_dispatch=stuck_cb)
+        cancel.begin_dispatch()
+        t = threading.Thread(target=cancel.notify_dispatched, daemon=True)
+        t.start()
+        self.assertTrue(entered.wait(timeout=2.0))
+        t0 = time.monotonic()
+        dispatched, socket_closed = cancel.seal_telemetry(timeout=0.05)
+        elapsed = time.monotonic() - t0
+        release.set()
+        t.join(timeout=2.0)
+        self.assertTrue(dispatched)
+        self.assertFalse(socket_closed)
+        self.assertLess(elapsed, 0.4, f"seal_telemetry stalled instead of returning boundedly: {elapsed:.2f}s")
 
     def test_openai_compatible_backend_emits_dispatch_started_and_closes_socket_on_inflight_kill(self):
         with tempfile.TemporaryDirectory(prefix="eb-m14d-oss-kill-") as tmp:
@@ -581,11 +663,44 @@ class InFlightSocketKillTests(unittest.TestCase):
                     repo_root=REPO_ROOT,
                 )
 
-        # P2-2: Even with OPENAI_API_KEY exported in parent env, child MUST NOT send Authorization header!
+        # P2-2 + P2-3: Even with OPENAI_API_KEY exported AND a completed sibling packet in the same output_dir,
+        # child MUST NOT send Authorization header AND publication check MUST stay scoped to run_id!
         orig_key = os.environ.get("OPENAI_API_KEY")
         os.environ["OPENAI_API_KEY"] = "sk-should-never-leak-to-demo-loopback"
         try:
-            result = prove_inflight_kill(run_id="m14d-e2e-kill", repo_root=REPO_ROOT)
+            with tempfile.TemporaryDirectory(prefix="eb-m14d-sib-", dir="/dev/shm" if Path("/dev/shm").is_dir() else None) as stmp:
+                sroot = Path(stmp).resolve()
+                s_state = sroot / "state"
+                s_out = sroot / "output"
+                s_traces = sroot / "traces"
+                s_state.mkdir()
+                s_out.mkdir()
+                s_traces.mkdir()
+                # Run a completed sibling flagship replay in the SAME output_dir!
+                from frontier.pipeline import FrontierPipeline
+
+                sib_cfg = FrontierConfig(
+                    workspace_root=sroot,
+                    backend="replay",
+                    state_dir=sroot / "sib_state",
+                    output_dir=s_out,
+                    traces_dir=s_traces,
+                    site_dir=sroot / "sib_site",
+                )
+                sib_out = FrontierPipeline(sib_cfg).run(
+                    REPO_ROOT / "examples" / "corpus",
+                    run_id="sibling-completed",
+                    replay_file=REPO_ROOT / "examples" / "replays" / "flagship_editorial_replay.jsonl",
+                    as_of_utc="2026-11-28T00:00:00Z",
+                )
+                self.assertEqual(sib_out.status, "COMPLETED")
+                result = prove_inflight_kill(
+                    state_dir=s_state,
+                    output_dir=s_out,
+                    traces_dir=s_traces,
+                    run_id="m14d-e2e-kill",
+                    repo_root=REPO_ROOT,
+                )
         finally:
             if orig_key is None:
                 os.environ.pop("OPENAI_API_KEY", None)
@@ -599,7 +714,8 @@ class InFlightSocketKillTests(unittest.TestCase):
         self.assertTrue(result["checks"]["zero_inherited_auth_header"])
         self.assertTrue(result["checks"]["causal_order_valid"])
         self.assertLess(result["trip_to_disconnect_ms"], 500.0)
-        self.assertLess(result["trip_to_sealed_ms"], 500.0)
+        self.assertLess(result["trip_to_sealed_ms"], 2000.0)
+        self.assertGreaterEqual(result["trip_to_sealed_ms"], result["trip_to_exit_ms"])
         self.assertLess(result["trip_to_exit_ms"], 2000.0)
         self.assertEqual(result["server_bytes_sent"], 0)
         self.assertEqual(result["server_tokens_sent"], 0)

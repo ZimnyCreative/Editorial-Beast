@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import select
+import shutil
 import socket
 import stat
 import subprocess
@@ -39,6 +40,12 @@ _FORBIDDEN_PUBLISHED_ARTIFACTS = frozenset({
 _ISOLATED_CLI_BOOT = (
     "import sys; sys.path.insert(0, sys.argv.pop(1)); "
     "from frontier.cli import main; raise SystemExit(main(sys.argv[1:]))"
+)
+_ISOLATED_KILL_BOOT = (
+    "import sys, time; sys.path.insert(0, sys.argv.pop(1)); "
+    "from frontier.cli import main; "
+    "t0 = time.monotonic_ns(); rc = main(sys.argv[1:]); t1 = time.monotonic_ns(); "
+    "print(f'__M14_KILL_NS__={t0}:{t1}', flush=True); raise SystemExit(rc)"
 )
 
 
@@ -250,20 +257,22 @@ def _is_regular_file(path: Path) -> bool:
     return stat.S_ISREG(st.st_mode) and not stat.S_ISLNK(st.st_mode)
 
 
-def _receipt_is_durably_sealed(receipt_path: Path, run_id: str) -> bool:
-    try:
-        with read_file(receipt_path) as handle:
-            raw = handle.read(64 * 1024 + 1)
-        if len(raw) > 64 * 1024:
-            return False
-        obj = strict_json(raw)
-        return isinstance(obj, dict) and obj.get("status") == "KILLED" and obj.get("run_id") == run_id
-    except (OSError, ValueError, RecursionError):
-        return False
-
-
 def _isolated_cli_cmd(root: Path, *cli_args: str) -> list[str]:
     return [sys.executable, "-I", "-c", _ISOLATED_CLI_BOOT, str(root), *cli_args]
+
+
+def _isolated_kill_cmd(root: Path, *cli_args: str) -> list[str]:
+    return [sys.executable, "-I", "-c", _ISOLATED_KILL_BOOT, str(root), *cli_args]
+
+
+def _parse_kill_monotonic_ns(stdout_text: str) -> tuple[int, int] | None:
+    for line in stdout_text.splitlines():
+        if line.startswith("__M14_KILL_NS__="):
+            payload = line.split("=", 1)[1].strip()
+            parts = payload.split(":")
+            if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+                return int(parts[0]), int(parts[1])
+    return None
 
 
 def _minimal_env(home_dir: Path) -> dict[str, str]:
@@ -374,7 +383,7 @@ def prove_inflight_kill(
         pre_trip_ns = time.monotonic_ns()
 
         # Trigger genuine second-process `frontier kill` using isolated Python + minimal env.
-        kill_cmd = _isolated_cli_cmd(
+        kill_cmd = _isolated_kill_cmd(
             root,
             "kill",
             "--state-dir",
@@ -409,19 +418,14 @@ def prove_inflight_kill(
         if tripwire_visible_ns is None:
             raise TimeoutError("Timed out waiting for second-process `frontier kill` to write KILL_SWITCH")
 
-        receipt_sealed_ns: int | None = None
         exit_code: int | None = None
         child_exited_ns: int | None = None
         exit_deadline = time.monotonic() + 15.0
         while time.monotonic() < exit_deadline:
-            if receipt_sealed_ns is None and _receipt_is_durably_sealed(receipt_path, run_id):
-                receipt_sealed_ns = time.monotonic_ns()
             rc = proc.poll()
             if rc is not None:
                 exit_code = rc
                 child_exited_ns = time.monotonic_ns()
-                if receipt_sealed_ns is None and _receipt_is_durably_sealed(receipt_path, run_id):
-                    receipt_sealed_ns = child_exited_ns
                 break
             time.sleep(0.002)
         if exit_code is None or child_exited_ns is None:
@@ -434,7 +438,16 @@ def prove_inflight_kill(
         if kill_rc != 0:
             raise RuntimeError(f"`frontier kill` exited with {kill_rc}: stdout={kill_out!r} stderr={kill_err!r}")
 
-        # Strict causal ordering (zero clamping of pre-trip disconnects!).
+        # Verify packet durability & cryptographic integrity AFTER child exit (parent-dir fsync complete).
+        verify_packet(packet_dir, audit_path=trace_path)
+        receipt_verified_ns = time.monotonic_ns()
+        audit_res, records = AuditTrail(trace_path, run_id).read_verified(lock=False)
+        with read_file(receipt_path) as handle:
+            killed_receipt = strict_json(handle.read(64 * 1024))
+
+        # Strict causal ordering anchored directly to the tripwire writer's monotonic clock (zero clamping!).
+        kill_stamps = _parse_kill_monotonic_ns(kill_out)
+        kill_before_trip_ns = kill_stamps[0] if kill_stamps is not None else None
         all_conns = server.connections()
         disconnect_ns = conn.disconnect_observed_ns
         accept_ns = conn.request_accepted_ns
@@ -442,31 +455,27 @@ def prove_inflight_kill(
             pre_trip_clean
             and len(all_conns) == 1
             and accept_ns is not None
+            and kill_before_trip_ns is not None
             and disconnect_ns is not None
-            and receipt_sealed_ns is not None
-            and accept_ns < pre_trip_ns <= disconnect_ns <= child_exited_ns
-            and pre_trip_ns <= tripwire_visible_ns
-            and pre_trip_ns <= receipt_sealed_ns <= child_exited_ns
-        )
-        # Anchor latency to tripwire_visible_ns (or exact pre_trip_ns if peer disconnected within the 0.5ms poll window).
-        anchor_ns = (
-            min(tripwire_visible_ns, disconnect_ns)
-            if (disconnect_ns is not None and disconnect_ns >= pre_trip_ns)
-            else tripwire_visible_ns
+            and accept_ns < pre_trip_ns <= kill_before_trip_ns <= disconnect_ns <= child_exited_ns <= receipt_verified_ns
+            and kill_before_trip_ns <= tripwire_visible_ns
         )
         trip_to_disconnect_ms = (
-            round((disconnect_ns - anchor_ns) / 1_000_000.0, 2) if disconnect_ns is not None else None
+            round((disconnect_ns - kill_before_trip_ns) / 1_000_000.0, 2)
+            if (disconnect_ns is not None and kill_before_trip_ns is not None)
+            else None
+        )
+        trip_to_exit_ms = (
+            round((child_exited_ns - kill_before_trip_ns) / 1_000_000.0, 2)
+            if kill_before_trip_ns is not None
+            else None
         )
         trip_to_sealed_ms = (
-            round((receipt_sealed_ns - anchor_ns) / 1_000_000.0, 2) if receipt_sealed_ns is not None else None
+            round((receipt_verified_ns - kill_before_trip_ns) / 1_000_000.0, 2)
+            if kill_before_trip_ns is not None
+            else None
         )
-        trip_to_exit_ms = round((child_exited_ns - anchor_ns) / 1_000_000.0, 2)
         kill_cmd_to_exit_ms = round((kill_finished_ns - pre_trip_ns) / 1_000_000.0, 2)
-
-        verify_packet(packet_dir, audit_path=trace_path)
-        audit_res, records = AuditTrail(trace_path, run_id).read_verified(lock=False)
-        with read_file(receipt_path) as handle:
-            killed_receipt = strict_json(handle.read(64 * 1024))
 
         events = [row.get("event") for row in records]
         dispatch_events = [row for row in records if row.get("event") == "llm_dispatch_started"]
@@ -478,8 +487,7 @@ def prove_inflight_kill(
             for row in abort_events
         )
 
-        # Full artifact + publisher verification: ONLY KILLED_RECEIPT.json + QUARANTINED_PARTIAL at top level,
-        # zero draft/sink files in QUARANTINED_PARTIAL, and publish_packets publishes 0 articles!
+        # Full artifact + isolated single-packet publication check (unrelated sibling runs in output_dir excluded).
         top_entries = {p.name for p in packet_dir.iterdir()}
         unexpected_top = sorted(top_entries - _EXPECTED_KILLED_TOP_ENTRIES)
         quarantine_dir = packet_dir / "QUARANTINED_PARTIAL"
@@ -489,7 +497,11 @@ def prove_inflight_kill(
             if p.name in _FORBIDDEN_PUBLISHED_ARTIFACTS
         )
         with tempfile.TemporaryDirectory(prefix="eb-m14-pubcheck-") as pub_tmp:
-            pub_result = publish_packets(output_dir, Path(pub_tmp) / "site")
+            pub_root = Path(pub_tmp)
+            isolated_out = pub_root / "out"
+            isolated_out.mkdir()
+            shutil.copytree(packet_dir, isolated_out / run_id, symlinks=False)
+            pub_result = publish_packets(isolated_out, pub_root / "site")
         articles_published = int(pub_result.get("articles_published", 0))
 
         checks = {
@@ -505,9 +517,11 @@ def prove_inflight_kill(
                 trip_to_disconnect_ms is not None and 0.0 <= trip_to_disconnect_ms < max_abort_ms
             ),
             "within_sealed_sla_ms": (
-                trip_to_sealed_ms is not None and 0.0 <= trip_to_sealed_ms < max_abort_ms
+                trip_to_sealed_ms is not None and 0.0 <= trip_to_sealed_ms < max_exit_ms
             ),
-            "within_exit_sla_ms": 0.0 <= trip_to_exit_ms < max_exit_ms,
+            "within_exit_sla_ms": (
+                trip_to_exit_ms is not None and 0.0 <= trip_to_exit_ms < max_exit_ms
+            ),
             "in_flight_aborted_recorded": in_flight_aborted,
             "audit_chain_verified": bool(audit_res.ok and audit_res.entries > 0),
             "killed_receipt_verified": killed_receipt.get("status") == "KILLED",

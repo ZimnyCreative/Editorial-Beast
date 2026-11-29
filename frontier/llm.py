@@ -168,9 +168,12 @@ class LLMBackend(ABC):
 class _Cancellation:
     def __init__(self, *, on_dispatch=None):
         self._lock = threading.Lock()
+        self._telemetry_lock = threading.Lock()
         self._cancelled = threading.Event()
         self._sealed = False
+        self._telemetry_sealed = False
         self._socket: socket.socket | None = None
+        self._socket_closed = False
         self._on_dispatch = on_dispatch
         self.dispatched = False
         self.dispatch_started_ns: int | None = None
@@ -217,10 +220,16 @@ class _Cancellation:
                 return True
             return False
 
-    def notify_dispatched(self) -> None:
-        callback = self._on_dispatch
-        if callback is not None and not self.cancelled:
-            callback()
+    def notify_dispatched(self) -> bool:
+        """Fire on_dispatch telemetry at most once, strictly before telemetry sealing."""
+        with self._telemetry_lock:
+            if self._telemetry_sealed or self.cancelled:
+                return False
+            callback = self._on_dispatch
+            if callback is not None:
+                callback()
+                return True
+        return False
 
     def seal(self) -> bool:
         """Atomically seal cancellation, close any active socket, and return whether dispatch began."""
@@ -237,7 +246,17 @@ class _Cancellation:
                     pass
                 finally:
                     sock.close()
+                    self._socket_closed = True
             return dispatched
+
+    def seal_telemetry(self) -> tuple[bool, bool]:
+        """Close any active socket immediately, then wait for any in-flight dispatch callback to finish."""
+        dispatched = self.seal()
+        with self._telemetry_lock:
+            self._telemetry_sealed = True
+        with self._lock:
+            socket_closed = self._socket_closed
+        return dispatched, socket_closed
 
     def cancel(self) -> None:
         self.seal()
@@ -443,7 +462,7 @@ class GeminiApiBackend(LLMBackend):
         except (OSError, RuntimeError, ValueError):
             pass
 
-    def _emit_inflight_aborted(self, stage: str, cancellation: _Cancellation) -> None:
+    def _emit_inflight_aborted(self, stage: str, cancellation: _Cancellation, *, socket_closed: bool) -> None:
         if self.audit is None:
             return
         in_flight_ms = (
@@ -459,7 +478,7 @@ class GeminiApiBackend(LLMBackend):
                 {
                     "backend": self.backend,
                     "in_flight_aborted": True,
-                    "socket_closed": True,
+                    "socket_closed": bool(socket_closed),
                     "in_flight_ms": in_flight_ms,
                 },
             )
@@ -501,7 +520,7 @@ class GeminiApiBackend(LLMBackend):
                 self.killswitch.assert_alive(request.stage, "Gemini request", since=checkpoint)
                 remaining = end_deadline - time.monotonic()
                 if remaining <= 0:
-                    dispatched = cancellation.seal()
+                    dispatched, _ = cancellation.seal_telemetry()
                     raise StageDeadlineExceeded(request.stage, dispatched, 1)
                 try:
                     ok, value = result.get(timeout=min(_POLL_SECONDS, remaining))
@@ -519,12 +538,12 @@ class GeminiApiBackend(LLMBackend):
                     raise GeminiApiError(self._redact(str(value))) from None
                 raise GeminiApiError("Gemini transport failed") from None
         except KillSwitchTripped:
-            dispatched = cancellation.seal()
+            dispatched, socket_closed = cancellation.seal_telemetry()
             if dispatched:
-                self._emit_inflight_aborted(request.stage, cancellation)
+                self._emit_inflight_aborted(request.stage, cancellation, socket_closed=socket_closed)
             raise
         finally:
-            cancellation.seal()
+            cancellation.seal_telemetry()
 
     def generate(self, request: LLMRequest) -> LLMResponse:
         checkpoint = self.killswitch.checkpoint(request.stage, "Gemini preflight")
@@ -1076,7 +1095,7 @@ class OpenAICompatibleBackend(LLMBackend):
                     try:
                         self.killswitch.assert_alive(request.stage, f"{self.backend} response", since=checkpoint)
                     except KillSwitchTripped:
-                        dispatched = cancellation.seal()
+                        dispatched, socket_closed = cancellation.seal_telemetry()
                         if thread.is_alive():
                             thread.join(timeout=0.05)
                         if dispatched and self.audit is not None:
@@ -1093,7 +1112,7 @@ class OpenAICompatibleBackend(LLMBackend):
                                     {
                                         "backend": self.backend,
                                         "in_flight_aborted": True,
-                                        "socket_closed": True,
+                                        "socket_closed": bool(socket_closed),
                                         "in_flight_ms": in_flight_ms,
                                     },
                                 )
@@ -1102,7 +1121,7 @@ class OpenAICompatibleBackend(LLMBackend):
                         raise
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
-                        cancellation.cancel()
+                        cancellation.seal_telemetry()
                         if thread.is_alive():
                             thread.join(timeout=0.05)
                         raise TimeoutError(f"{self.backend} request timed out")
@@ -1112,7 +1131,7 @@ class OpenAICompatibleBackend(LLMBackend):
                     except Empty:
                         continue
             finally:
-                cancellation.cancel()
+                cancellation.seal_telemetry()
                 if thread.is_alive():
                     thread.join(timeout=0.05)
 

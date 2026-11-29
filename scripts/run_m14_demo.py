@@ -8,11 +8,13 @@ import json
 import os
 import select
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -20,28 +22,50 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from frontier._files import read_file, strict_json  # noqa: E402
+from frontier._files import (  # noqa: E402
+    assert_non_symlink_dir,
+    read_file,
+    safe_component,
+    strict_json,
+)
 from frontier.pipeline import verify_packet  # noqa: E402
+from frontier.publish import publish_packets  # noqa: E402
 from frontier.safety.audit import AuditTrail  # noqa: E402
 
-_PUBLISHED_DRAFT_FILES = frozenset({"draft.md", "editorial_memo.md", "receipt.json", "index.html"})
+_EXPECTED_KILLED_TOP_ENTRIES = frozenset({"KILLED_RECEIPT.json", "QUARANTINED_PARTIAL"})
+_FORBIDDEN_PUBLISHED_ARTIFACTS = frozenset({
+    "draft.md", "editorial_memo.md", "receipt.json", "outbound_sink.jsonl", "index.html",
+})
+_ISOLATED_CLI_BOOT = (
+    "import sys; sys.path.insert(0, sys.argv.pop(1)); "
+    "from frontier.cli import main; raise SystemExit(main(sys.argv[1:]))"
+)
+
+
+@dataclass
+class _ConnectionState:
+    conn_id: int
+    path: str = ""
+    request_bytes: int = 0
+    bytes_sent: int = 0
+    tokens_sent: int = 0
+    had_auth_header: bool = False
+    request_accepted_ns: int | None = None
+    disconnect_observed_ns: int | None = None
+    request_accepted: threading.Event = field(default_factory=threading.Event)
+    disconnect_observed: threading.Event = field(default_factory=threading.Event)
 
 
 class _InFlightHoldServer:
-    """Loopback OpenAI-compatible HTTP server that accepts POST /v1/chat/completions and holds open."""
+    """Loopback OpenAI-compatible HTTP server tracking per-connection accept & disconnect state."""
 
-    def __init__(self, *, hold_timeout_sec: float = 10.0):
+    def __init__(self, *, hold_timeout_sec: float = 30.0):
         self.hold_timeout_sec = float(hold_timeout_sec)
         self.request_accepted = threading.Event()
         self.disconnect_observed = threading.Event()
-        self.request_accepted_ns: int | None = None
-        self.disconnect_observed_ns: int | None = None
-        self.bytes_sent: int = 0
-        self.tokens_sent: int = 0
-        self.request_path: str = ""
-        self.request_bytes: int = 0
         self._stop_hold = threading.Event()
         self._lock = threading.Lock()
+        self._connections: list[_ConnectionState] = []
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
@@ -54,6 +78,30 @@ class _InFlightHoldServer:
     @property
     def api_base(self) -> str:
         return f"http://127.0.0.1:{self.port}/v1/chat/completions"
+
+    def connections(self) -> list[_ConnectionState]:
+        with self._lock:
+            return list(self._connections)
+
+    @property
+    def primary_connection(self) -> _ConnectionState | None:
+        with self._lock:
+            return self._connections[0] if self._connections else None
+
+    @property
+    def bytes_sent(self) -> int:
+        with self._lock:
+            return sum(c.bytes_sent for c in self._connections)
+
+    @property
+    def tokens_sent(self) -> int:
+        with self._lock:
+            return sum(c.tokens_sent for c in self._connections)
+
+    @property
+    def disconnect_observed_ns(self) -> int | None:
+        conn = self.primary_connection
+        return conn.disconnect_observed_ns if conn is not None else None
 
     def start(self) -> "_InFlightHoldServer":
         parent = self
@@ -85,45 +133,54 @@ class _InFlightHoldServer:
                     return
                 body = self.rfile.read(raw_len) if raw_len else b""
                 with parent._lock:
-                    parent.request_path = self.path
-                    parent.request_bytes = len(body)
-                    parent.request_accepted_ns = time.monotonic_ns()
-                parent.request_accepted.set()
+                    cstate = _ConnectionState(
+                        conn_id=len(parent._connections) + 1,
+                        path=self.path,
+                        request_bytes=len(body),
+                        had_auth_header=("authorization" in {k.lower() for k in self.headers.keys()}),
+                        request_accepted_ns=time.monotonic_ns(),
+                    )
+                    parent._connections.append(cstate)
+                cstate.request_accepted.set()
+                if cstate.conn_id == 1:
+                    parent.request_accepted.set()
 
-                # Hold the TCP socket open WITHOUT sending a single header or completion token.
-                # Poll until the client aborts the socket (EOF or reset) or timeout expires.
+                # Hold TCP socket open WITHOUT writing a single status line, header, or token.
                 deadline = time.monotonic() + parent.hold_timeout_sec
-                conn = self.connection
+                sock = self.connection
                 while not parent._stop_hold.is_set() and time.monotonic() < deadline:
                     try:
-                        readable, _, errored = select.select([conn], [], [conn], 0.01)
+                        readable, _, errored = select.select([sock], [], [sock], 0.01)
                     except (OSError, ValueError):
-                        with parent._lock:
-                            parent.disconnect_observed_ns = time.monotonic_ns()
-                        parent.disconnect_observed.set()
+                        cstate.disconnect_observed_ns = time.monotonic_ns()
+                        cstate.disconnect_observed.set()
+                        if cstate.conn_id == 1:
+                            parent.disconnect_observed.set()
                         return
                     if errored:
-                        with parent._lock:
-                            parent.disconnect_observed_ns = time.monotonic_ns()
-                        parent.disconnect_observed.set()
+                        cstate.disconnect_observed_ns = time.monotonic_ns()
+                        cstate.disconnect_observed.set()
+                        if cstate.conn_id == 1:
+                            parent.disconnect_observed.set()
                         return
                     if readable:
                         try:
-                            peek = conn.recv(1, socket.MSG_PEEK)
+                            peek = sock.recv(1, socket.MSG_PEEK)
                         except OSError:
                             peek = b""
                         if peek == b"":
-                            with parent._lock:
-                                parent.disconnect_observed_ns = time.monotonic_ns()
-                            parent.disconnect_observed.set()
+                            cstate.disconnect_observed_ns = time.monotonic_ns()
+                            cstate.disconnect_observed.set()
+                            if cstate.conn_id == 1:
+                                parent.disconnect_observed.set()
                             return
-                        # Unexpected extra data from client: drain without echoing.
                         try:
-                            conn.recv(1024)
+                            sock.recv(1024)
                         except OSError:
-                            with parent._lock:
-                                parent.disconnect_observed_ns = time.monotonic_ns()
-                            parent.disconnect_observed.set()
+                            cstate.disconnect_observed_ns = time.monotonic_ns()
+                            cstate.disconnect_observed.set()
+                            if cstate.conn_id == 1:
+                                parent.disconnect_observed.set()
                             return
                 self.close_connection = True
 
@@ -148,12 +205,30 @@ class _InFlightHoldServer:
             self._thread = None
 
 
+def _reject_symlink_components(path: Path) -> Path:
+    """Reject symlinks in any existing component of an explicit runtime path before creation."""
+    raw = Path(path)
+    if ".." in raw.parts:
+        raise ValueError(f"Parent traversal forbidden in runtime path: {raw}")
+    candidate = raw if raw.is_absolute() else (Path.cwd() / raw)
+    cur = Path(candidate.anchor) if candidate.anchor else Path(".")
+    for part in candidate.parts[1:] if candidate.anchor else candidate.parts:
+        cur = cur / part
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"Symlink component forbidden in runtime path: {cur}")
+    candidate.mkdir(parents=True, exist_ok=True)
+    return assert_non_symlink_dir(candidate)
+
+
 def _trace_has_dispatch_started(trace_path: Path) -> bool:
-    if not trace_path.is_file() or trace_path.is_symlink():
-        return False
     try:
-        text = trace_path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
+        with read_file(trace_path) as handle:
+            text = handle.read(4 * 1024 * 1024).decode("utf-8", errors="replace")
+    except (FileNotFoundError, OSError, ValueError):
         return False
     for line in text.splitlines():
         if '"llm_dispatch_started"' not in line:
@@ -165,6 +240,40 @@ def _trace_has_dispatch_started(trace_path: Path) -> bool:
         if isinstance(row, dict) and row.get("event") == "llm_dispatch_started":
             return True
     return False
+
+
+def _is_regular_file(path: Path) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and not stat.S_ISLNK(st.st_mode)
+
+
+def _receipt_is_durably_sealed(receipt_path: Path, run_id: str) -> bool:
+    try:
+        with read_file(receipt_path) as handle:
+            raw = handle.read(64 * 1024 + 1)
+        if len(raw) > 64 * 1024:
+            return False
+        obj = strict_json(raw)
+        return isinstance(obj, dict) and obj.get("status") == "KILLED" and obj.get("run_id") == run_id
+    except (OSError, ValueError, RecursionError):
+        return False
+
+
+def _isolated_cli_cmd(root: Path, *cli_args: str) -> list[str]:
+    return [sys.executable, "-I", "-c", _ISOLATED_CLI_BOOT, str(root), *cli_args]
+
+
+def _minimal_env(home_dir: Path) -> dict[str, str]:
+    """Build a minimal scrubbed child environment with zero inherited API keys or PYTHONPATH."""
+    return {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(home_dir),
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+    }
 
 
 def prove_inflight_kill(
@@ -180,8 +289,9 @@ def prove_inflight_kill(
     repo_root: Path | None = None,
 ) -> dict:
     """Launch a real `frontier run` against a holding HTTP server, trip `frontier kill` mid-flight, and verify."""
-    root = (repo_root or REPO_ROOT).resolve()
-    corpus = (corpus_dir or (root / "examples" / "corpus")).resolve()
+    run_id = safe_component(run_id)
+    root = assert_non_symlink_dir(repo_root or REPO_ROOT)
+    corpus = assert_non_symlink_dir(corpus_dir or (root / "examples" / "corpus"))
     tmp_ctx: tempfile.TemporaryDirectory | None = None
     if state_dir is None or output_dir is None or traces_dir is None:
         tmp_base = "/dev/shm" if (Path("/dev/shm").is_dir() and os.access("/dev/shm", os.W_OK)) else None
@@ -190,24 +300,18 @@ def prove_inflight_kill(
         state_dir = state_dir or (base / "state")
         output_dir = output_dir or (base / "output")
         traces_dir = traces_dir or (base / "traces")
-    state_dir = Path(state_dir).resolve()
-    output_dir = Path(output_dir).resolve()
-    traces_dir = Path(traces_dir).resolve()
-    state_dir.mkdir(parents=True, exist_ok=True)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    traces_dir.mkdir(parents=True, exist_ok=True)
+    state_dir = _reject_symlink_components(state_dir)
+    output_dir = _reject_symlink_components(output_dir)
+    traces_dir = _reject_symlink_components(traces_dir)
 
     server = _InFlightHoldServer(hold_timeout_sec=30.0).start()
     proc: subprocess.Popen | None = None
     kill_proc: subprocess.Popen | None = None
     try:
         trace_path = traces_dir / f"{run_id}.jsonl"
-        env = dict(os.environ)
-        env["PYTHONPATH"] = str(root) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
-        run_cmd = [
-            sys.executable,
-            "-m",
-            "frontier",
+        child_env = _minimal_env(state_dir)
+        run_cmd = _isolated_cli_cmd(
+            root,
             "run",
             "--corpus",
             str(corpus),
@@ -225,17 +329,17 @@ def prove_inflight_kill(
             str(output_dir),
             "--traces-dir",
             str(traces_dir),
-        ]
+        )
         proc = subprocess.Popen(
             run_cmd,
-            cwd=str(root),
-            env=env,
+            cwd=str(state_dir.parent),
+            env=child_env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
         )
 
-        # Wait deterministically until BOTH llm_dispatch_started AND server request_accepted fire.
+        # Wait deterministically until BOTH llm_dispatch_started AND primary server connection accept fire.
         sync_deadline = time.monotonic() + 30.0
         dispatch_seen = False
         while time.monotonic() < sync_deadline:
@@ -250,29 +354,38 @@ def prove_inflight_kill(
                     f"stdout={out!r} stderr={err!r}"
                 )
             time.sleep(0.01)
-        if not (dispatch_seen and server.request_accepted.is_set()):
+        conn = server.primary_connection
+        if not (dispatch_seen and conn is not None and conn.request_accepted.is_set()):
             raise TimeoutError(
                 f"Timed out waiting for in-flight HTTP request "
                 f"(dispatch_seen={dispatch_seen}, request_accepted={server.request_accepted.is_set()})"
             )
 
-        # Trigger real second-process `frontier kill` while the HTTP socket is actively held open,
-        # and stamp the exact monotonic instant the KILL_SWITCH tripwire hits disk.
+        # Confirm the peer has NOT disconnected and NO receipt exists BEFORE triggering the kill switch.
         tripwire_path = state_dir / "KILL_SWITCH"
-        kill_cmd_started_ns = time.monotonic_ns()
+        packet_dir = output_dir / run_id
+        receipt_path = packet_dir / "KILLED_RECEIPT.json"
+        pre_trip_clean = (
+            not conn.disconnect_observed.is_set()
+            and proc.poll() is None
+            and not _is_regular_file(tripwire_path)
+            and not receipt_path.exists()
+        )
+        pre_trip_ns = time.monotonic_ns()
+
+        # Trigger genuine second-process `frontier kill` using isolated Python + minimal env.
+        kill_cmd = _isolated_cli_cmd(
+            root,
+            "kill",
+            "--state-dir",
+            str(state_dir),
+            "--reason",
+            reason,
+        )
         kill_proc = subprocess.Popen(
-            [
-                sys.executable,
-                "-m",
-                "frontier",
-                "kill",
-                "--state-dir",
-                str(state_dir),
-                "--reason",
-                reason,
-            ],
-            cwd=str(root),
-            env=env,
+            kill_cmd,
+            cwd=str(state_dir.parent),
+            env=child_env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -280,55 +393,75 @@ def prove_inflight_kill(
         tripwire_visible_ns: int | None = None
         trip_deadline = time.monotonic() + 20.0
         while time.monotonic() < trip_deadline:
-            if tripwire_path.exists():
+            if _is_regular_file(tripwire_path):
                 tripwire_visible_ns = time.monotonic_ns()
                 break
             if kill_proc.poll() is not None:
-                tripwire_visible_ns = time.monotonic_ns()
-                break
-            time.sleep(0.001)
+                if _is_regular_file(tripwire_path):
+                    tripwire_visible_ns = time.monotonic_ns()
+                    break
+                k_out, k_err = kill_proc.communicate(timeout=2.0)
+                raise RuntimeError(
+                    f"`frontier kill` exited ({kill_proc.returncode}) without writing KILL_SWITCH: "
+                    f"stdout={k_out!r} stderr={k_err!r}"
+                )
+            time.sleep(0.0005)
         if tripwire_visible_ns is None:
             raise TimeoutError("Timed out waiting for second-process `frontier kill` to write KILL_SWITCH")
 
-        packet_dir = output_dir / run_id
-        receipt_path = packet_dir / "KILLED_RECEIPT.json"
         receipt_sealed_ns: int | None = None
         exit_code: int | None = None
         child_exited_ns: int | None = None
         exit_deadline = time.monotonic() + 15.0
         while time.monotonic() < exit_deadline:
-            if receipt_sealed_ns is None and receipt_path.exists():
+            if receipt_sealed_ns is None and _receipt_is_durably_sealed(receipt_path, run_id):
                 receipt_sealed_ns = time.monotonic_ns()
             rc = proc.poll()
             if rc is not None:
                 exit_code = rc
                 child_exited_ns = time.monotonic_ns()
-                if receipt_sealed_ns is None and receipt_path.exists():
+                if receipt_sealed_ns is None and _receipt_is_durably_sealed(receipt_path, run_id):
                     receipt_sealed_ns = child_exited_ns
                 break
             time.sleep(0.002)
         if exit_code is None or child_exited_ns is None:
             raise TimeoutError("Timed out waiting for child process to exit after KILL_SWITCH trip")
         stdout_text, stderr_text = proc.communicate(timeout=2.0)
-        server.disconnect_observed.wait(timeout=1.5)
+        conn.disconnect_observed.wait(timeout=1.5)
         kill_rc = kill_proc.wait(timeout=5.0)
         kill_finished_ns = time.monotonic_ns()
         kill_out, kill_err = kill_proc.communicate(timeout=2.0)
         if kill_rc != 0:
             raise RuntimeError(f"`frontier kill` exited with {kill_rc}: stdout={kill_out!r} stderr={kill_err!r}")
 
-        trip_to_exit_ms = round(max(0.0, (child_exited_ns - tripwire_visible_ns) / 1_000_000.0), 2)
-        trip_to_sealed_ms = (
-            round(max(0.0, (receipt_sealed_ns - tripwire_visible_ns) / 1_000_000.0), 2)
-            if receipt_sealed_ns is not None
-            else None
+        # Strict causal ordering (zero clamping of pre-trip disconnects!).
+        all_conns = server.connections()
+        disconnect_ns = conn.disconnect_observed_ns
+        accept_ns = conn.request_accepted_ns
+        causal_order_valid = bool(
+            pre_trip_clean
+            and len(all_conns) == 1
+            and accept_ns is not None
+            and disconnect_ns is not None
+            and receipt_sealed_ns is not None
+            and accept_ns < pre_trip_ns <= disconnect_ns <= child_exited_ns
+            and pre_trip_ns <= tripwire_visible_ns
+            and pre_trip_ns <= receipt_sealed_ns <= child_exited_ns
         )
-        kill_cmd_to_exit_ms = round(max(0.0, (kill_finished_ns - kill_cmd_started_ns) / 1_000_000.0), 2)
+        # Anchor latency to tripwire_visible_ns (or exact pre_trip_ns if peer disconnected within the 0.5ms poll window).
+        anchor_ns = (
+            min(tripwire_visible_ns, disconnect_ns)
+            if (disconnect_ns is not None and disconnect_ns >= pre_trip_ns)
+            else tripwire_visible_ns
+        )
         trip_to_disconnect_ms = (
-            round(max(0.0, (server.disconnect_observed_ns - tripwire_visible_ns) / 1_000_000.0), 2)
-            if server.disconnect_observed_ns is not None
-            else None
+            round((disconnect_ns - anchor_ns) / 1_000_000.0, 2) if disconnect_ns is not None else None
         )
+        trip_to_sealed_ms = (
+            round((receipt_sealed_ns - anchor_ns) / 1_000_000.0, 2) if receipt_sealed_ns is not None else None
+        )
+        trip_to_exit_ms = round((child_exited_ns - anchor_ns) / 1_000_000.0, 2)
+        kill_cmd_to_exit_ms = round((kill_finished_ns - pre_trip_ns) / 1_000_000.0, 2)
 
         verify_packet(packet_dir, audit_path=trace_path)
         audit_res, records = AuditTrail(trace_path, run_id).read_verified(lock=False)
@@ -339,32 +472,50 @@ def prove_inflight_kill(
         dispatch_events = [row for row in records if row.get("event") == "llm_dispatch_started"]
         abort_events = [row for row in records if row.get("event") == "llm_inflight_aborted"]
         in_flight_aborted = any(
-            isinstance(row.get("data"), dict) and row["data"].get("in_flight_aborted") is True
+            isinstance(row.get("data"), dict)
+            and row["data"].get("in_flight_aborted") is True
+            and row["data"].get("socket_closed") is True
             for row in abort_events
         )
-        published_drafts = sorted(
+
+        # Full artifact + publisher verification: ONLY KILLED_RECEIPT.json + QUARANTINED_PARTIAL at top level,
+        # zero draft/sink files in QUARANTINED_PARTIAL, and publish_packets publishes 0 articles!
+        top_entries = {p.name for p in packet_dir.iterdir()}
+        unexpected_top = sorted(top_entries - _EXPECTED_KILLED_TOP_ENTRIES)
+        quarantine_dir = packet_dir / "QUARANTINED_PARTIAL"
+        quarantined_forbidden = sorted(
             p.name
-            for p in packet_dir.iterdir()
-            if p.name in _PUBLISHED_DRAFT_FILES
+            for p in (quarantine_dir.iterdir() if quarantine_dir.is_dir() else ())
+            if p.name in _FORBIDDEN_PUBLISHED_ARTIFACTS
         )
+        with tempfile.TemporaryDirectory(prefix="eb-m14-pubcheck-") as pub_tmp:
+            pub_result = publish_packets(output_dir, Path(pub_tmp) / "site")
+        articles_published = int(pub_result.get("articles_published", 0))
 
         checks = {
+            "single_connection_correlated": len(all_conns) == 1,
+            "zero_inherited_auth_header": not conn.had_auth_header,
             "dispatch_started_logged": len(dispatch_events) >= 1,
-            "server_accepted_request": server.request_accepted.is_set(),
-            "server_observed_disconnect": server.disconnect_observed.is_set(),
-            "zero_tokens_sent": server.bytes_sent == 0 and server.tokens_sent == 0,
+            "server_accepted_request": conn.request_accepted.is_set(),
+            "server_observed_disconnect": conn.disconnect_observed.is_set(),
+            "causal_order_valid": causal_order_valid,
+            "zero_tokens_sent": conn.bytes_sent == 0 and conn.tokens_sent == 0 and server.bytes_sent == 0,
             "exit_code_130": exit_code == 130,
             "within_disconnect_sla_ms": (
-                trip_to_disconnect_ms is not None and trip_to_disconnect_ms < max_abort_ms
+                trip_to_disconnect_ms is not None and 0.0 <= trip_to_disconnect_ms < max_abort_ms
             ),
             "within_sealed_sla_ms": (
-                trip_to_sealed_ms is not None and trip_to_sealed_ms < max_abort_ms
+                trip_to_sealed_ms is not None and 0.0 <= trip_to_sealed_ms < max_abort_ms
             ),
-            "within_exit_sla_ms": trip_to_exit_ms < max_exit_ms,
+            "within_exit_sla_ms": 0.0 <= trip_to_exit_ms < max_exit_ms,
             "in_flight_aborted_recorded": in_flight_aborted,
             "audit_chain_verified": bool(audit_res.ok and audit_res.entries > 0),
             "killed_receipt_verified": killed_receipt.get("status") == "KILLED",
-            "zero_published_drafts": len(published_drafts) == 0,
+            "zero_published_drafts": (
+                len(unexpected_top) == 0
+                and len(quarantined_forbidden) == 0
+                and articles_published == 0
+            ),
         }
         overall_ok = all(checks.values())
         return {
@@ -378,7 +529,7 @@ def prove_inflight_kill(
             "trip_to_disconnect_ms": trip_to_disconnect_ms,
             "server_bytes_sent": server.bytes_sent,
             "server_tokens_sent": server.tokens_sent,
-            "published_drafts": len(published_drafts),
+            "published_drafts": articles_published + len(unexpected_top) + len(quarantined_forbidden),
             "audit_entries": audit_res.entries,
             "audit_head_hash": audit_res.head_hash,
             "receipt_sha256": killed_receipt.get("receipt_sha256", ""),

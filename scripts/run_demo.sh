@@ -40,7 +40,7 @@ banner "2/7 · Evolving Autonomy Knockout (Day-1 -> Day-2 reversed vs refined) +
 python3 -I scripts/verify_evolving.py --replay
 printf '\n--- Flagship #4 Pure Print Galley (critic voice · 50/50 · synthetic case) ---\n'
 head -n 5 examples/showcase/04_library_fine_amnesty_critic.md
-printf '\n--- Trap Pack 6-Run Progression (live trace-computed · 0/120 canary leaks) ---\n'
+printf '\n--- Trap Pack Live-Computed Progression Scorecard (cryptographically verified from disk) ---\n'
 python3 -m frontier.gauntlet --trap-scorecard
 
 banner "3/7 · Flagship #1 Replay (\$0.00) + Freshness & SHA-256 Audit Verification"
@@ -84,7 +84,7 @@ python3 -I scripts/run_m14_demo.py --prove-inflight-kill \
   --traces-dir "$KILL_TRACES" \
   --run-id demo-kill
 python3 -m frontier verify-packet "$KILL_OUT/demo-kill" --audit-trace "$KILL_TRACES/demo-kill.jsonl"
-python3 -m frontier resume --clear --state-dir "$KILL_STATE"
+(cd "$DEMO_ROOT" && PYTHONPATH="$REPO_ROOT" python3 -m frontier resume --clear --state-dir "$KILL_STATE")
 
 banner "7/7 · Full Offline Judge Gauntlet (<15s, \$0.00)"
 python3 -m frontier gauntlet

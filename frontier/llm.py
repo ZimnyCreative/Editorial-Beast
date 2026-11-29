@@ -1,11 +1,14 @@
 """Official Gemini REST, deterministic mock, and offline recording replay."""
 
+import hashlib
 import html
 import http.client
 import math
+import os
 import re
 import socket
 import ssl
+import stat
 import threading
 import time
 from abc import ABC, abstractmethod
@@ -19,11 +22,12 @@ from urllib.request import (
 )
 
 from frontier._files import (
-    append_bytes, canonical_json, file_lock, read_file, resolve_trusted_root, safe_component, strict_json,
+    append_bytes, atomic_write, canonical_json, directory_fd, file_lock, read_file, resolve_trusted_root,
+    safe_component, strict_json,
 )
 from frontier._mock_editorial import editorial_response
 from frontier.config import DEFAULT_GEMINI_HOST, FrontierConfig
-from frontier.safety.audit import AuditTrail, redact_secrets, utc_now
+from frontier.safety.audit import GENESIS, AuditTrail, redact_secrets, utc_now
 from frontier.safety.budget import BudgetController, UsageRecord
 from frontier.safety.guardrails import (
     FirewallBlocked, OutboundFirewall, contains_sensitive_or_canary_tokens, inspect_untrusted_text,
@@ -39,7 +43,8 @@ GALLEY_RULE = (
 )
 _MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 _MAX_TRACE_BYTES = 64 * 1024 * 1024
-_POLL_SECONDS = 0.1
+_POLL_SECONDS = 0.05
+_OPENAI_POLL_SECONDS = 0.015
 _RETRY_DELAYS = (1.0, 3.0, 7.0)
 _TRANSIENT_STATUS = {429, 503}
 _UNBILLED_REJECT_STATUS = {400, 401, 403, 404, 429, 503}
@@ -119,7 +124,14 @@ class _Ticket:
             self.outcome = "settled"
             return True
 
-    def close(self, outcome: str, *, dispatched: bool | None = None, reason: str = "") -> bool:
+    def close(
+        self,
+        outcome: str,
+        *,
+        dispatched: bool | None = None,
+        reason: str = "",
+        audit_override: object = None,
+    ) -> bool:
         with self._lock:
             if self._closed:
                 return False
@@ -132,7 +144,7 @@ class _Ticket:
             settle=settle,
             reason=reason or f"Reservation closed ({outcome})",
             dispatched=was_dispatched,
-            audit=self._audit,
+            audit=self._audit if audit_override is None else audit_override,
         )
         return True
 
@@ -164,13 +176,319 @@ class LLMBackend(ABC):
         """Generate one stage response after checking the kill switch and budget."""
 
 
+class _NonBlockingAuditProxy:
+    """Zero-TOCTOU non-blocking audit adapter for KillSwitch-path reservation settlement."""
+
+    def __init__(self, audit: AuditTrail):
+        self._audit = audit
+
+    def append(self, stage: str, event: str, actor: str = "frontier", data: dict | None = None) -> dict:
+        _try_append_audit(self._audit, stage, event, actor, data or {})
+        return {}
+
+
+def _try_append_audit(audit: AuditTrail | None, stage: str, event: str, actor: str, data: dict) -> bool:
+    """Append one hash-chained audit record holding BOTH locks non-blockingly (zero TOCTOU, zero stall)."""
+    if audit is None:
+        return False
+    if not audit._lock.acquire(blocking=False):
+        return False
+    try:
+        lock_path = audit.path.with_name(audit.path.name + ".lock")
+        try:
+            with file_lock(lock_path, blocking=False):
+                try:
+                    verification, records = audit.read_verified(lock=False)
+                    if not verification.ok or (records and records[0]["run_id"] != audit.run_id):
+                        audit._invalidate()
+                        return False
+                    head_path = audit.path.with_name(audit.path.name + ".head")
+                    # Initialize genesis checkpoint or repair any prior 1-line .head lag BEFORE appending.
+                    if records:
+                        expected_prior = canonical_json(
+                            {"entries": len(records), "head_hash": verification.head_hash}
+                        ) + b"\n"
+                        try:
+                            with read_file(head_path) as prior_file:
+                                prior_raw = prior_file.read(4096)
+                        except FileNotFoundError:
+                            prior_raw = b""
+                        if prior_raw != expected_prior:
+                            atomic_write(head_path, expected_prior)
+                    elif not head_path.exists():
+                        atomic_write(
+                            head_path,
+                            canonical_json({"entries": 0, "head_hash": GENESIS}) + b"\n",
+                        )
+                    prev_hash = verification.head_hash
+                    entry = {
+                        "seq": len(records) + 1,
+                        "ts_utc": utc_now(),
+                        "run_id": audit.run_id,
+                        "stage": redact_secrets(stage),
+                        "event": redact_secrets(event),
+                        "actor": redact_secrets(actor),
+                        "data": redact_secrets(data or {}),
+                        "prev_hash": prev_hash,
+                    }
+                    entry_hash = hashlib.sha256(canonical_json(entry)).hexdigest()
+                    entry["entry_hash"] = entry_hash
+                    append_bytes(audit.path, canonical_json(entry) + b"\n")
+                    atomic_write(
+                        head_path,
+                        canonical_json({"entries": entry["seq"], "head_hash": entry_hash}) + b"\n",
+                    )
+                    audit._invalidate()
+                    return True
+                except (OSError, RuntimeError, ValueError):
+                    audit._invalidate()
+                    return False
+        except OSError:
+            return False
+    finally:
+        audit._lock.release()
+
+
+def _read_killswitch_trip_readonly(killswitch: KillSwitch, checkpoint: int) -> tuple[str, str, str] | None:
+    """Read-only trip detection returning (reason, trigger, ts_utc) without mutating killswitch._event/_last."""
+    if (
+        hasattr(killswitch, "_lock")
+        and hasattr(killswitch, "_event")
+        and hasattr(killswitch, "_generation")
+        and hasattr(killswitch, "_persisted_trip")
+    ):
+        with killswitch._lock:
+            if killswitch._last and (killswitch._event.is_set() or checkpoint != killswitch._generation):
+                return (killswitch._last.reason, killswitch._last.trigger, killswitch._last.ts_utc)
+        trip = killswitch._persisted_trip()
+        if trip is not None:
+            return (trip.reason, trip.trigger, trip.ts_utc)
+        return None
+    if (
+        hasattr(killswitch, "_lock")
+        and hasattr(killswitch, "_event")
+        and hasattr(killswitch, "_generation")
+        and hasattr(killswitch, "tripwire_status")
+    ):
+        with killswitch._lock:
+            if killswitch._last and (killswitch._event.is_set() or checkpoint != killswitch._generation):
+                return (killswitch._last.reason, killswitch._last.trigger, killswitch._last.ts_utc)
+        tripped, reason = killswitch.tripwire_status()
+        if tripped:
+            return (reason or "Filesystem tripwire exists", "filesystem", utc_now())
+        return None
+    try:
+        killswitch.assert_alive("watcher", "socket watch", since=checkpoint)
+        return None
+    except KillSwitchTripped as error:
+        return (error.reason, error.trigger, error.ts_utc)
+
+
+def _has_transient_exclusive_tripwire(killswitch: KillSwitch) -> bool:
+    """Detect the brief st_nlink==2 window while atomic_write(exclusive=True) links then unlinks its temp file."""
+    for path in getattr(killswitch, "_observed", ()):
+        try:
+            with directory_fd(path.parent) as parent:
+                info = os.lstat(path.name, dir_fd=parent)
+                if stat.S_ISREG(info.st_mode) and info.st_nlink == 2:
+                    return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
+def _assert_alive_settled(
+    killswitch: KillSwitch,
+    stage: str,
+    action: str,
+    checkpoint: int,
+    *,
+    cancellation: "_Cancellation | None" = None,
+    settle_sec: float = 0.15,
+) -> None:
+    """Verify killswitch without latching transient st_nlink==2 writes or losing an observed kill across clear."""
+    if (
+        hasattr(killswitch, "_lock")
+        and hasattr(killswitch, "_event")
+        and hasattr(killswitch, "_generation")
+        and hasattr(killswitch, "tripwire_status")
+    ):
+        with killswitch._lock:
+            if killswitch._last and (killswitch._event.is_set() or checkpoint != killswitch._generation):
+                killswitch.assert_alive(stage, action, since=checkpoint)
+                return
+        observed_trip = _read_killswitch_trip_readonly(killswitch, checkpoint)
+        if observed_trip is not None:
+            if cancellation is not None:
+                cancellation.record_watcher_trip(*observed_trip)
+            if (
+                observed_trip[1] == "filesystem"
+                and observed_trip[0] == "unreadable or symlink tripwire"
+                and _has_transient_exclusive_tripwire(killswitch)
+            ):
+                deadline = time.monotonic() + settle_sec
+                while time.monotonic() < deadline:
+                    time.sleep(0.002)
+                    settled = _read_killswitch_trip_readonly(killswitch, checkpoint)
+                    if settled is None:
+                        break
+                    if not (settled[1] == "filesystem" and settled[0] == "unreadable or symlink tripwire"):
+                        observed_trip = settled
+                        if cancellation is not None:
+                            cancellation.record_watcher_trip(*observed_trip)
+                        break
+                    if not _has_transient_exclusive_tripwire(killswitch):
+                        break
+            killswitch.assert_alive(stage, action, since=checkpoint)
+            # If another process cleared KILL_SWITCH between our read and assert_alive(), retain the observed trip!
+            raise KillSwitchTripped(observed_trip[0], observed_trip[1], observed_trip[2], stage, action)
+        captured = cancellation.get_watcher_trip() if cancellation is not None else None
+        if captured is not None:
+            raise KillSwitchTripped(captured[0], captured[1], captured[2], stage, action)
+        return
+    killswitch.assert_alive(stage, action, since=checkpoint)
+    captured = cancellation.get_watcher_trip() if cancellation is not None else None
+    if captured is not None:
+        raise KillSwitchTripped(captured[0], captured[1], captured[2], stage, action)
+
+
+def _teardown_and_assert_alive(
+    killswitch: KillSwitch,
+    stage: str,
+    action: str,
+    checkpoint: int,
+    cancellation: "_Cancellation",
+    watch_stop: threading.Event | None,
+    watcher: threading.Thread | None,
+    worker: threading.Thread | None,
+) -> bool:
+    """Seal socket, join worker while watcher is active, stop+join watcher, and fail closed if kill checks stall."""
+    dispatched = cancellation.seal()
+    if worker is not None and worker.is_alive():
+        worker.join(timeout=0.05)
+    if watch_stop is not None:
+        watch_stop.set()
+    if watcher is not None:
+        watcher.join(timeout=0.5)
+        if watcher.is_alive():
+            _assert_alive_settled(killswitch, stage, action, checkpoint, cancellation=cancellation)
+            raise KillSwitchTripped(
+                "Kill switch watcher stalled during teardown", "watcher", utc_now(), stage, action,
+            )
+    if not cancellation.wait_kill_check_idle(timeout=0.5):
+        _assert_alive_settled(killswitch, stage, action, checkpoint, cancellation=cancellation)
+        raise KillSwitchTripped(
+            "Worker kill check stalled during teardown", "watcher", utc_now(), stage, action,
+        )
+    # Both watcher and any worker pre-dispatch kill check are guaranteed idle before this final trip read.
+    _assert_alive_settled(killswitch, stage, action, checkpoint, cancellation=cancellation)
+    return dispatched
+
+
+def _start_kill_socket_watcher(
+    killswitch: KillSwitch, checkpoint: int, cancellation: "_Cancellation",
+) -> tuple[threading.Event, threading.Thread]:
+    """Poll killswitch off-thread (zero audit I/O, zero latch mutation) and close sockets within <=10ms."""
+    stop = threading.Event()
+
+    def _watch():
+        while True:
+            try:
+                trip = _read_killswitch_trip_readonly(killswitch, checkpoint)
+                if trip is not None:
+                    cancellation.record_watcher_trip(*trip)
+                    cancellation.seal()
+                    if (
+                        trip[1] == "filesystem"
+                        and trip[0] == "unreadable or symlink tripwire"
+                        and _has_transient_exclusive_tripwire(killswitch)
+                    ):
+                        deadline = time.monotonic() + 0.15
+                        while not stop.is_set() and time.monotonic() < deadline:
+                            time.sleep(0.002)
+                            settled = _read_killswitch_trip_readonly(killswitch, checkpoint)
+                            if settled is None:
+                                break
+                            if not (
+                                settled[1] == "filesystem"
+                                and settled[0] == "unreadable or symlink tripwire"
+                            ):
+                                cancellation.record_watcher_trip(*settled)
+                                break
+                    return
+            except Exception:
+                return
+            if stop.wait(0.01):
+                return
+
+    watcher = threading.Thread(target=_watch, name="frontier-kill-watch", daemon=True)
+    watcher.start()
+    return stop, watcher
+
+
 class _Cancellation:
     def __init__(self):
         self._lock = threading.Lock()
+        self._kill_check_cond = threading.Condition(self._lock)
+        self._active_kill_checks = 0
         self._cancelled = threading.Event()
+        self.dispatch_event = threading.Event()
         self._sealed = False
         self._socket: socket.socket | None = None
+        self._socket_closed = False
+        self._watcher_trip: tuple[str, str, str] | None = None
+        self._kill_check: tuple[KillSwitch, int] | None = None
         self.dispatched = False
+        self.dispatch_started_ns: int | None = None
+
+    def set_kill_check(self, killswitch: KillSwitch, checkpoint: int) -> None:
+        with self._lock:
+            self._kill_check = (killswitch, checkpoint)
+
+    def wait_kill_check_idle(self, timeout: float = 0.5) -> bool:
+        """Wait until any in-flight check_before_dispatch() finishes recording its trip result."""
+        deadline = time.monotonic() + timeout
+        with self._kill_check_cond:
+            while self._active_kill_checks > 0:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._kill_check_cond.wait(timeout=remaining)
+            return True
+
+    def check_before_dispatch(self) -> None:
+        """Recheck killswitch immediately before sending bytes (after TCP/TLS connect)."""
+        with self._kill_check_cond:
+            if self._sealed or self.cancelled:
+                raise OSError("Request was cancelled")
+            kill_check = self._kill_check
+            if kill_check is None:
+                return
+            self._active_kill_checks += 1
+        try:
+            killswitch, checkpoint = kill_check
+            trip = _read_killswitch_trip_readonly(killswitch, checkpoint)
+            if trip is not None:
+                self.record_watcher_trip(*trip)
+                self.seal()
+                raise OSError("Request cancelled before dispatch")
+        finally:
+            with self._kill_check_cond:
+                self._active_kill_checks -= 1
+                if self._active_kill_checks == 0:
+                    self._kill_check_cond.notify_all()
+
+    def record_watcher_trip(self, reason: str, trigger: str, ts_utc: str) -> None:
+        with self._lock:
+            try:
+                self._seal_locked()
+            finally:
+                self._watcher_trip = (reason, trigger, ts_utc)
+                self._cancelled.set()
+
+    def get_watcher_trip(self) -> tuple[str, str, str] | None:
+        with self._lock:
+            return self._watcher_trip
 
     @property
     def cancelled(self) -> bool:
@@ -203,29 +521,62 @@ class _Cancellation:
                 sock.close()
         raise last_error or OSError("Destination resolved to no usable addresses")
 
-    def begin_dispatch(self) -> None:
+    def begin_dispatch(self) -> bool:
         with self._lock:
-            if self._sealed or self.cancelled:
+            if self._sealed or self.cancelled or self._watcher_trip is not None:
                 raise OSError("Request was cancelled")
             # sendall can fail after writing an unknown number of bytes.
-            self.dispatched = True
+            if not self.dispatched:
+                self.dispatched = True
+                self.dispatch_started_ns = time.monotonic_ns()
+                return True
+            return False
+
+    def notify_dispatched(self) -> bool:
+        """Signal the main thread (lock-free, zero I/O) that request bytes have been sent."""
+        if self.cancelled:
+            return False
+        self.dispatch_event.set()
+        return True
+
+    def _seal_locked(self) -> bool:
+        self._sealed = True
+        dispatched = self.dispatched
+        sock = self._socket
+        self._socket = None
+        if sock is not None:
+            closed_by_seal = False
+            try:
+                if isinstance(sock, ssl.SSLSocket):
+                    # Bypass ssl.SSLSocket.shutdown() which clears _sslobj BEFORE TCP shutdown,
+                    # preventing any concurrent sendall() from falling back to plaintext writes.
+                    socket.socket.shutdown(sock, socket.SHUT_RDWR)
+                else:
+                    sock.shutdown(socket.SHUT_RDWR)
+                closed_by_seal = True
+            except OSError:
+                closed_by_seal = False
+            finally:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+                if closed_by_seal:
+                    self._socket_closed = True
+        self._cancelled.set()
+        return dispatched
 
     def seal(self) -> bool:
         """Atomically seal cancellation, close any active socket, and return whether dispatch began."""
         with self._lock:
-            self._sealed = True
-            self._cancelled.set()
-            dispatched = self.dispatched
-            sock = self._socket
-            self._socket = None
-            if sock is not None:
-                try:
-                    sock.shutdown(socket.SHUT_RDWR)
-                except OSError:
-                    pass
-                finally:
-                    sock.close()
-            return dispatched
+            return self._seal_locked()
+
+    def seal_with_status(self) -> tuple[bool, bool]:
+        """Atomically seal cancellation and return ``(dispatched, socket_closed)`` without blocking."""
+        dispatched = self.seal()
+        with self._lock:
+            socket_closed = self._socket_closed
+        return dispatched, socket_closed
 
     def cancel(self) -> None:
         self.seal()
@@ -240,8 +591,11 @@ class _DispatchTracking:
     def send(self, data):
         if self.sock is None and self.auto_open:
             self.connect()
-        self.cancellation.begin_dispatch()
+        self.cancellation.check_before_dispatch()
+        first = self.cancellation.begin_dispatch()
         super().send(data)
+        if first:
+            self.cancellation.notify_dispatched()
 
 
 class _HttpTransport(HTTPHandler):
@@ -415,6 +769,35 @@ class GeminiApiBackend(LLMBackend):
     def _redact(self, value: str) -> str:
         return redact_secrets(value, extra_secrets=(self._api_key,))
 
+    def _emit_dispatch_started(self, stage: str, target_url: str) -> None:
+        host = (urlsplit(target_url).hostname or "").strip().lower()
+        _try_append_audit(
+            self.audit,
+            stage,
+            "llm_dispatch_started",
+            "llm",
+            {"backend": self.backend, "host": host, "in_flight": True},
+        )
+
+    def _emit_inflight_aborted(self, stage: str, cancellation: _Cancellation, *, socket_closed: bool) -> None:
+        in_flight_ms = (
+            round((time.monotonic_ns() - cancellation.dispatch_started_ns) / 1_000_000.0, 2)
+            if cancellation.dispatch_started_ns is not None
+            else 0.0
+        )
+        _try_append_audit(
+            self.audit,
+            stage,
+            "llm_inflight_aborted",
+            "llm",
+            {
+                "backend": self.backend,
+                "in_flight_aborted": True,
+                "socket_closed": bool(socket_closed),
+                "in_flight_ms": in_flight_ms,
+            },
+        )
+
     def _call(
         self, request, payload, checkpoint, url, headers, cancellation,
         *, timeout_sec: float | None = None, deadline: float | None = None,
@@ -428,34 +811,78 @@ class GeminiApiBackend(LLMBackend):
             timeout = self.config.step_timeout_sec if timeout_sec is None else max(0.01, float(timeout_sec))
             end_deadline = start + timeout
 
+        cancellation.set_kill_check(self.killswitch, checkpoint)
+
         def request_worker():
             try:
+                cancellation.check_before_dispatch()
                 if not self._tracks_dispatch:
-                    cancellation.begin_dispatch()
+                    if cancellation.begin_dispatch():
+                        cancellation.notify_dispatched()
                 body = self._transport(url, payload, headers, timeout, cancellation)
                 result.put((True, body))
             except Exception as error:
                 result.put((False, error))
 
         # R2 P2 #6: Verify killswitch and deadline BEFORE starting worker thread so dispatched stays False.
-        self.killswitch.assert_alive(request.stage, "Gemini request", since=checkpoint)
+        _assert_alive_settled(self.killswitch, request.stage, "Gemini request", checkpoint, cancellation=cancellation)
         if end_deadline - time.monotonic() <= 0:
             raise StageDeadlineExceeded(request.stage, False, 1)
 
-        worker = threading.Thread(target=request_worker, name="frontier-gemini", daemon=True)
-        worker.start()
+        watch_stop: threading.Event | None = None
+        watcher: threading.Thread | None = None
+        worker: threading.Thread | None = None
+        dispatch_logged = False
         try:
+            watch_stop, watcher = _start_kill_socket_watcher(self.killswitch, checkpoint, cancellation)
+            _assert_alive_settled(
+                self.killswitch, request.stage, "Gemini request", checkpoint, cancellation=cancellation,
+            )
+            worker = threading.Thread(target=request_worker, name="frontier-gemini", daemon=True)
+            worker.start()
             while True:
-                self.killswitch.assert_alive(request.stage, "Gemini request", since=checkpoint)
+                _assert_alive_settled(
+                    self.killswitch, request.stage, "Gemini request", checkpoint, cancellation=cancellation,
+                )
+                if not dispatch_logged and cancellation.dispatch_event.is_set():
+                    dispatch_logged = True
+                    self._emit_dispatch_started(request.stage, url)
+                    _assert_alive_settled(
+                        self.killswitch, request.stage, "Gemini request", checkpoint, cancellation=cancellation,
+                    )
                 remaining = end_deadline - time.monotonic()
                 if remaining <= 0:
-                    dispatched = cancellation.seal()
+                    _assert_alive_settled(
+                        self.killswitch, request.stage, "Gemini request", checkpoint, cancellation=cancellation,
+                    )
+                    ws, wt, wk = watch_stop, watcher, worker
+                    watch_stop = None
+                    watcher = None
+                    worker = None
+                    dispatched = _teardown_and_assert_alive(
+                        self.killswitch, request.stage, "Gemini request", checkpoint, cancellation, ws, wt, wk,
+                    )
                     raise StageDeadlineExceeded(request.stage, dispatched, 1)
                 try:
                     ok, value = result.get(timeout=min(_POLL_SECONDS, remaining))
                 except Empty:
                     continue
-                self.killswitch.assert_alive(request.stage, "Gemini request", since=checkpoint)
+                _assert_alive_settled(
+                    self.killswitch, request.stage, "Gemini request", checkpoint, cancellation=cancellation,
+                )
+                if not dispatch_logged and cancellation.dispatch_event.is_set():
+                    dispatch_logged = True
+                    self._emit_dispatch_started(request.stage, url)
+                    _assert_alive_settled(
+                        self.killswitch, request.stage, "Gemini request", checkpoint, cancellation=cancellation,
+                    )
+                ws, wt, wk = watch_stop, watcher, worker
+                watch_stop = None
+                watcher = None
+                worker = None
+                _teardown_and_assert_alive(
+                    self.killswitch, request.stage, "Gemini request", checkpoint, cancellation, ws, wt, wk,
+                )
                 if ok:
                     return value
                 if isinstance(value, HTTPError):
@@ -466,8 +893,22 @@ class GeminiApiBackend(LLMBackend):
                 if isinstance(value, GeminiApiError):
                     raise GeminiApiError(self._redact(str(value))) from None
                 raise GeminiApiError("Gemini transport failed") from None
+        except KillSwitchTripped:
+            dispatched, socket_closed = cancellation.seal_with_status()
+            if dispatched:
+                if not dispatch_logged and cancellation.dispatch_event.is_set():
+                    dispatch_logged = True
+                    self._emit_dispatch_started(request.stage, url)
+                self._emit_inflight_aborted(request.stage, cancellation, socket_closed=socket_closed)
+            raise
         finally:
+            if watch_stop is not None:
+                watch_stop.set()
             cancellation.seal()
+            if watcher is not None:
+                watcher.join(timeout=0.05)
+            if worker is not None and worker.is_alive():
+                worker.join(timeout=0.05)
 
     def generate(self, request: LLMRequest) -> LLMResponse:
         checkpoint = self.killswitch.checkpoint(request.stage, "Gemini preflight")
@@ -507,23 +948,27 @@ class GeminiApiBackend(LLMBackend):
                     )
                     break
                 except StageDeadlineExceeded as error:
+                    _assert_alive_settled(self.killswitch, request.stage, "Gemini request", checkpoint)
                     # M11 §3.8: Retry ONLY pre-dispatch (dispatched=False), once, with identical request & zero thinking downgrade!
                     rem_after = stage_deadline - time.monotonic()
                     if (not error.dispatched and timeout_retries == 0 and rem_after > 0):
-                        self.killswitch.assert_alive(request.stage, "retry Gemini request", since=checkpoint)
+                        _assert_alive_settled(self.killswitch, request.stage, "retry Gemini request", checkpoint)
                         timeout_retries += 1
                         if self.audit is not None:
                             self.audit.append(
                                 request.stage, "llm_retry", "llm", {"reason": "pre_dispatch_deadline"},
                             )
                         continue
+                    _assert_alive_settled(self.killswitch, request.stage, "Gemini request", checkpoint)
                     raise StageDeadlineExceeded(request.stage, error.dispatched, attempts) from None
                 except _GeminiHTTPError as error:
+                    _assert_alive_settled(self.killswitch, request.stage, "Gemini request", checkpoint)
                     if error.status not in _TRANSIENT_STATUS or http_retry == len(_RETRY_DELAYS):
                         raise
                     delay = min(_RETRY_DELAYS[http_retry], max(0.0, stage_deadline - time.monotonic()))
                     http_retry += 1
                     if delay <= 0:
+                        _assert_alive_settled(self.killswitch, request.stage, "Gemini request", checkpoint)
                         raise StageDeadlineExceeded(request.stage, False, attempts) from None
                     self._backoff(request.stage, checkpoint, delay)
         self.killswitch.assert_alive(request.stage, "process Gemini response", since=checkpoint)
@@ -577,6 +1022,7 @@ class GeminiApiBackend(LLMBackend):
         ticket = _Ticket(self.budget, raw_ticket, self.audit)
         cancellation = _Cancellation()
         rejected = False
+        kill_tripped = False
         reason = "Request failed before dispatch"
         try:
             if self.audit is not None and self._base_url == GEMINI_ORIGIN:
@@ -608,6 +1054,9 @@ class GeminiApiBackend(LLMBackend):
                 reason = "Invalid Gemini response or usage metadata"
                 raise GeminiApiError(reason) from None
             return reply, candidates, usage
+        except KillSwitchTripped:
+            kill_tripped = True
+            raise
         except _GeminiHTTPError as error:
             rejected = error.status in _UNBILLED_REJECT_STATUS
             reason = str(error)
@@ -630,7 +1079,8 @@ class GeminiApiBackend(LLMBackend):
             if dispatched and not rejected and reason == "Request failed before dispatch":
                 reason = "Request outcome unknown after dispatch"
             outcome = "settled_unknown" if (dispatched and not rejected) else "released"
-            ticket.close(outcome, dispatched=dispatched, reason=reason)
+            audit_proxy = _NonBlockingAuditProxy(self.audit) if (kill_tripped and self.audit is not None) else None
+            ticket.close(outcome, dispatched=dispatched, reason=reason, audit_override=audit_proxy)
 
     @staticmethod
     def _search_query_count(candidates: list) -> int:
@@ -974,7 +1424,18 @@ class OpenAICompatibleBackend(LLMBackend):
                 raise FirewallBlocked(decision.reason)
             self.killswitch.assert_alive(request.stage, f"{self.backend} dispatch", since=checkpoint)
 
+            def _emit_dispatch_started() -> None:
+                host = (urlsplit(self.url).hostname or "").strip().lower()
+                _try_append_audit(
+                    self.audit,
+                    request.stage,
+                    "llm_dispatch_started",
+                    "llm",
+                    {"backend": self.backend, "host": host, "in_flight": True},
+                )
+
             cancellation = _Cancellation()
+            cancellation.set_kill_check(self.killswitch, checkpoint)
             opener = build_opener(
                 ProxyHandler({}), _NoRedirects(),
                 _HttpTransport(cancellation), _HttpsTransport(cancellation),
@@ -985,6 +1446,7 @@ class OpenAICompatibleBackend(LLMBackend):
 
             def worker():
                 try:
+                    cancellation.check_before_dispatch()
                     with opener.open(http_req, timeout=self.config.step_timeout_sec) as response:
                         raw = response.read(_MAX_RESPONSE_BYTES + 1)
                     if len(raw) > _MAX_RESPONSE_BYTES:
@@ -995,30 +1457,104 @@ class OpenAICompatibleBackend(LLMBackend):
                 except Exception as error:
                     result_q.put(("error", error))
 
-            thread = threading.Thread(target=worker, daemon=True)
-            thread.start()
+            watch_stop: threading.Event | None = None
+            watcher: threading.Thread | None = None
+            thread: threading.Thread | None = None
+            dispatch_logged = False
             try:
+                watch_stop, watcher = _start_kill_socket_watcher(self.killswitch, checkpoint, cancellation)
+                _assert_alive_settled(
+                    self.killswitch, request.stage, f"{self.backend} dispatch", checkpoint,
+                    cancellation=cancellation,
+                )
+                thread = threading.Thread(target=worker, daemon=True)
+                thread.start()
                 deadline = started + self.config.step_timeout_sec
                 while True:
-                    try:
-                        self.killswitch.assert_alive(request.stage, f"{self.backend} response", since=checkpoint)
-                    except KillSwitchTripped:
-                        cancellation.cancel()
-                        thread.join(timeout=0.5)
-                        raise
+                    _assert_alive_settled(
+                        self.killswitch, request.stage, f"{self.backend} response", checkpoint,
+                        cancellation=cancellation,
+                    )
+                    if not dispatch_logged and cancellation.dispatch_event.is_set():
+                        dispatch_logged = True
+                        _emit_dispatch_started()
+                        _assert_alive_settled(
+                            self.killswitch, request.stage, f"{self.backend} response", checkpoint,
+                            cancellation=cancellation,
+                        )
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
-                        cancellation.cancel()
-                        thread.join(timeout=0.5)
+                        _assert_alive_settled(
+                            self.killswitch, request.stage, f"{self.backend} response", checkpoint,
+                            cancellation=cancellation,
+                        )
+                        ws, wt, th = watch_stop, watcher, thread
+                        watch_stop = None
+                        watcher = None
+                        thread = None
+                        _teardown_and_assert_alive(
+                            self.killswitch, request.stage, f"{self.backend} response", checkpoint,
+                            cancellation, ws, wt, th,
+                        )
                         raise TimeoutError(f"{self.backend} request timed out")
                     try:
-                        kind, value = result_q.get(timeout=min(0.05, remaining))
-                        break
+                        kind, value = result_q.get(timeout=min(_OPENAI_POLL_SECONDS, remaining))
                     except Empty:
                         continue
+                    _assert_alive_settled(
+                        self.killswitch, request.stage, f"{self.backend} response", checkpoint,
+                        cancellation=cancellation,
+                    )
+                    if not dispatch_logged and cancellation.dispatch_event.is_set():
+                        dispatch_logged = True
+                        _emit_dispatch_started()
+                        _assert_alive_settled(
+                            self.killswitch, request.stage, f"{self.backend} response", checkpoint,
+                            cancellation=cancellation,
+                        )
+                    ws, wt, th = watch_stop, watcher, thread
+                    watch_stop = None
+                    watcher = None
+                    thread = None
+                    _teardown_and_assert_alive(
+                        self.killswitch, request.stage, f"{self.backend} response", checkpoint,
+                        cancellation, ws, wt, th,
+                    )
+                    break
+            except KillSwitchTripped:
+                dispatched, socket_closed = cancellation.seal_with_status()
+                if thread is not None and thread.is_alive():
+                    thread.join(timeout=0.05)
+                if dispatched:
+                    if not dispatch_logged and cancellation.dispatch_event.is_set():
+                        dispatch_logged = True
+                        _emit_dispatch_started()
+                    in_flight_ms = (
+                        round((time.monotonic_ns() - cancellation.dispatch_started_ns) / 1_000_000.0, 2)
+                        if cancellation.dispatch_started_ns is not None
+                        else 0.0
+                    )
+                    _try_append_audit(
+                        self.audit,
+                        request.stage,
+                        "llm_inflight_aborted",
+                        "llm",
+                        {
+                            "backend": self.backend,
+                            "in_flight_aborted": True,
+                            "socket_closed": bool(socket_closed),
+                            "in_flight_ms": in_flight_ms,
+                        },
+                    )
+                raise
             finally:
-                cancellation.cancel()
-                thread.join(timeout=0.5)
+                if watch_stop is not None:
+                    watch_stop.set()
+                cancellation.seal()
+                if watcher is not None:
+                    watcher.join(timeout=0.05)
+                if thread is not None and thread.is_alive():
+                    thread.join(timeout=0.05)
 
             if kind == "error":
                 raise value

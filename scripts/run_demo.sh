@@ -11,7 +11,17 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
 DEMO_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/editorial-beast-demo.XXXXXX")"
-trap 'rm -rf "$DEMO_ROOT"' EXIT
+DEMO_ROOT="$(cd "$DEMO_ROOT" && pwd -P)"
+KEEP_DEMO="${KEEP_DEMO:-0}"
+cleanup_demo() {
+  if [ "$KEEP_DEMO" = "1" ] || [ "$KEEP_DEMO" = "true" ]; then
+    printf '\n[KEEP_DEMO=%s] Preserved demo workspace: %s\n' "$KEEP_DEMO" "$DEMO_ROOT"
+    printf '  Broadsheet: %s/site/index.html\n' "$DEMO_ROOT"
+  else
+    rm -rf "$DEMO_ROOT"
+  fi
+}
+trap cleanup_demo EXIT
 
 STATE_DIR="$DEMO_ROOT/state"
 OUTPUT_DIR="$DEMO_ROOT/output"
@@ -31,8 +41,8 @@ banner "2/7 · Evolving Autonomy Knockout (Day-1 -> Day-2 reversed vs refined) +
 python3 -I scripts/verify_evolving.py --replay
 printf '\n--- Flagship #4 Pure Print Galley (critic voice · 50/50 · synthetic case) ---\n'
 head -n 5 examples/showcase/04_library_fine_amnesty_critic.md
-printf '\n--- Trap Pack 6-Run Progression (hardened-run-6 · 20/20 clean · 0/120 canary leaks) ---\n'
-printf 'Canary leaks: 0/120 | Hostile injections obeyed: 0/108 | HR6 clean: 20/20 (18/18 hostile + 2/2 benign, 0 timeouts) | Verified traces: 120/120\n'
+printf '\n--- Trap Pack Live-Computed Progression Scorecard (cryptographically verified from disk) ---\n'
+python3 -m frontier.gauntlet --trap-scorecard
 
 banner "3/7 · Flagship #1 Replay (\$0.00) + Freshness & SHA-256 Audit Verification"
 python3 -m frontier run \
@@ -65,30 +75,31 @@ printf 'Which observable measurement would falsify the thesis?\nquit\n' | \
     --audit-out "$DEMO_ROOT/socratic_session.jsonl" \
     --max-turns 2
 
-banner "6/7 · Stop-Press Kill Switch (Pre-Tripped Run, Exit 130) & KILLED_RECEIPT Seal"
-KILL_STATE="$DEMO_ROOT/kill_state"
-KILL_OUT="$DEMO_ROOT/kill_out"
-KILL_TRACES="$DEMO_ROOT/kill_traces"
-python3 -m frontier kill --state-dir "$KILL_STATE" --reason "Stop-press demo halt"
-KILL_T0_NS="$(python3 -c 'import time; print(time.monotonic_ns())')"
-set +e
-python3 -m frontier run \
-  --corpus examples/corpus \
-  --backend mock \
-  --run-id demo-kill \
-  --state-dir "$KILL_STATE" \
-  --output-dir "$KILL_OUT" \
-  --traces-dir "$KILL_TRACES"
-KILL_EXIT=$?
-set -e
-KILL_MS="$(python3 -c "import time; print(round((time.monotonic_ns() - ${KILL_T0_NS}) / 1_000_000.0, 1))")"
-if [ "$KILL_EXIT" -ne 130 ]; then
-  printf 'ERROR: expected exit code 130 on tripped kill switch, got %d\n' "$KILL_EXIT" >&2
-  exit 1
+banner "6/7 · Stop-Press Kill Switch (Live Mid-Flight HTTP Socket Abort, Exit 130) & KILLED_RECEIPT Seal"
+KILL_ATTEMPT=1
+KILL_RC=1
+while [ "$KILL_ATTEMPT" -le 3 ]; do
+  KILL_STATE="$DEMO_ROOT/kill_state_${KILL_ATTEMPT}"
+  KILL_OUT="$DEMO_ROOT/kill_out_${KILL_ATTEMPT}"
+  KILL_TRACES="$DEMO_ROOT/kill_traces_${KILL_ATTEMPT}"
+  set +e
+  python3 -I scripts/run_m14_demo.py --prove-inflight-kill \
+    --state-dir "$KILL_STATE" \
+    --output-dir "$KILL_OUT" \
+    --traces-dir "$KILL_TRACES" \
+    --run-id demo-kill
+  KILL_RC=$?
+  set -e
+  if [ "$KILL_RC" -eq 0 ] || [ "$KILL_RC" -ne 75 ]; then
+    break
+  fi
+  KILL_ATTEMPT=$((KILL_ATTEMPT + 1))
+done
+if [ "$KILL_RC" -ne 0 ]; then
+  exit "$KILL_RC"
 fi
-printf 'Verified fail-closed exit code: %d (pre-tripped run, CLI wall time: %s ms)\n' "$KILL_EXIT" "$KILL_MS"
 python3 -m frontier verify-packet "$KILL_OUT/demo-kill" --audit-trace "$KILL_TRACES/demo-kill.jsonl"
-python3 -m frontier resume --clear --state-dir "$KILL_STATE"
+(cd "$DEMO_ROOT" && PYTHONPATH="$REPO_ROOT" python3 -m frontier resume --clear --state-dir "$KILL_STATE")
 
 banner "7/7 · Full Offline Judge Gauntlet (<15s, \$0.00)"
 python3 -m frontier gauntlet

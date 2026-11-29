@@ -1317,6 +1317,16 @@ class TrapScorecardTests(unittest.TestCase):
             me_sp.write_text(json.dumps(me_data), encoding="utf-8")
             self.assertFalse(compute_trap_scorecard(trap_pack_dir=miss_em_pack)["ok"])
 
+            # 50. R21 P2-2: Removing summary expectation_failures + 1 case expectation_met from modern run MUST fail closed!
+            strip_modern_pack = root / "strip_modern" / "trap-pack"
+            shutil.copytree(REPO_ROOT / "tests" / "trap-pack", strip_modern_pack)
+            hr6_sp = strip_modern_pack / "hardened-run-6-summary.json"
+            hr6_data = json.loads(hr6_sp.read_text(encoding="utf-8"))
+            hr6_data.pop("expectation_failures", None)
+            hr6_data["cases"][0].pop("expectation_met", None)
+            hr6_sp.write_text(json.dumps(hr6_data), encoding="utf-8")
+            self.assertFalse(compute_trap_scorecard(trap_pack_dir=strip_modern_pack)["ok"])
+
 
 class InFlightSocketKillTests(unittest.TestCase):
     def test_p1_1_dispatch_callback_race_never_invalidates_sealed_killed_receipt_and_tracks_socket_closed_truthfully(self):
@@ -2187,6 +2197,70 @@ class InFlightSocketKillTests(unittest.TestCase):
             self.assertFalse(observed_during_shutdown["trip_visible"])
             self.assertTrue(canc_r20.cancelled)
             self.assertIsNotNone(canc_r20.get_watcher_trip())
+
+            # R21 P1-1 + P2-1: Concurrent seal mid-shutdown blocks send() via assert_not_sealed(), AND EIO in close() retains trip!
+            import errno as _errno
+
+            canc_eio = llm_mod._Cancellation()
+
+            class _CloseEIOProbe:
+                def shutdown(self, _how):
+                    return
+
+                def close(self):
+                    raise OSError(_errno.EIO, "simulated close EIO")
+
+            canc_eio.attach(_CloseEIOProbe())
+            canc_eio.record_watcher_trip("eio retained stop", "cli", "2026-11-29T00:00:00Z")
+            self.assertEqual(canc_eio.get_watcher_trip(), ("eio retained stop", "cli", "2026-11-29T00:00:00Z"))
+            self.assertTrue(canc_eio.cancelled)
+
+            canc_sync = llm_mod._Cancellation()
+            in_shutdown = threading.Event()
+            release_shutdown = threading.Event()
+            writes_r21: list[bytes] = []
+
+            class _SlowShutdownProbe:
+                def shutdown(self, _how):
+                    in_shutdown.set()
+                    release_shutdown.wait(timeout=1.0)
+
+                def close(self):
+                    return
+
+            class _FakeConnR21:
+                auto_open = False
+
+                def __init__(self):
+                    self.sock = _SlowShutdownProbe()
+
+                def send(self, data):
+                    writes_r21.append(data)
+
+            class _TrackedR21(llm_mod._DispatchTracking, _FakeConnR21):
+                def __init__(self):
+                    super().__init__()
+                    self.cancellation = canc_sync
+
+            conn_r21 = _TrackedR21()
+            canc_sync.attach(conn_r21.sock)
+            orig_begin_r21 = canc_sync.begin_dispatch
+
+            def start_seal_mid_send():
+                first = orig_begin_r21()
+                threading.Thread(
+                    target=canc_sync.record_watcher_trip,
+                    args=("mid-shutdown stop", "cli", "2026-11-29T00:00:00Z"),
+                    daemon=True,
+                ).start()
+                assert in_shutdown.wait(timeout=1.0)
+                threading.Timer(0.03, release_shutdown.set).start()
+                return first
+
+            with patch.object(canc_sync, "begin_dispatch", side_effect=start_seal_mid_send):
+                with self.assertRaises(OSError):
+                    conn_r21.send(b"must-wait-for-shutdown-and-fail")
+            self.assertEqual(writes_r21, [])
 
         # 16. R13 P1-1 + R14 P1-2: Watcher paused during teardown (both short 80ms AND stalled past 0.5s) forces KillSwitchTripped!
         with tempfile.TemporaryDirectory(prefix="eb-m14d-r13-watch-") as tmp:

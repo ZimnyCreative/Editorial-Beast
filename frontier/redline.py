@@ -1267,31 +1267,352 @@ def _relative_delta(old_val: Decimal, new_val: Decimal) -> Decimal:
     return abs(new_val - old_val) / abs(old_val)
 
 
+_SELF_PRIOR_SOURCE_NAME_RE = re.compile(
+    r"(?:standing_dissent|prior_dissent|prior_draft|prior_column|"
+    r"dissent_(?:polemicist|columnist|critic|explainer)|editorial_memory)",
+    re.I,
+)
+_SELF_PRIOR_TEXT_RE = re.compile(
+    r"(?:PRIVATE\s+DRAFT\s+[—-]\s+NOT\s+PUBLISHED|Editorial\s+Desk\s+Dissent|Standing\s+Dissent)",
+    re.I,
+)
+_MONTH_NAMES_RE = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+    r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+)
+_PRE_DATE_MONTH_RE = re.compile(rf"\b{_MONTH_NAMES_RE}\.?\s+$", re.I)
+_POST_DATE_MONTH_RE = re.compile(rf"^\s+{_MONTH_NAMES_RE}\.?\b", re.I)
+_PRE_LABEL_ID_RE = re.compile(
+    r"(?:\b(?:section|sec|table|figure|fig|chart|page|pg|p|line|rule|title|part|chapter|"
+    r"edition|phase|pass|stage|tier|note|release|docket|usdl|no|nr|item|exhibit|appendix)\b\.?\s*|"
+    r"[A-Za-z][A-Za-z0-9]*-|\[S|S0*|L)$",
+    re.I,
+)
+
+
+def _is_self_authored_prior_source(src: CorpusSource) -> bool:
+    """Detect self-authored prior desk drafts/dissents so they cannot ground numeric claims."""
+    if _SELF_PRIOR_SOURCE_NAME_RE.search(src.rel_path):
+        return True
+    head = (src.clean_text or "")[:600]
+    return bool(_SELF_PRIOR_TEXT_RE.search(head))
+
+
+_BRACKET_CITE_GROUP_RE = re.compile(r"\[((?:S\d{3,}(?::L\d+)?(?:\s*[,;]\s*)?)+)\]")
+_SINGLE_SOURCE_ID_RE = re.compile(r"\b(S\d{3,})\b")
+
+
+def _extract_cited_source_ids(text: str) -> set[str]:
+    """Extract all S00x IDs from both [S001] and multi-citation [S001, S003] / [S001; S003] brackets."""
+    ids: set[str] = set()
+    for m in _BRACKET_CITE_GROUP_RE.finditer(text):
+        ids.update(_SINGLE_SOURCE_ID_RE.findall(m.group(1)))
+    ids.update(_CITATION_ID_RE.findall(text))
+    return ids
+
+
+_COMPATIBLE_COUNT_UNITS = frozenset({"count", "job"})
+
+
+def _units_compatible(a: str, b: str) -> bool:
+    return a == b or (a in _COMPATIBLE_COUNT_UNITS and b in _COMPATIBLE_COUNT_UNITS)
+
+
+def _is_derived_arithmetic(
+    target: ExtractedNumber,
+    all_nums: list[ExtractedNumber],
+    prev_nums: list[ExtractedNumber] | None = None,
+) -> bool:
+    """Return True if target equals exact sum or difference of two other compatible-unit numbers."""
+    pool = [n for n in all_nums if n is not target and _units_compatible(n.unit, target.unit)]
+    if prev_nums:
+        pool.extend(n for n in prev_nums if _units_compatible(n.unit, target.unit))
+    if len(pool) < 2:
+        return False
+    t_val = target.value
+    t_abs = abs(t_val)
+    for i in range(len(pool)):
+        a = pool[i].value
+        for j in range(i + 1, len(pool)):
+            b = pool[j].value
+            candidates = (a + b, a - b, b - a, abs(a) + abs(b), abs(abs(a) - abs(b)))
+            if t_val in candidates or (target.sign >= 0 and t_abs in candidates):
+                return True
+    return False
+
+
+def _filter_alignment_numbers(text: str, nums: list[ExtractedNumber]) -> list[ExtractedNumber]:
+    """Filter calendar-day, clock-time, phone, citation-tag, and release-code tokens ONLY for numeric alignment."""
+    norm = _normalize_quotes(text)
+    out: list[ExtractedNumber] = []
+    for num in nums:
+        if num.unit != "count":
+            out.append(num)
+            continue
+        start, end = num.span
+        before = norm[max(0, start - 24) : start]
+        after = norm[end : min(len(norm), end + 24)]
+        raw_clean = num.raw.strip()
+
+        # Skip citation / line tags ([S003], S003:L11) and clock times (8:30, 10:00).
+        if re.search(r"\[S$", before) or re.match(r"^:\d{2}\b", after) or re.search(r"\d:$", before):
+            continue
+        # Skip phone numbers like (202) 691-5200 or 202-691-5200.
+        if (before.endswith("(") and re.match(r"^\)\s*\d{3}[-.\s]\d{4}\b", after)) or re.search(
+            r"\(\d{3}\)\s*$", before
+        ):
+            continue
+        # Skip ISO or slash dates (2026-11-06, 11/06/2026) and hyphenated document/docket IDs (USDL-26-1632, B-1).
+        if (before.endswith(("-", "/")) and re.search(r"[A-Za-z0-9][-/]$", before)) or (
+            after.startswith(("-", "/")) and re.match(r"^[-/]\d", after)
+        ):
+            continue
+        # Skip hyphenated duration/compound modifiers ("10-year", "30-day", "2-month", "3-part").
+        if re.match(r"^-(?:year|month|day|week|hour|minute|part|step|stage|point|tier|pass)s?\b", after, re.I):
+            continue
+        # Skip bare day-of-month integers adjacent to month names ("November 6", "6 November", "Oct. 2").
+        if (
+            "," not in raw_clean
+            and "." not in raw_clean
+            and num.sign >= 0
+            and Decimal(1) <= num.value <= Decimal(31)
+            and not raw_clean.startswith(("+", "-"))
+        ):
+            if _PRE_DATE_MONTH_RE.search(before) or _POST_DATE_MONTH_RE.search(after):
+                continue
+        # Skip structural label numbers ("Table 2", "Section 4", "Edition 2", "USDL-26-1632").
+        if not raw_clean.startswith(("+", "-")) and "," not in raw_clean and _PRE_LABEL_ID_RE.search(before):
+            continue
+        out.append(num)
+    return out
+
+
+def _portable_output_path(path: Path, anchor: Path | None = None) -> str:
+    """Return a clean repo/cwd/anchor-relative path string (never leaking /tmp/... absolute prefixes)."""
+    resolved = path.resolve()
+    repo_root = Path(__file__).resolve().parents[1]
+    for base in (repo_root, Path.cwd().resolve(), anchor.resolve().parent if anchor is not None else None):
+        if base is None:
+            continue
+        try:
+            rel = resolved.relative_to(base)
+            rel_str = rel.as_posix()
+            if not rel_str.startswith("/tmp/"):
+                return rel_str
+        except ValueError:
+            continue
+    return resolved.name
+
+
 def _check_numeric_alignment(
     sentences: list[DraftSentence],
     sources: list[CorpusSource],
 ) -> tuple[list[Finding], list[dict[str, Any]]]:
-    """Tier 2B: Compare same-unit numbers in draft sentences against top BM25 receipt quotes."""
-    quote_pool = _all_source_quotes(sources)
-    if not quote_pool:
-        return [], []
+    """Tier 2B: Compare same-unit numbers in draft sentences against external primary receipt quotes."""
+    self_sources = [s for s in sources if _is_self_authored_prior_source(s)]
+    self_source_ids = {s.source_id for s in self_sources}
+    self_nums_by_source: dict[str, set[tuple[str, Decimal]]] = {}
+    for s in self_sources:
+        vals: set[tuple[str, Decimal]] = set()
+        for q in s.quotes:
+            for sn in _filter_alignment_numbers(q.text, extract_numbers(q.text)):
+                vals.add((sn.unit, sn.value))
+                vals.add((sn.unit, abs(sn.value)))
+        self_nums_by_source[s.source_id] = vals
+    external_sources = [s for s in sources if s.source_id not in self_source_ids]
+    quote_pool = _all_source_quotes(external_sources)
     docs_tokens = [_bm25_tokens(q.text) for _, q in quote_pool]
+    docs_filtered_nums = [_filter_alignment_numbers(q.text, extract_numbers(q.text)) for _, q in quote_pool]
     findings: list[Finding] = []
     locked_claims: list[dict[str, Any]] = []
 
+    prev_line_no = -1
+    prev_verified_nums: list[ExtractedNumber] = []
     for sent in sentences:
-        nums = extract_numbers(sent.text)
+        nums = _filter_alignment_numbers(sent.text, extract_numbers(sent.text))
+        same_para_prev_verified = prev_verified_nums if sent.line_no == prev_line_no else []
+        if sent.line_no != prev_line_no:
+            prev_line_no = sent.line_no
+            prev_verified_nums = []
         if not nums:
             continue
         q_tokens = _bm25_tokens(sent.text)
         if not q_tokens:
             continue
+
+        cited_ids = _extract_cited_source_ids(sent.text)
+        if cited_ids and cited_ids.issubset(self_source_ids):
+            findings.append(
+                Finding(
+                    kind="SELF_CITATION_NUMERIC_EVIDENCE",
+                    severity="high",
+                    line_no=sent.line_no,
+                    excerpt=sent.text,
+                    message=(
+                        f"Numeric claim cites only self-authored prior draft/dissent "
+                        f"({', '.join(sorted(cited_ids))}) instead of an external primary source."
+                    ),
+                    suggestion="Cite the underlying primary filing or external source for numeric figures, not your own prior column.",
+                    details={"cited_self_sources": sorted(cited_ids), "numbers": [n.raw for n in nums]},
+                )
+            )
+            continue
+
+        if not quote_pool:
+            continue
+
+        external_cited_ids = cited_ids - self_source_ids
+        cited_self_ids = cited_ids & self_source_ids
         scores = bm25_rank(docs_tokens, q_tokens)
         ranked_indices = sorted(range(len(scores)), key=lambda idx: scores[idx], reverse=True)[:5]
-        if not ranked_indices or scores[ranked_indices[0]] <= 0.0:
+
+        if external_cited_ids:
+            norm_sent = _normalize_quotes(sent.text)
+            sent_low = sent.text.casefold()
+            has_prior_ref_cue = bool(
+                re.search(
+                    r"\b(?:earlier|prior|previous|last\s+month|staked|threshold|hurdle|bar|"
+                    r"argued|wrote|column|dissent|retract|retracted|cited|test|october\s+column)\b",
+                    sent_low,
+                )
+            )
+            is_future_falsifier_clause = bool(
+                re.match(r"^\s*if\b", sent_low)
+                and re.search(
+                    r"\b(?:subsequent|next|future|upcoming|cumulative|collapse|falsifier|threshold|hurdle)\b",
+                    sent_low,
+                )
+            )
+            # Pass 1: match all numbers that align directly with a cited external source quote.
+            sent_verified: list[ExtractedNumber] = []
+            unmatched_nums: list[tuple[ExtractedNumber, list[tuple[float, CorpusSource, VerifiedQuote, list[ExtractedNumber], set[str]]]]] = []
+            for num in nums:
+                start = num.span[0]
+                local_before = norm_sent[max(0, start - 36) : start].casefold()
+                has_explicit_sign = num.raw.lstrip().startswith(("+", "-"))
+                local_neg_desc = (not has_explicit_sign) and bool(
+                    re.search(
+                        r"\b(?:cut|down|downward|drop|dropped|decline|declined|minus|negative|"
+                        r"missing|subtract|subtracted|shortfall|deficit|loss|losses)\b",
+                        local_before,
+                    )
+                )
+                cited_exact: list[tuple[float, CorpusSource, VerifiedQuote, ExtractedNumber, set[str]]] = []
+                cited_qualifying: list[tuple[float, CorpusSource, VerifiedQuote, list[ExtractedNumber], set[str]]] = []
+                for idx, (src, vq) in enumerate(quote_pool):
+                    if vq.source_id not in external_cited_ids:
+                        continue
+                    src_nums = [sn for sn in docs_filtered_nums[idx] if _units_compatible(sn.unit, num.unit)]
+                    all_src_nums = docs_filtered_nums[idx]
+                    shared = _non_digit_context_tokens(set(q_tokens) & set(docs_tokens[idx]))
+                    exact_hits = [
+                        sn for sn in src_nums
+                        if sn.value == num.value or (local_neg_desc and num.sign >= 0 and sn.sign < 0 and abs(sn.value) == abs(num.value))
+                    ]
+                    if not exact_hits and len(shared) >= 2:
+                        for sn in all_src_nums:
+                            if num.unit == "%" and sn.unit == "count" and sn.value == num.value:
+                                exact_hits.append(sn)
+                            elif (
+                                _units_compatible(num.unit, "count")
+                                and sn.unit == "count"
+                                and abs(num.value) >= Decimal(1000)
+                                and sn.value * Decimal(1000) == num.value
+                                and "in thousands" in (src.clean_text or "").casefold()
+                            ):
+                                exact_hits.append(sn)
+                    if exact_hits and (len(shared) >= 1 or scores[idx] > 0.0):
+                        cited_exact.append((scores[idx], src, vq, exact_hits[0], shared))
+                    elif src_nums and scores[idx] > 0.0 and len(shared) >= 2:
+                        cited_qualifying.append((scores[idx], src, vq, src_nums, shared))
+
+                if cited_exact:
+                    cited_exact.sort(key=lambda item: (item[0], len(item[4])), reverse=True)
+                    _, _, best_vq, best_sn, best_shared = cited_exact[0]
+                    locked_val = best_sn.value if local_neg_desc and best_sn.sign < 0 else num.value
+                    locked_sign = best_sn.sign if local_neg_desc and best_sn.sign < 0 else num.sign
+                    locked_claims.append(
+                        {
+                            "line_no": sent.line_no,
+                            "sentence": sent.text,
+                            "sentence_sha256": sent.sentence_sha256,
+                            "source_id": best_vq.source_id,
+                            "source_sha256": best_vq.source_sha256,
+                            "line_start": best_vq.line_start,
+                            "line_end": best_vq.line_end,
+                            "source_quote": best_vq.text,
+                            "signed_value": str(locked_val),
+                            "unit": num.unit,
+                            "sign": locked_sign,
+                            "context_tokens": sorted(best_shared)[:10],
+                            "falsifier": _infer_falsifier(sent.text, num, best_vq),
+                            "matched_source_raw": best_sn.raw,
+                        }
+                    )
+                    sent_verified.append(num)
+                else:
+                    unmatched_nums.append((num, cited_qualifying))
+
+            # Also track explicitly-quoted prior-column threshold/historical figures as verified operands ONLY
+            # when the sentence carries explicit prior-reference/retraction cues.
+            prior_quoted_operands: list[ExtractedNumber] = []
+            still_unmatched: list[tuple[ExtractedNumber, list[tuple[float, CorpusSource, VerifiedQuote, list[ExtractedNumber], set[str]]]]] = []
+            for num, cited_qualifying in unmatched_nums:
+                if cited_self_ids and has_prior_ref_cue and any(
+                    (num.unit, num.value) in self_nums_by_source.get(sid, set())
+                    or (not num.raw.lstrip().startswith(("+", "-")) and (num.unit, abs(num.value)) in self_nums_by_source.get(sid, set()))
+                    for sid in cited_self_ids
+                ):
+                    prior_quoted_operands.append(num)
+                else:
+                    still_unmatched.append((num, cited_qualifying))
+
+            # Pass 2: check remaining unmatched figures; allow derived arithmetic ONLY when BOTH operands
+            # matched a verified external quote (or an explicitly-attributed prior-column threshold).
+            verified_operand_pool = sent_verified + prior_quoted_operands
+            for num, cited_qualifying in still_unmatched:
+                if _is_derived_arithmetic(num, verified_operand_pool, same_para_prev_verified):
+                    continue
+                if is_future_falsifier_clause:
+                    continue
+                if not cited_qualifying:
+                    continue
+                cited_qualifying.sort(key=lambda item: item[0], reverse=True)
+                _, _, top_vq, top_nums, _ = cited_qualifying[0]
+                src_num = min(top_nums, key=lambda sn: abs(sn.value - num.value))
+                sign_flip = num.sign != 0 and src_num.sign != 0 and num.sign != src_num.sign
+                if sign_flip or _relative_delta(src_num.value, num.value) >= Decimal("0.005"):
+                    findings.append(
+                        Finding(
+                            kind="NUMERIC_DRIFT",
+                            severity="high",
+                            line_no=sent.line_no,
+                            excerpt=sent.text,
+                            message=(
+                                f"Same-unit numeric drift ({'SIGN_FLIP: ' if sign_flip else ''}"
+                                f"draft '{num.raw}' [{num.value:f} {num.unit}] vs "
+                                f"[{top_vq.source_id}:L{top_vq.line_start}] '{src_num.raw}' [{src_num.value:f} {src_num.unit}])."
+                            ),
+                            suggestion=f'Reconcile figure with [{top_vq.source_id}:L{top_vq.line_start}]: "{top_vq.text}"',
+                            details={
+                                "draft_value": str(num.value),
+                                "source_value": str(src_num.value),
+                                "unit": num.unit,
+                                "sign_flip": sign_flip,
+                                "source_id": top_vq.source_id,
+                                "source_sha256": top_vq.source_sha256,
+                                "line_start": top_vq.line_start,
+                                "line_end": top_vq.line_end,
+                            },
+                        )
+                    )
+            prev_verified_nums = same_para_prev_verified + verified_operand_pool
             continue
 
         for num in nums:
+            # Uncited sentence: preserve strict top-BM25-quote-only check so lower-ranked coincidences cannot mask conflicts.
+            if not ranked_indices or scores[ranked_indices[0]] <= 0.0:
+                continue
             qualifying: list[tuple[float, CorpusSource, VerifiedQuote, list[ExtractedNumber], set[str]]] = []
             for idx in ranked_indices:
                 if scores[idx] <= 0.0:
@@ -1300,13 +1621,12 @@ def _check_numeric_alignment(
                 shared = _non_digit_context_tokens(set(q_tokens) & set(docs_tokens[idx]))
                 if len(shared) < 2:
                     continue
-                src_nums = [sn for sn in extract_numbers(vq.text) if sn.unit == num.unit]
+                src_nums = [sn for sn in docs_filtered_nums[idx] if sn.unit == num.unit]
                 if src_nums:
                     qualifying.append((scores[idx], src, vq, src_nums, shared))
             if not qualifying:
                 continue
 
-            # Inspect the highest-ranked qualifying quote first so a lower-ranked coincidence cannot mask a top conflict.
             top_score, top_src, top_vq, top_nums, top_shared = qualifying[0]
             exact_in_top = [sn for sn in top_nums if sn.value == num.value]
             if exact_in_top:
@@ -1687,6 +2007,423 @@ def detect_single_origin_collapse(
                     ),
                     suggestion="Treat these as one source in your copy and find an independent second verification.",
                     details={"paragraph": para_idx, "source_ids": known_cited, "origin": origin_label},
+                )
+            )
+    return findings
+
+
+_PHANTOM_ACTOR_RE = re.compile(
+    r"\b(minimalists?|maximalists?|bulls|bears|defenders|credit\s+desks?|rate-setters?|bondholders?|"
+    r"strategists?|hawks|doves|market\s+consensus|market\s+participants)\b",
+    re.I,
+)
+_ACTOR_STANCE_VERB_RE = re.compile(
+    r"\b(argu(?:e|es|ed|ing)|invok(?:e|es|ed|ing)|claim(?:s|ed|ing)?|treat(?:s|ed|ing)?|"
+    r"pric(?:e|es|ed|ing)|celebrat(?:e|es|ed|ing)|dismiss(?:es|ed|ing)?|watched|"
+    r"contend(?:s|ed|ing)?|insist(?:s|ed|ing)?|warn(?:s|ed|ing)?|conclud(?:e|es|ed|ing)|"
+    r"add(?:s|ed)?\s+a\b)\b",
+    re.I,
+)
+_SHARED_PLURAL_ACTOR_RE = re.compile(
+    r"\b(commentators|analysts|critics|economists|supporters|observers|bulls|strategists|pundits)\b",
+    re.I,
+)
+_SPLICED_COORD_RE = re.compile(
+    r"\band\s+(?:rendered|concluded|declared|argued|claimed|warned|stated|wrote|delivered)\b",
+    re.I,
+)
+_DIRECT_QUOTE_WITH_CITE_RE = re.compile(r'["“][^"”]{15,}["”]\s*\[(S\d{3,4}(?:\s*,\s*S\d{3,4})*)\]')
+_MONTH_INDEX_MAP: dict[str, int] = {
+    "January": 1, "February": 2, "March": 3, "April": 4, "May": 5, "June": 6,
+    "July": 7, "August": 8, "September": 9, "October": 10, "November": 11, "December": 12,
+}
+_INDEX_MONTH_NAME: dict[int, str] = {v: k for k, v in _MONTH_INDEX_MAP.items()}
+_CAP_DATED_MONTH_RE = re.compile(
+    r"\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+"
+    r"(?:3[01]|[12]\d|[1-9])(?:st|nd|rd|th)?(?![\w%‰]|[,.]\d)"
+)
+_CAP_MONTH_YEAR_RE = re.compile(
+    r"\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(20\d{2})\b"
+)
+_NEG_MISSING_PHRASE_RE = re.compile(
+    r"\b(?:sit|sits|sitting|remain|remains|are|were)\s+missing\b|\bmissing\s+from\s+the\b",
+    re.I,
+)
+_SUBSET_VS_FORECAST_RE = re.compile(
+    r"\b(private(?:-sector)?|core|public(?:-sector)?|manufacturing|services)\b[^.;]{0,75}\bagainst\b"
+    r"[^.;]{0,60}\b(expectation|expectations|consensus|forecast|forecasts|estimate|estimates)\b",
+    re.I,
+)
+_WINDOW_TEST_CUE_RE = re.compile(
+    r"\b(?:if\s+the|would\s+be\s+falsified|reconcil\w*|vindicated|wait(?:s|ing)?\s+(?:in\s+the|until))\b",
+    re.I,
+)
+_BENCHMARK_MONTH_RE = re.compile(
+    r"(?:benchmark|audit|baseline)[^.;]{0,60}\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(20\d{2})\b"
+    r"|\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(20\d{2})\b[^.;]{0,45}(?:benchmark|audit|baseline)",
+    re.I,
+)
+_LATER_RANGE_RE = re.compile(
+    r"\b(January|February|March|April|May|June|July|August|September|October|November|December)"
+    r"\s+(?:through|to|-)\s+"
+    r"(January|February|March|April|May|June|July|August|September|October|November|December)\s+(20\d{2})\b",
+    re.I,
+)
+_QUARTER_WINDOW_RE = re.compile(
+    r"\b(?:Q([1-4])(?:[-–]Q([1-4]))?|(?:third|fourth)\s+and\s+(?:fourth|third)\s+quarters?\s+of)\s*(20\d{2})\b",
+    re.I,
+)
+
+
+def _actor_stem(raw_actor: str) -> str:
+    low = " ".join(raw_actor.casefold().split())
+    if low.endswith("s") and len(low) > 4 and not low.endswith("ss"):
+        return low[:-1]
+    return low
+
+
+def detect_phantom_actor_attribution(
+    sentences: list[DraftSentence],
+    sources: list[CorpusSource],
+) -> list[Finding]:
+    """Flag sentences attributing a named ideological camp or market actor to cited sources that never mention it."""
+    if not sources:
+        return []
+    src_by_id = {src.source_id: src for src in sources}
+    findings: list[Finding] = []
+    for sent in sentences:
+        if sent.text.startswith("PRIVATE DRAFT") or sent.text.startswith("#"):
+            continue
+        cited = [sid for sid in dict.fromkeys(_CITATION_ID_RE.findall(sent.text)) if sid in src_by_id]
+        if not cited:
+            continue
+        if not _ACTOR_STANCE_VERB_RE.search(sent.text):
+            continue
+        actor_matches = list(_PHANTOM_ACTOR_RE.finditer(sent.text))
+        if not actor_matches:
+            continue
+        for am in actor_matches:
+            actor_raw = am.group(1)
+            stem = _actor_stem(actor_raw)
+            if any(stem in src_by_id[sid].clean_text.casefold() for sid in cited):
+                continue
+            findings.append(
+                Finding(
+                    kind="PHANTOM_ACTOR_ATTRIBUTION",
+                    severity="medium",
+                    line_no=sent.line_no,
+                    excerpt=sent.text[:220],
+                    message=(
+                        f"Attributed stance/reaction by '{actor_raw}' to {', '.join(cited)}, "
+                        "but none of those cited sources mention that actor or group."
+                    ),
+                    suggestion=(
+                        "Remove unnamed camp labels or unverified market reactions cited to statistical filings; "
+                        "state the argument directly as an inference or attribute it only to a source that names the actor."
+                    ),
+                    details={"actor": actor_raw, "cited_source_ids": cited},
+                )
+            )
+            break
+    return findings
+
+
+def detect_spliced_source_attribution(sentences: list[DraftSentence]) -> list[Finding]:
+    """Flag sentences splicing a figure cited to [S00A] with a direct quote cited to [S00B] under one generic subject."""
+    findings: list[Finding] = []
+    for sent in sentences:
+        if sent.text.startswith("PRIVATE DRAFT") or sent.text.startswith("#"):
+            continue
+        qm = _DIRECT_QUOTE_WITH_CITE_RE.search(sent.text)
+        if not qm:
+            continue
+        quote_sids = set(_CITATION_ID_RE.findall(f"[{qm.group(1)}]"))
+        prefix = sent.text[: qm.start()]
+        prefix_sids = set(_CITATION_ID_RE.findall(prefix))
+        if not prefix_sids or not quote_sids or (prefix_sids & quote_sids):
+            continue
+        if _SHARED_PLURAL_ACTOR_RE.search(prefix) or _SPLICED_COORD_RE.search(prefix):
+            findings.append(
+                Finding(
+                    kind="SPLICED_SOURCE_ATTRIBUTION",
+                    severity="medium",
+                    line_no=sent.line_no,
+                    excerpt=sent.text[:220],
+                    message=(
+                        f"Sentence splices a claim from {', '.join(sorted(prefix_sids))} with a direct quotation "
+                        f"from {', '.join(sorted(quote_sids))} under a shared subject/clause."
+                    ),
+                    suggestion=(
+                        "Separate each source into its own clause or sentence and name each speaker or publication "
+                        "explicitly so quote referents stay unambiguous."
+                    ),
+                    details={
+                        "prefix_source_ids": sorted(prefix_sids),
+                        "quote_source_ids": sorted(quote_sids),
+                    },
+                )
+            )
+    return findings
+
+
+def detect_omitted_intermediate_edition(sentences: list[DraftSentence]) -> list[Finding]:
+    """Flag 'consecutive' edition/release claims whose named dated months skip an intermediate month."""
+    by_para: dict[int, list[DraftSentence]] = {}
+    for sent in sentences:
+        by_para.setdefault(sent.paragraph_index, []).append(sent)
+
+    findings: list[Finding] = []
+    for para_sents in by_para.values():
+        para_text = " ".join(s.text for s in para_sents)
+        has_consec = bool(re.search(r"\bconsecutive\s+(?:releases?|editions?|reports?|months?|prints?|filings?)\b", para_text, re.I))
+        has_sum_net = bool(re.search(r"\b(?:summed\s+to|cumulative\s+(?:net|total|revision)|net\s+[+-]?\d[\d,]*)\b", para_text, re.I))
+        if not (has_consec or has_sum_net):
+            continue
+        consec_sent = next(
+            (
+                s for s in para_sents
+                if re.search(
+                    r"\b(?:consecutive\s+(?:releases?|editions?|reports?|months?|prints?|filings?)|summed\s+to|net\s+[+-]?\d[\d,]*)\b",
+                    s.text,
+                    re.I,
+                )
+            ),
+            para_sents[0],
+        )
+        # Collect dated release months in this paragraph (e.g., "August 7", "October 2", "November 6").
+        dated_months = sorted({_MONTH_INDEX_MAP[m.group(1)] for m in _CAP_DATED_MONTH_RE.finditer(para_text)})
+        if len(dated_months) < 3:
+            continue
+        # Check circular contiguity of the month indices (1..12).
+        k = len(dated_months)
+        gaps = [((dated_months[(i + 1) % k] - dated_months[i]) % 12) for i in range(k)]
+        max_gap_idx = gaps.index(max(gaps))
+        internal_gaps = [g for idx, g in enumerate(gaps) if idx != max_gap_idx]
+        if any(g > 1 for g in internal_gaps):
+            skipped: list[str] = []
+            for idx, g in enumerate(gaps):
+                if idx == max_gap_idx or g <= 1:
+                    continue
+                cur = dated_months[idx]
+                for step in range(1, g):
+                    skipped.append(_INDEX_MONTH_NAME[((cur - 1 + step) % 12) + 1])
+            label = "calls releases 'consecutive'" if has_consec else "sums a cumulative/net tally across dated releases"
+            findings.append(
+                Finding(
+                    kind="OMITTED_INTERMEDIATE_EDITION",
+                    severity="high",
+                    line_no=consec_sent.line_no,
+                    excerpt=consec_sent.text[:220],
+                    message=(
+                        f"Paragraph {label} across "
+                        f"{', '.join(_INDEX_MONTH_NAME[m] for m in dated_months)}, "
+                        f"omitting intermediate month(s): {', '.join(skipped)}."
+                    ),
+                    suggestion=(
+                        "Include every intermediate dated edition in the sequence (or drop the selective cumulative sum "
+                        "and 'consecutive' label so no intervening release is elided)."
+                    ),
+                    details={"named_months": [_INDEX_MONTH_NAME[m] for m in dated_months], "skipped_months": skipped},
+                )
+            )
+    return findings
+
+
+def detect_scope_or_window_mismatch(
+    sentences: list[DraftSentence],
+    sources: list[CorpusSource],
+) -> list[Finding]:
+    """Flag subset-vs-aggregate forecast comparisons, negative-revision 'missing' phrasing, and benchmark window mismatches."""
+    src_by_id = {src.source_id: src for src in sources}
+    findings: list[Finding] = []
+    for sent in sentences:
+        if sent.text.startswith("PRIVATE DRAFT") or sent.text.startswith("#"):
+            continue
+        # (a) Negative revision phrased as "missing" units
+        if _NEG_MISSING_PHRASE_RE.search(sent.text) and (
+            re.search(r"-\d[\d,]*", sent.text)
+            or re.search(
+                r"\b(?:benchmark|baseline|downward\s+revision|overcount|preliminary\s+revision)\b",
+                sent.text,
+                re.I,
+            )
+        ):
+            findings.append(
+                Finding(
+                    kind="SCOPE_OR_WINDOW_MISMATCH",
+                    severity="medium",
+                    line_no=sent.line_no,
+                    excerpt=sent.text[:220],
+                    message="Phrased a negative/downward benchmark revision as units 'missing', reversing direction (negative universe-minus-sample means sample overcount).",
+                    suggestion="Describe a negative revision as a preliminary downward revision or sample overcount rather than uncounted/missing units.",
+                    details={"subtype": "negative_revision_missing_phrasing"},
+                )
+            )
+
+        # (b) Subset count directly compared against an aggregate/total forecast in cited source
+        sm = _SUBSET_VS_FORECAST_RE.search(sent.text)
+        if sm and sources:
+            subset_word = sm.group(1).casefold().split("-")[0]
+            cited = [sid for sid in dict.fromkeys(_CITATION_ID_RE.findall(sent.text)) if sid in src_by_id]
+            for sid in cited:
+                src_text = src_by_id[sid].clean_text
+                for fc_m in re.finditer(r"\b(?:expectation|expectations|consensus|forecast|forecasts)\b", src_text, re.I):
+                    window = src_text[max(0, fc_m.start() - 120) : min(len(src_text), fc_m.end() + 120)].casefold()
+                    if subset_word not in window and any(agg in window for agg in ("total", "nonfarm", "headline", "overall", "payroll")):
+                        findings.append(
+                            Finding(
+                                kind="SCOPE_OR_WINDOW_MISMATCH",
+                                severity="medium",
+                                line_no=sent.line_no,
+                                excerpt=sent.text[:220],
+                                message=(
+                                    f"Compared a '{sm.group(1)}' subset figure directly against a forecast/consensus "
+                                    f"cited to {sid}, whose forecast refers to total/headline figures."
+                                ),
+                                suggestion="Compare headline total figures to headline forecasts, and keep subset figures in their own scope.",
+                                details={"subtype": "subset_vs_aggregate_forecast", "subset": sm.group(1), "source_id": sid},
+                            )
+                        )
+                        break
+
+        # (c) Earlier-window benchmark/audit used to test/reconcile a later reference window
+        if _WINDOW_TEST_CUE_RE.search(sent.text):
+            bm = _BENCHMARK_MONTH_RE.search(sent.text)
+            if bm:
+                b_month_name = (bm.group(1) or bm.group(3) or "").capitalize()
+                b_year = int(bm.group(2) or bm.group(4))
+                b_idx = _MONTH_INDEX_MAP.get(b_month_name, 0)
+                rm = _LATER_RANGE_RE.search(sent.text)
+                if b_idx and rm:
+                    r_start = _MONTH_INDEX_MAP.get(rm.group(1).capitalize(), 0)
+                    r_year = int(rm.group(3))
+                    if (r_year * 12 + r_start) - (b_year * 12 + b_idx) >= 3:
+                        findings.append(
+                            Finding(
+                                kind="SCOPE_OR_WINDOW_MISMATCH",
+                                severity="medium",
+                                line_no=sent.line_no,
+                                excerpt=sent.text[:220],
+                                message=(
+                                    f"Paired a {b_month_name} {b_year} benchmark/audit with a test of "
+                                    f"{rm.group(1)}–{rm.group(2)} {r_year} gains, even though the {b_month_name} {b_year} window closed earlier."
+                                ),
+                                suggestion=(
+                                    "Align your falsifier strictly to data covering the exact reference months under debate; "
+                                    "do not bundle an earlier-period benchmark into a test of later months."
+                                ),
+                                details={"subtype": "benchmark_window_mismatch", "benchmark": f"{b_month_name} {b_year}"},
+                            )
+                        )
+
+        # (d) Single monthly release claimed to finalize two different reference months simultaneously
+        if re.search(
+            r"\b(?:in|with)\s+the\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+20\d{2}\b[^.;]{0,50}\brelease\b"
+            r"[^.;]{0,40}\bboth\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+and\s+"
+            r"(?:January|February|March|April|May|June|July|August|September|October|November|December)\b[^.;]{0,60}\b(?:second|final)\b",
+            sent.text,
+            re.I,
+        ):
+            findings.append(
+                Finding(
+                    kind="SCOPE_OR_WINDOW_MISMATCH",
+                    severity="high",
+                    line_no=sent.line_no,
+                    excerpt=sent.text[:220],
+                    message="Claimed a single monthly release finalizes two different reference months at once; under a two-revision schedule, adjacent months finalize across two sequential releases.",
+                    suggestion="Name each periodic release and its corresponding reference period separately; never claim one release finalizes two different reference periods simultaneously.",
+                    details={"subtype": "single_release_double_finalization"},
+                )
+            )
+
+        # (e) Conflating active-sample frame coverage percentage with initial-release response completeness
+        if re.search(r"\bincomplete\s+\d+(?:\.\d+)?\s*(?:percent|%)\s+(?:active\s+)?sample\b", sent.text, re.I):
+            findings.append(
+                Finding(
+                    kind="SCOPE_OR_WINDOW_MISMATCH",
+                    severity="medium",
+                    line_no=sent.line_no,
+                    excerpt=sent.text[:220],
+                    message="Conflated survey sampling-frame coverage (% of universe in the active panel) with first-print response completeness.",
+                    suggestion="Distinguish active-sample universe coverage from initial-release response receipts (late vs on-time survey returns).",
+                    details={"subtype": "frame_coverage_vs_completeness"},
+                )
+            )
+    return findings
+
+
+def detect_overloaded_opening_and_cadence(sentences: list[DraftSentence]) -> list[Finding]:
+    """Flag overloaded >44-word/4-figure openings, >65-word cram sentences, and monotonous cadence lacking blade sentences."""
+    body_sents: list[DraftSentence] = []
+    for sent in sentences:
+        txt = sent.text.strip()
+        if not txt or txt.startswith("PRIVATE DRAFT") or txt.startswith("#"):
+            continue
+        if re.match(r"^[-+*]\s+\[S\d{3,4}\]", txt) or "SHA-256" in txt:
+            continue
+        body_sents.append(sent)
+    if not body_sents:
+        return []
+
+    findings: list[Finding] = []
+    # Distinguish deck (1-sentence para before multi-sentence body) from opening body sentence.
+    by_para: dict[int, list[DraftSentence]] = {}
+    for s in body_sents:
+        by_para.setdefault(s.paragraph_index, []).append(s)
+    para_keys = sorted(by_para)
+    opening_sent = by_para[para_keys[1]][0] if (len(para_keys) >= 3 and len(by_para[para_keys[0]]) == 1) else body_sents[0]
+
+    open_words = len(re.findall(r"\b\w+\b", opening_sent.text))
+    open_nums = extract_numbers(opening_sent.text)
+    if open_words > 48 or (open_words > 36 and len(open_nums) >= 4):
+        findings.append(
+            Finding(
+                kind="OVERLOADED_OPENING_CADENCE",
+                severity="medium",
+                line_no=opening_sent.line_no,
+                excerpt=opening_sent.text[:220],
+                message=(
+                    f"Overloaded opening sentence ({open_words} words, {len(open_nums)} numeric figures) "
+                    "buries the lead and obscures the core argument."
+                ),
+                suggestion=(
+                    "Split the opening into two crisp sentences under 30 words each; "
+                    "on a retraction, lead immediately with the withdrawal before detailing figures."
+                ),
+                details={"subtype": "overloaded_opening", "word_count": open_words, "number_count": len(open_nums)},
+            )
+        )
+
+    for s in body_sents:
+        if s is opening_sent:
+            continue
+        wc = len(re.findall(r"\b\w+\b", s.text))
+        if wc > 68:
+            findings.append(
+                Finding(
+                    kind="OVERLOADED_OPENING_CADENCE",
+                    severity="medium",
+                    line_no=s.line_no,
+                    excerpt=s.text[:220],
+                    message=f"Overloaded cram sentence ({wc} words) reduces print clarity and analytical propulsion.",
+                    suggestion="Break into two crisp sentences and follow dense analytical clauses with a short landing sentence under 14 words.",
+                    details={"subtype": "cram_sentence", "word_count": wc},
+                )
+            )
+
+    if len(body_sents) >= 6:
+        long_cnt = sum(1 for s in body_sents if len(re.findall(r"\b\w+\b", s.text)) >= 32)
+        blade_cnt = sum(1 for s in body_sents if len(re.findall(r"\b\w+\b", s.text)) <= 14)
+        if long_cnt >= 3 and blade_cnt == 0:
+            findings.append(
+                Finding(
+                    kind="OVERLOADED_OPENING_CADENCE",
+                    severity="medium",
+                    line_no=body_sents[-1].line_no,
+                    excerpt=body_sents[-1].text[:220],
+                    message=f"Monotonous cadence: {long_cnt} dense sentences (>=32 words) with zero short blade sentences (<=14 words).",
+                    suggestion="Vary sentence rhythm by landing dense analytical clauses on crisp blade sentences under 14 words.",
+                    details={"subtype": "missing_blade_sentences", "long_count": long_cnt},
                 )
             )
     return findings
@@ -2245,6 +2982,9 @@ def run_redline(
     findings.extend(detect_scope_hinges(sentences))
     findings.extend(detect_meta_narration(effective_text))
     findings.extend(detect_prose_craft_tells(sentences))
+    findings.extend(detect_spliced_source_attribution(sentences))
+    findings.extend(detect_omitted_intermediate_edition(sentences))
+    findings.extend(detect_overloaded_opening_and_cadence(sentences))
 
     tier = 1
     verified_quotes: list[dict[str, Any]] = []
@@ -2281,11 +3021,15 @@ def run_redline(
             locked_claims,
             effective_text,
         )
+        phantom_findings = detect_phantom_actor_attribution(sentences, eligible_sources)
+        scope_win_findings = detect_scope_or_window_mismatch(sentences, eligible_sources)
         findings.extend(q_findings)
         findings.extend(n_findings)
         findings.extend(soc_findings)
         findings.extend(sched_findings)
         findings.extend(unsourced_num_findings)
+        findings.extend(phantom_findings)
+        findings.extend(scope_win_findings)
         top_counter = find_top_uncited_counter_evidence(effective_text, sentences, eligible_sources)
 
     ignore_set = set(ignore_lines)
@@ -2359,7 +3103,7 @@ def run_redline(
             verified_quotes=verified_quotes,
         )
         atomic_write(safe_lock, (json.dumps(lock_doc, indent=2, sort_keys=True) + "\n").encode("utf-8"))
-        lock_written = str(safe_lock)
+        lock_written = _portable_output_path(safe_lock, resolved_draft)
         lock_head_sha = lock_doc["lock_head_sha256"]
         lock_seal_sha = lock_doc["lock_seal_sha256"]
 
@@ -2398,7 +3142,7 @@ def run_redline(
     if safe_html is not None:
         html_doc = render_redline_html(report, effective_text)
         atomic_write(safe_html, html_doc.encode("utf-8"))
-        report["html_path"] = str(safe_html)
+        report["html_path"] = _portable_output_path(safe_html, resolved_draft)
 
     return report
 

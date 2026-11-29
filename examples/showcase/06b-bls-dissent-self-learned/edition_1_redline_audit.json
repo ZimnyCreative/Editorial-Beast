@@ -1,0 +1,320 @@
+{
+  "active_learned_guardrails": "",
+  "auto_revision_required": false,
+  "cost_usd": 0.0,
+  "draft_guardrail_findings": [],
+  "draft_guardrail_status": "CLEAN",
+  "draft_name": "draft.md",
+  "draft_sha256": "5eb8696a3e9c761ddada6608f6a9b32ac4ce720fd366b30659a4fb385c903326",
+  "finding_counts": {
+    "NUMERIC_DRIFT": 1,
+    "OMITTED_INTERMEDIATE_EDITION": 1,
+    "OVERLOADED_OPENING_CADENCE": 4,
+    "PHANTOM_ACTOR_ATTRIBUTION": 3,
+    "RHYTHM_MONOTONY": 2,
+    "SCOPE_OR_WINDOW_MISMATCH": 3,
+    "SELF_CITATION_NUMERIC_EVIDENCE": 1,
+    "SPLICED_SOURCE_ATTRIBUTION": 1
+  },
+  "findings": [
+    {
+      "details": {
+        "number_count": 7,
+        "subtype": "overloaded_opening",
+        "word_count": 97
+      },
+      "excerpt": "Families budgeting paychecks and credit desks pricing wage durability watched post-report market consensus write its victory lap on November 6, 2026, after the U.S. Bureau of Labor Statistics' October 2026 Employment Sit",
+      "kind": "OVERLOADED_OPENING_CADENCE",
+      "line_no": 7,
+      "message": "Overloaded opening sentence (97 words, 7 numeric figures) buries the lead and obscures the core argument.",
+      "severity": "medium",
+      "suggestion": "Split the opening into two crisp sentences under 30 words each; on a retraction, lead immediately with the withdrawal before detailing figures."
+    },
+    {
+      "details": {
+        "actor": "credit desks",
+        "cited_source_ids": [
+          "S003",
+          "S005",
+          "S006"
+        ]
+      },
+      "excerpt": "Families budgeting paychecks and credit desks pricing wage durability watched post-report market consensus write its victory lap on November 6, 2026, after the U.S. Bureau of Labor Statistics' October 2026 Employment Sit",
+      "kind": "PHANTOM_ACTOR_ATTRIBUTION",
+      "line_no": 7,
+      "message": "Attributed stance/reaction by 'credit desks' to S003, S005, S006, but none of those cited sources mention that actor or group.",
+      "severity": "medium",
+      "suggestion": "Remove unnamed camp labels or unverified market reactions cited to statistical filings; state the argument directly as an inference or attribute it only to a source that names the actor."
+    },
+    {
+      "details": {
+        "actor": "minimalists",
+        "cited_source_ids": [
+          "S002"
+        ]
+      },
+      "excerpt": "Strict benchmark minimalists add a tidy corollary, arguing that invoking the preliminary March 2026 benchmark revision of -79,000 (-0.1 percent) for total nonfarm employment\u2014half the 0.2 percent absolute average over the",
+      "kind": "PHANTOM_ACTOR_ATTRIBUTION",
+      "line_no": 7,
+      "message": "Attributed stance/reaction by 'minimalists' to S002, but none of those cited sources mention that actor or group.",
+      "severity": "medium",
+      "suggestion": "Remove unnamed camp labels or unverified market reactions cited to statistical filings; state the argument directly as an inference or attribute it only to a source that names the actor."
+    },
+    {
+      "details": {
+        "source_id": "S005",
+        "subset": "private-sector",
+        "subtype": "subset_vs_aggregate_forecast"
+      },
+      "excerpt": "Families budgeting paychecks and credit desks pricing wage durability watched post-report market consensus write its victory lap on November 6, 2026, after the U.S. Bureau of Labor Statistics' October 2026 Employment Sit",
+      "kind": "SCOPE_OR_WINDOW_MISMATCH",
+      "line_no": 7,
+      "message": "Compared a 'private-sector' subset figure directly against a forecast/consensus cited to S005, whose forecast refers to total/headline figures.",
+      "severity": "medium",
+      "suggestion": "Compare headline total figures to headline forecasts, and keep subset figures in their own scope."
+    },
+    {
+      "details": {
+        "source_id": "S006",
+        "subset": "private-sector",
+        "subtype": "subset_vs_aggregate_forecast"
+      },
+      "excerpt": "Families budgeting paychecks and credit desks pricing wage durability watched post-report market consensus write its victory lap on November 6, 2026, after the U.S. Bureau of Labor Statistics' October 2026 Employment Sit",
+      "kind": "SCOPE_OR_WINDOW_MISMATCH",
+      "line_no": 7,
+      "message": "Compared a 'private-sector' subset figure directly against a forecast/consensus cited to S006, whose forecast refers to total/headline figures.",
+      "severity": "medium",
+      "suggestion": "Compare headline total figures to headline forecasts, and keep subset figures in their own scope."
+    },
+    {
+      "details": {
+        "prefix_source_ids": [
+          "S006"
+        ],
+        "quote_source_ids": [
+          "S005"
+        ]
+      },
+      "excerpt": "Commentators tallying that 165,000 October print alongside the 84,000 in prior-month adjustments celebrated a 249,000 net addition [S006] and rendered an unqualified verdict: \"All three of these estimates now indicate si",
+      "kind": "SPLICED_SOURCE_ATTRIBUTION",
+      "line_no": 7,
+      "message": "Sentence splices a claim from S006 with a direct quotation from S005 under a shared subject/clause.",
+      "severity": "medium",
+      "suggestion": "Separate each source into its own clause or sentence and name each speaker or publication explicitly so quote referents stay unambiguous."
+    },
+    {
+      "details": {
+        "named_months": [
+          "August",
+          "October",
+          "November"
+        ],
+        "skipped_months": [
+          "September"
+        ]
+      },
+      "excerpt": "Late-filing respondents in the Current Employment Statistics sample do not systematically subtract jobs; across those three consecutive releases covering May through September, their revisions swung down by 103,000, down",
+      "kind": "OMITTED_INTERMEDIATE_EDITION",
+      "line_no": 9,
+      "message": "Paragraph calls releases 'consecutive' across August, October, November, omitting intermediate month(s): September.",
+      "severity": "high",
+      "suggestion": "Include every intermediate dated edition in the sequence (or drop the selective cumulative sum and 'consecutive' label so no intervening release is elided)."
+    },
+    {
+      "details": {
+        "subtype": "cram_sentence",
+        "word_count": 106
+      },
+      "excerpt": "In October, I argued here that the bureau's plus-or-minus 122,000 single-month sampling band [S001] could not absolve late-arriving establishment reports after the August 7, 2026 release excised 103,000 jobs from May and",
+      "kind": "OVERLOADED_OPENING_CADENCE",
+      "line_no": 9,
+      "message": "Overloaded cram sentence (106 words) reduces print clarity and analytical propulsion.",
+      "severity": "medium",
+      "suggestion": "Break into two crisp sentences and follow dense analytical clauses with a short landing sentence under 14 words."
+    },
+    {
+      "details": {
+        "consecutive_long_sentences": 3,
+        "paragraph": 3
+      },
+      "excerpt": "On November 6, 2026, the October Employment Situation release broke my thesis in half, revising August up by 53,000, from +133,000 to +186,0",
+      "kind": "RHYTHM_MONOTONY",
+      "line_no": 9,
+      "message": "Paragraph 3 has >=3 consecutive sentences over 30 words; vary sentence length with a crisp short sentence (<=10 words).",
+      "severity": "low",
+      "suggestion": "Break one long sentence into two and insert a punchy <=10-word beat."
+    },
+    {
+      "details": {
+        "cited_self_sources": [
+          "S004"
+        ],
+        "numbers": [
+          "+122,000",
+          "30,000"
+        ]
+      },
+      "excerpt": "I staked that entire directional drift claim on a two-part test in the next Employment Situation release: if August held at or above +122,000 on its second and final monthly sample pass and September rose by at least 30,000, the case for systematic late-reporting erosion would collapse [S004].",
+      "kind": "SELF_CITATION_NUMERIC_EVIDENCE",
+      "line_no": 9,
+      "message": "Numeric claim cites only self-authored prior draft/dissent (S004) instead of an external primary source.",
+      "severity": "high",
+      "suggestion": "Cite the underlying primary filing or external source for numeric figures, not your own prior column."
+    },
+    {
+      "details": {
+        "draft_value": "178000",
+        "line_end": 8,
+        "line_start": 1,
+        "sign_flip": true,
+        "source_id": "S002",
+        "source_sha256": "1a6c46a546e4affe7e47981b651b953cb790b3a6130831fda98889b5ac390c6c",
+        "source_value": "-79000",
+        "unit": "count"
+      },
+      "excerpt": "Minimalists invoke the 0.2 percent 10-year absolute average nonfarm revision to dismiss that gap [S002], yet their own rule treats unadjusted survey levels as settled truth while 178,000 private-sector jobs sit missing from the March 2026 baseline [S002].",
+      "kind": "NUMERIC_DRIFT",
+      "line_no": 11,
+      "message": "Same-unit numeric drift (SIGN_FLIP: draft '178,000' [178000 count] vs [S002:L1] '-79,000' [-79000 count]).",
+      "severity": "high",
+      "suggestion": "Reconcile figure with [S002:L1]: \"For release 10:00 a.m. (ET) Friday, August 28, 2026 USDL- 26-1425 Technical information: (202) 691-6555 \u2022 cesinfo@bls.gov \u2022 www.bls.gov/ces Media contact: (202) 691-5902 \u2022 PressOffice@bls.gov CURRENT EMPLOYMENT STATISTICS PRELIMINARY BENCHMARK (NATIONAL) \u2013 MARCH 2026 The preliminary estimate of the Current Employment Statistics (CES) national benchmark revision to total nonfarm employment for March 2026 was -79,000 (-0.1 percent), the U.S. Bureau of Labor Statistics reported today.\""
+    },
+    {
+      "details": {
+        "subtype": "cram_sentence",
+        "word_count": 71
+      },
+      "excerpt": "More importantly, examine the August 28, 2026 Current Employment Statistics Preliminary Benchmark (National) \u2013 March 2026 release, which compared not seasonally adjusted March 2026 sample estimates against universe count",
+      "kind": "OVERLOADED_OPENING_CADENCE",
+      "line_no": 11,
+      "message": "Overloaded cram sentence (71 words) reduces print clarity and analytical propulsion.",
+      "severity": "medium",
+      "suggestion": "Break into two crisp sentences and follow dense analytical clauses with a short landing sentence under 14 words."
+    },
+    {
+      "details": {
+        "actor": "Minimalists",
+        "cited_source_ids": [
+          "S002"
+        ]
+      },
+      "excerpt": "Minimalists invoke the 0.2 percent 10-year absolute average nonfarm revision to dismiss that gap [S002], yet their own rule treats unadjusted survey levels as settled truth while 178,000 private-sector jobs sit missing f",
+      "kind": "PHANTOM_ACTOR_ATTRIBUTION",
+      "line_no": 11,
+      "message": "Attributed stance/reaction by 'Minimalists' to S002, but none of those cited sources mention that actor or group.",
+      "severity": "medium",
+      "suggestion": "Remove unnamed camp labels or unverified market reactions cited to statistical filings; state the argument directly as an inference or attribute it only to a source that names the actor."
+    },
+    {
+      "details": {
+        "consecutive_long_sentences": 3,
+        "paragraph": 4
+      },
+      "excerpt": "Minimalists invoke the 0.2 percent 10-year absolute average nonfarm revision to dismiss that gap [S002], yet their own rule treats unadjuste",
+      "kind": "RHYTHM_MONOTONY",
+      "line_no": 11,
+      "message": "Paragraph 4 has >=3 consecutive sentences over 30 words; vary sentence length with a crisp short sentence (<=10 words).",
+      "severity": "low",
+      "suggestion": "Break one long sentence into two and insert a punchy <=10-word beat."
+    },
+    {
+      "details": {
+        "subtype": "negative_revision_missing_phrasing"
+      },
+      "excerpt": "Minimalists invoke the 0.2 percent 10-year absolute average nonfarm revision to dismiss that gap [S002], yet their own rule treats unadjusted survey levels as settled truth while 178,000 private-sector jobs sit missing f",
+      "kind": "SCOPE_OR_WINDOW_MISMATCH",
+      "line_no": 11,
+      "message": "Phrased a negative/downward benchmark revision as units 'missing', reversing direction (negative universe-minus-sample means sample overcount).",
+      "severity": "medium",
+      "suggestion": "Describe a negative revision as a preliminary downward revision or sample overcount rather than uncounted/missing units."
+    },
+    {
+      "details": {
+        "subtype": "cram_sentence",
+        "word_count": 85
+      },
+      "excerpt": "If the final benchmark revision for March 2026\u2014scheduled to be issued in February 2027 with the publication of the January 2027 Employment Situation release [S002]\u2014and subsequent Quarterly Census of Employment and Wages ",
+      "kind": "OVERLOADED_OPENING_CADENCE",
+      "line_no": 15,
+      "message": "Overloaded cram sentence (85 words) reduces print clarity and analytical propulsion.",
+      "severity": "medium",
+      "suggestion": "Break into two crisp sentences and follow dense analytical clauses with a short landing sentence under 14 words."
+    }
+  ],
+  "html_path": "",
+  "learned_hard_blocks": [],
+  "lock_head_sha256": "",
+  "lock_path": "",
+  "lock_seal_sha256": "",
+  "locked_claims_count": 49,
+  "ok": true,
+  "recorded_lessons": [],
+  "sources": {
+    "eligible": 6,
+    "quarantined": 0,
+    "total": 6
+  },
+  "tier": 2,
+  "top_uncited_counter_evidence": {
+    "counter_cues": 2,
+    "line_end": 7,
+    "line_start": 7,
+    "rel_path": "04_standing_dissent_flagship_05_oct02_2026.md",
+    "score": 190.99,
+    "source_id": "S004",
+    "source_sha256": "b006737e25d43dcc3aa8be24b8e9d17660f995716b385f83c75e0b62deac7237",
+    "text": "On August 7, 2026, alongside July's first negative print, the bureau excised 103,000 spring jobs in one stroke: \"The change in total nonfarm payroll employment for May was revised down by 66,000, from +129,000 to +63,000, and the change for June was revised down by 37,000, from +57,000 to +20,000.\""
+  },
+  "verified_quotes": [
+    {
+      "line_end": 11,
+      "line_no": 7,
+      "line_start": 11,
+      "quote": "All three of these estimates now indicate significant labor market strength.",
+      "source_id": "S005",
+      "source_sha256": "008cb3d85729dc18273d10283d2fbf2dd92028c3aebdfe59f09a4850b801a0ea",
+      "source_text": "The August estimate grew by 53,000, and the September estimate increased by 31,000. All three of these estimates now indicate significant labor market strength.",
+      "status": "QUOTE_VERIFIED"
+    },
+    {
+      "line_end": 994,
+      "line_no": 13,
+      "line_start": 989,
+      "quote": "It is only after two successive revisions to a monthly estimate, when nearly all sample reports have been received, that the estimate is considered final.",
+      "source_id": "S001",
+      "source_sha256": "fe453ca98eff19c8c4abeb72a4ccb4a03077364ee769ae5ed8368fbaa7c2dd56",
+      "source_text": "For example, in the establishment survey, estimates for the most recent 2 months are based on incomplete returns; for this reason, these estimates are labeled preliminary in the tables. It is only after two successive revisions to a monthly estimate, when nearly all sample reports have been received, that the estimate is considered final.",
+      "status": "QUOTE_VERIFIED"
+    },
+    {
+      "line_end": 1004,
+      "line_no": 13,
+      "line_start": 998,
+      "quote": "The first component excludes employment losses from business deaths from sample-based estimation in order to offset the missing employment gains from business births.",
+      "source_id": "S001",
+      "source_sha256": "fe453ca98eff19c8c4abeb72a4ccb4a03077364ee769ae5ed8368fbaa7c2dd56",
+      "source_text": "To correct for this systematic underestimation of employment growth, an estimation procedure with two components is used to account for business births. The first component excludes employment losses from business deaths from sample-based estimation in order to offset the missing employment gains from business births.",
+      "status": "QUOTE_VERIFIED"
+    },
+    {
+      "line_end": 1029,
+      "line_no": 13,
+      "line_start": 1022,
+      "quote": "The difference between the March sample-based employment estimates and the March universe counts is known as a benchmark revision, and serves as a rough proxy for total survey error.",
+      "source_id": "S001",
+      "source_sha256": "fe453ca98eff19c8c4abeb72a4ccb4a03077364ee769ae5ed8368fbaa7c2dd56",
+      "source_text": "The sample-based estimates from the establishment survey are adjusted once a year (on a lagged basis) to universe counts of payroll employment obtained from administrative records of the unemployment insurance program. The difference between the March sample-based employment estimates and the March universe counts is known as a benchmark revision, and serves as a rough proxy for total survey error.",
+      "status": "QUOTE_VERIFIED"
+    },
+    {
+      "line_end": 24,
+      "line_no": 13,
+      "line_start": 21,
+      "quote": "Official establishment survey estimates are not updated based on this preliminary benchmark revision.",
+      "source_id": "S002",
+      "source_sha256": "1a6c46a546e4affe7e47981b651b953cb790b3a6130831fda98889b5ac390c6c",
+      "source_text": "As is typically the case, many of the individual industry series show larger percentage revisions than the total nonfarm series, primarily because statistical sampling error is greater at more detailed levels than at an aggregated level. Official establishment survey estimates are not updated based on this preliminary benchmark revision.",
+      "status": "QUOTE_VERIFIED"
+    }
+  ]
+}

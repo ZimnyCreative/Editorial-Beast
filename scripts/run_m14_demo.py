@@ -48,14 +48,16 @@ _ISOLATED_KILL_BOOT = (
     "real_link = os.link\n"
     "stamps = []\n"
     "def _traced_link(src, dst, *a, **kw):\n"
+    "    t_before = time.monotonic_ns()\n"
+    "    res = real_link(src, dst, *a, **kw)\n"
+    "    t_after = time.monotonic_ns()\n"
     "    if str(dst).endswith('KILL_SWITCH') and not stamps:\n"
-    "        stamps.append(time.monotonic_ns())\n"
-    "    return real_link(src, dst, *a, **kw)\n"
+    "        stamps.append((t_before, t_after))\n"
+    "    return res\n"
     "os.link = _traced_link\n"
     "from frontier.cli import main\n"
     "rc = main(sys.argv[1:])\n"
-    "t1 = time.monotonic_ns()\n"
-    "t0 = stamps[0] if stamps else -1\n"
+    "t0, t1 = stamps[0] if stamps else (-1, -1)\n"
     "print(f'__M14_KILL_NS__={t0}:{t1}', flush=True)\n"
     "raise SystemExit(rc)\n"
 )
@@ -504,11 +506,11 @@ def prove_inflight_kill(
             and tripwire_text == f"cli: {effective_reason}"
         )
 
-        # Strict causal ordering anchored directly to the tripwire writer's monotonic clock (zero clamping!).
-        # Do not require cross-thread scheduling order between server EOF observer and parent receipt verifier;
-        # both must independently follow kill_before_trip_ns and each meet the strict <max_abort_ms SLA.
+        # Strict causal ordering anchored directly to the successful os.link(KILL_SWITCH) bracket!
+        # Both t_before (pre-syscall) and t_after (post-syscall) are emitted ONLY if os.link succeeded.
         kill_stamps = _parse_kill_monotonic_ns(kill_out)
         kill_before_trip_ns = kill_stamps[0] if kill_stamps is not None else None
+        kill_after_trip_ns = kill_stamps[1] if kill_stamps is not None else None
         all_conns = server.connections()
         disconnect_ns = conn.disconnect_observed_ns
         accept_ns = conn.request_accepted_ns
@@ -518,11 +520,12 @@ def prove_inflight_kill(
             and len(all_conns) == 1
             and accept_ns is not None
             and kill_before_trip_ns is not None
+            and kill_after_trip_ns is not None
             and disconnect_ns is not None
-            and accept_ns < pre_trip_ns <= kill_before_trip_ns <= disconnect_ns
+            and accept_ns < pre_trip_ns <= kill_before_trip_ns <= kill_after_trip_ns <= disconnect_ns
             and kill_before_trip_ns <= tripwire_visible_ns
-            and kill_before_trip_ns <= receipt_verified_ns
-            and kill_before_trip_ns <= child_exited_ns
+            and kill_after_trip_ns <= receipt_verified_ns
+            and kill_after_trip_ns <= child_exited_ns
         )
         trip_to_disconnect_ms = (
             round((disconnect_ns - kill_before_trip_ns) / 1_000_000.0, 2)

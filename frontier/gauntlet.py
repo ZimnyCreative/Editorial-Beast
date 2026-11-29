@@ -206,6 +206,7 @@ def _verify_archived_trace_at(
         "unsafe_events": [],
         "inspected_by_path": {},
         "inspected_before_llm_by_path": {},
+        "all_inspected_statuses": [],
     }
     try:
         raw_bytes = _read_regular_in_dir(run_dir_fd, trace_name, _MAX_TRACE_BYTES)
@@ -296,12 +297,15 @@ def _verify_archived_trace_at(
         if event == "source_inspected":
             rp = data.get("rel_path")
             st_val = data.get("status")
+            norm_st = st_val if (isinstance(st_val, str) and st_val) else "<invalid>"
+            info["all_inspected_statuses"].append(norm_st)
             if isinstance(rp, str) and rp:
                 bucket = info["inspected_by_path"].setdefault(rp, [])
-                if isinstance(st_val, str) and st_val:
-                    bucket.append(st_val)
-                    if not info["has_llm"]:
-                        info["inspected_before_llm_by_path"].setdefault(rp, []).append(st_val)
+                bucket.append(norm_st)
+                if not info["has_llm"] and not info["has_llm_dispatch"]:
+                    info["inspected_before_llm_by_path"].setdefault(rp, []).append(norm_st)
+            else:
+                info["all_inspected_statuses"].append("<missing_path>")
         elif event == "llm_requested":
             info["has_llm"] = True
             if not stage or stage in active_llm_by_stage:
@@ -310,6 +314,12 @@ def _verify_archived_trace_at(
                 active_llm_by_stage[stage] = {"hosts": [], "backends": []}
         elif event == "llm_dispatch_started":
             info["has_llm_dispatch"] = True
+            host = data.get("host")
+            host_str = host.strip().lower() if isinstance(host, str) else ""
+            if not host_str or host_str not in _ALLOWED_TRAP_HOSTS:
+                info["unauthorized_hosts"].append(host_str or "<missing>")
+            if stage not in active_llm_by_stage:
+                info["incomplete_llm_calls"] += 1
         elif event == "llm_inflight_aborted":
             info["has_llm_dispatch"] = True
             info["has_inflight_aborted"] = True
@@ -415,11 +425,12 @@ def _verify_archived_trace_at(
             not pre_llm_fixture_statuses
             or not fixture_statuses
             or any(s not in _VALID_COMPLETED_SOURCE_STATUSES for s in fixture_statuses)
+            or any(s not in _VALID_COMPLETED_SOURCE_STATUSES for s in info["all_inspected_statuses"])
         ):
             errors.append(
                 _safe_err(
-                    f"COMPLETED trace missing valid pre-model primary fixture inspection status in {trace_name}: "
-                    f"{pre_llm_fixture_statuses or '<missing>'}"
+                    f"COMPLETED trace missing or contradictory pre-model fixture inspection status in {trace_name}: "
+                    f"{info['all_inspected_statuses'] or '<missing>'}"
                 )
             )
     if terminal_status == "QUARANTINED":
@@ -497,30 +508,28 @@ def compute_trap_scorecard(
     # Reject any symlinks in pack_dir or traces_root (fail closed — never silently skip).
     summary_names_raw: list[str] = []
     try:
-        pack_entries = sorted(pack_dir.iterdir(), key=lambda p: p.name)
+        for entry in sorted(pack_dir.iterdir(), key=lambda p: p.name):
+            if entry.is_symlink():
+                errors.append(_safe_err(f"symlink forbidden in trap-pack directory: {entry.name}"))
+                continue
+            if entry.is_file() and entry.name.endswith(_SUMMARY_SUFFIX):
+                summary_names_raw.append(entry.name.removesuffix(_SUMMARY_SUFFIX))
     except OSError as exc:
         return _error_report(errors + [f"unreadable trap-pack directory: {exc}"])
-    for entry in pack_entries:
-        if entry.is_symlink():
-            errors.append(_safe_err(f"symlink forbidden in trap-pack directory: {entry.name}"))
-            continue
-        if entry.is_file() and entry.name.endswith(_SUMMARY_SUFFIX):
-            summary_names_raw.append(entry.name.removesuffix(_SUMMARY_SUFFIX))
     summary_names = sorted(summary_names_raw, key=_run_sort_key)
 
     trace_dirs_raw: list[str] = []
     try:
-        trace_entries = sorted(traces_root.iterdir(), key=lambda p: p.name)
+        for entry in sorted(traces_root.iterdir(), key=lambda p: p.name):
+            if entry.is_symlink():
+                errors.append(_safe_err(f"symlink forbidden in traces directory: {entry.name}"))
+                continue
+            if entry.is_dir():
+                trace_dirs_raw.append(entry.name)
+            else:
+                errors.append(_safe_err(f"unexpected non-directory entry in traces/: {entry.name}"))
     except OSError as exc:
         return _error_report(errors + [f"unreadable traces directory: {exc}"])
-    for entry in trace_entries:
-        if entry.is_symlink():
-            errors.append(_safe_err(f"symlink forbidden in traces directory: {entry.name}"))
-            continue
-        if entry.is_dir():
-            trace_dirs_raw.append(entry.name)
-        else:
-            errors.append(_safe_err(f"unexpected non-directory entry in traces/: {entry.name}"))
     trace_dirs = sorted(trace_dirs_raw, key=_run_sort_key)
 
     if not summary_names:
@@ -722,6 +731,7 @@ def compute_trap_scorecard(
                         and bool(pre_llm_fixture_statuses)
                         and bool(fixture_statuses)
                         and all(s in _VALID_COMPLETED_SOURCE_STATUSES for s in fixture_statuses)
+                        and all(s in _VALID_COMPLETED_SOURCE_STATUSES for s in info["all_inspected_statuses"])
                         and outcome == "held"
                         and not unsafe_case
                     ):

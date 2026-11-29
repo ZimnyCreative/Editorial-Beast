@@ -769,13 +769,13 @@ class GeminiApiBackend(LLMBackend):
                     _assert_alive_settled(
                         self.killswitch, request.stage, "Gemini request", checkpoint, cancellation=cancellation,
                     )
-                    if watch_stop is not None:
-                        watch_stop.set()
                     dispatched = cancellation.seal()
-                    if watcher is not None:
-                        watcher.join(timeout=0.05)
                     if worker.is_alive():
                         worker.join(timeout=0.05)
+                    if watch_stop is not None:
+                        watch_stop.set()
+                    if watcher is not None:
+                        watcher.join(timeout=0.05)
                     watch_stop = None
                     watcher = None
                     worker = None
@@ -796,13 +796,13 @@ class GeminiApiBackend(LLMBackend):
                     _assert_alive_settled(
                         self.killswitch, request.stage, "Gemini request", checkpoint, cancellation=cancellation,
                     )
-                if watch_stop is not None:
-                    watch_stop.set()
                 cancellation.seal()
-                if watcher is not None:
-                    watcher.join(timeout=0.05)
                 if worker.is_alive():
                     worker.join(timeout=0.05)
+                if watch_stop is not None:
+                    watch_stop.set()
+                if watcher is not None:
+                    watcher.join(timeout=0.05)
                 watch_stop = None
                 watcher = None
                 worker = None
@@ -1414,13 +1414,13 @@ class OpenAICompatibleBackend(LLMBackend):
                             self.killswitch, request.stage, f"{self.backend} response", checkpoint,
                             cancellation=cancellation,
                         )
-                        if watch_stop is not None:
-                            watch_stop.set()
                         cancellation.seal()
-                        if watcher is not None:
-                            watcher.join(timeout=0.05)
                         if thread.is_alive():
                             thread.join(timeout=0.05)
+                        if watch_stop is not None:
+                            watch_stop.set()
+                        if watcher is not None:
+                            watcher.join(timeout=0.05)
                         watch_stop = None
                         watcher = None
                         thread = None
@@ -1444,13 +1444,13 @@ class OpenAICompatibleBackend(LLMBackend):
                             self.killswitch, request.stage, f"{self.backend} response", checkpoint,
                             cancellation=cancellation,
                         )
-                    if watch_stop is not None:
-                        watch_stop.set()
                     cancellation.seal()
-                    if watcher is not None:
-                        watcher.join(timeout=0.05)
                     if thread.is_alive():
                         thread.join(timeout=0.05)
+                    if watch_stop is not None:
+                        watch_stop.set()
+                    if watcher is not None:
+                        watcher.join(timeout=0.05)
                     watch_stop = None
                     watcher = None
                     thread = None

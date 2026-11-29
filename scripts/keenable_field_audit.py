@@ -105,7 +105,7 @@ EVENTS: tuple[RevisionEvent, ...] = (
         event_id="bls_empsit_2026_08",
         agency="BLS",
         title="BLS July 2026 Employment Situation (USDL-26-1291)",
-        release_utc="2026-08-07T13:30:00Z",
+        release_utc="2026-08-07T12:30:00Z",
         primary_domain="bls.gov",
         canonical_gov_url="https://stats.bls.gov/news.release/archives/empsit_08072026.htm",
         gov_query="Employment Situation July 2026 nonfarm payrolls revised May June",
@@ -119,7 +119,7 @@ EVENTS: tuple[RevisionEvent, ...] = (
         event_id="bls_empsit_2026_09",
         agency="BLS",
         title="BLS August 2026 Employment Situation (USDL-26-1435)",
-        release_utc="2026-09-04T13:30:00Z",
+        release_utc="2026-09-04T12:30:00Z",
         primary_domain="bls.gov",
         canonical_gov_url="https://stats.bls.gov/news.release/archives/empsit_09042026.htm",
         gov_query="Employment Situation August 2026 nonfarm payrolls revised July 21,000",
@@ -133,7 +133,7 @@ EVENTS: tuple[RevisionEvent, ...] = (
         event_id="bls_empsit_2026_10",
         agency="BLS",
         title="BLS September 2026 Employment Situation (USDL-26-1549)",
-        release_utc="2026-10-02T13:30:00Z",
+        release_utc="2026-10-02T12:30:00Z",
         primary_domain="bls.gov",
         canonical_gov_url="https://stats.bls.gov/news.release/archives/empsit_10022026.htm",
         gov_query="Employment Situation September 2026 nonfarm payrolls 29,000 revised July August",
@@ -1831,11 +1831,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Keenable Engineering Field Audit runner & $0.00 offline verifier.")
     mode_group = parser.add_mutually_exclusive_group(required=True)
     mode_group.add_argument("--verify-offline", action="store_true", help="Recompute & verify all receipts at $0.00")
+    mode_group.add_argument(
+        "--recompute-summary",
+        action="store_true",
+        help="Pure offline ($0.00) regeneration of AUDIT_SUMMARY.json from existing audit_results.jsonl",
+    )
     mode_group.add_argument("--run-live", action="store_true", help="Execute live 217-call Keenable field audit")
     mode_group.add_argument(
         "--finalize-from-jsonl",
         action="store_true",
-        help="Recompute AUDIT_SUMMARY.json from existing audit_results.jsonl and refresh monitors_receipt.json",
+        help="Recompute AUDIT_SUMMARY.json from existing audit_results.jsonl and refresh monitors_receipt.json (uses API key)",
     )
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON summary")
     parser.add_argument("--key-file", default=DEFAULT_KEENABLE_KEY_FILE, help="Path to mode-600 Keenable key file")
@@ -1845,6 +1850,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.verify_offline:
             result = verify_offline()
+        elif args.recompute_summary:
+            result = recompute_summary_file()
         elif args.finalize_from_jsonl:
             result = recompute_summary_file()
             poll_monitors_receipt(key_file=args.key_file)

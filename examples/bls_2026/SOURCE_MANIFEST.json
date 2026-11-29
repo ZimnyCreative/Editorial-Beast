@@ -48,6 +48,6 @@
       }
     }
   ],
-  "public_domain_notice": "Authentic U.S. Bureau of Labor Statistics releases (17 U.S.C. \u00a7 105). Unmodified upstream text.",
+  "public_domain_notice": "Authentic U.S. Bureau of Labor Statistics releases (17 U.S.C. \u00a7 105). Nov 6 release is unmodified FRASER plain text; Aug 28 preliminary benchmark is PDF-extracted plain text retrieved via Keenable index-only fetch (max_age_hours=-1) with original layout wrapping.",
   "schema_version": "1.0"
 }

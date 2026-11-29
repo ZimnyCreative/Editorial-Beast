@@ -12,8 +12,8 @@
     }
   },
   "deterministic_redline_progression": {
-    "edition_1_false_numeric_drift": 0,
     "edition_1_finding_counts": {
+      "NUMERIC_DRIFT": 1,
       "OMITTED_INTERMEDIATE_EDITION": 1,
       "OVERLOADED_OPENING_CADENCE": 4,
       "PHANTOM_ACTOR_ATTRIBUTION": 3,
@@ -22,11 +22,12 @@
       "SELF_CITATION_NUMERIC_EVIDENCE": 1,
       "SPLICED_SOURCE_ATTRIBUTION": 1
     },
+    "edition_1_numeric_drift": 1,
     "edition_1_pulitzer_classes_caught": 5,
-    "edition_2_false_numeric_drift": 0,
     "edition_2_finding_counts": {},
     "edition_2_learned_hard_blocks": 0,
     "edition_2_locked_claims_count": 52,
+    "edition_2_numeric_drift": 0,
     "edition_2_pulitzer_classes_remaining": 0
   },
   "disclosed_takes": [
@@ -68,10 +69,12 @@
           "edition_1_overall": 6.5,
           "edition_1_retraction": 6.9,
           "edition_1_rigor": 5.7,
+          "edition_1_voice": 7.6,
           "edition_2_opening": 8.0,
           "edition_2_overall": 7.6,
           "edition_2_retraction": 8.6,
           "edition_2_rigor": 7.3,
+          "edition_2_voice": 6.7,
           "order": {
             "Draft A": "edition_2_take2",
             "Draft B": "edition_1"

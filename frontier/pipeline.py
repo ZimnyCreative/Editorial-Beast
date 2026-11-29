@@ -1597,11 +1597,11 @@ class FrontierPipeline:
                 if learned_block:
                     instructions += (
                         f"\n\n{learned_block}\n\n"
-                        "Calendar & falsifier discipline: distinguish reference months from publication dates, "
-                        "never claim a single monthly release finalizes two different months under a two-revision "
-                        "schedule, never omit an intermediate dated edition when summarizing revision sequences, "
-                        "acknowledge bundled causes (late responses plus recalculated seasonal factors), and set "
-                        "a realistic, cleanly motivated falsifier threshold covering the exact reference months."
+                        "Calendar & falsifier discipline: distinguish reference periods from publication dates, "
+                        "respect each source's staggered revision schedule without conflating separate reference windows, "
+                        "never omit an intermediate dated edition when summarizing revision sequences, "
+                        "acknowledge every bundled methodological cause cited by a technical note, and set "
+                        "a realistic, arithmetically consistent falsifier covering the exact reference window."
                     )
         payload = self._wrap_stage_payload({"inquiry": inquiry, "evidence": evidence}, quotes)
         if not self._memory_context:
@@ -2018,10 +2018,24 @@ class FrontierPipeline:
                         raise
                     self._event("revision_skipped", {"reason": str(error)})
                     break
+                except ValueError as error:
+                    orig_hard_pre = bool(issues or any(i.startswith("HARD:") for i in result.violations))
+                    if not orig_hard_pre and result.passed:
+                        self._event("revision_skipped", {"reason": f"retained_valid_draft: {error}"})
+                        break
+                    raise
                 else:
                     rev_result, rev_issues, rev_advisories = assess(revised)
                     orig_hard = bool(issues or any(i.startswith("HARD:") for i in result.violations))
                     rev_hard = bool(rev_issues or any(i.startswith("HARD:") for i in rev_result.violations))
+                    rev_scope_notes: list[str] = []
+                    if self._galley_strict and self._assignment is not None:
+                        if not has_scope_signal(self._assignment.plan, revised["title"], revised["deck"], revised["body"]):
+                            rev_scope_notes.append(
+                                "Name the chosen reading or topic scope cleanly in the title, deck, or opening paragraph."
+                            )
+                    rev_intent_score = self._note_intent("after_revision", revised)
+                    rev_low_intent = rev_intent_score is not None and rev_intent_score < INTENT_FLOOR
                     self._event("pulitzer_revision_pass", {
                         "pass": rev_pass,
                         "orig_hard": orig_hard,
@@ -2031,18 +2045,35 @@ class FrontierPipeline:
                         "orig_score": result.score,
                         "rev_score": rev_result.score,
                     })
-                    # Best-draft retention: prioritize (hard-clean, passed, fewer issues/advisories, higher score).
-                    orig_rank = (not orig_hard, result.passed, -len(issues), -len(advisories), result.score)
-                    rev_rank = (not rev_hard, rev_result.passed, -len(rev_issues), -len(rev_advisories), rev_result.score)
+                    # Best-draft retention: prioritize (hard-clean, passed, intent/scope clean, fewer issues/advisories, score).
+                    orig_rank = (
+                        not orig_hard,
+                        result.passed,
+                        not low_intent,
+                        not scope_notes,
+                        -len(issues),
+                        -len(advisories),
+                        result.score,
+                    )
+                    rev_rank = (
+                        not rev_hard,
+                        rev_result.passed,
+                        not rev_low_intent,
+                        not rev_scope_notes,
+                        -len(rev_issues),
+                        -len(rev_advisories),
+                        rev_result.score,
+                    )
                     improved = rev_rank >= orig_rank
                     if improved:
                         draft, result, issues, advisories = revised, rev_result, rev_issues, rev_advisories
+                        low_intent = rev_low_intent
+                        intent_score = rev_intent_score
+                        scope_notes = rev_scope_notes
                     else:
                         self._event("best_draft_retained", {
                             "retained_score": result.score, "discarded_score": rev_result.score,
                         })
-                    intent_score = self._note_intent("after_revision", draft)
-                    low_intent = intent_score is not None and intent_score < INTENT_FLOOR
                     intent_notes = (
                         [
                             f"Intent score {intent_score}/100 is below {INTENT_FLOOR}. "

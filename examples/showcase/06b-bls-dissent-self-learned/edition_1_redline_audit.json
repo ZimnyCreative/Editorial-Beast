@@ -7,6 +7,7 @@
   "draft_name": "draft.md",
   "draft_sha256": "5eb8696a3e9c761ddada6608f6a9b32ac4ce720fd366b30659a4fb385c903326",
   "finding_counts": {
+    "NUMERIC_DRIFT": 1,
     "OMITTED_INTERMEDIATE_EDITION": 1,
     "OVERLOADED_OPENING_CADENCE": 4,
     "PHANTOM_ACTOR_ATTRIBUTION": 3,
@@ -162,6 +163,24 @@
     },
     {
       "details": {
+        "draft_value": "178000",
+        "line_end": 8,
+        "line_start": 1,
+        "sign_flip": true,
+        "source_id": "S002",
+        "source_sha256": "1a6c46a546e4affe7e47981b651b953cb790b3a6130831fda98889b5ac390c6c",
+        "source_value": "-79000",
+        "unit": "count"
+      },
+      "excerpt": "Minimalists invoke the 0.2 percent 10-year absolute average nonfarm revision to dismiss that gap [S002], yet their own rule treats unadjusted survey levels as settled truth while 178,000 private-sector jobs sit missing from the March 2026 baseline [S002].",
+      "kind": "NUMERIC_DRIFT",
+      "line_no": 11,
+      "message": "Same-unit numeric drift (SIGN_FLIP: draft '178,000' [178000 count] vs [S002:L1] '-79,000' [-79000 count]).",
+      "severity": "high",
+      "suggestion": "Reconcile figure with [S002:L1]: \"For release 10:00 a.m. (ET) Friday, August 28, 2026 USDL- 26-1425 Technical information: (202) 691-6555 \u2022 cesinfo@bls.gov \u2022 www.bls.gov/ces Media contact: (202) 691-5902 \u2022 PressOffice@bls.gov CURRENT EMPLOYMENT STATISTICS PRELIMINARY BENCHMARK (NATIONAL) \u2013 MARCH 2026 The preliminary estimate of the Current Employment Statistics (CES) national benchmark revision to total nonfarm employment for March 2026 was -79,000 (-0.1 percent), the U.S. Bureau of Labor Statistics reported today.\""
+    },
+    {
+      "details": {
         "subtype": "cram_sentence",
         "word_count": 71
       },
@@ -227,7 +246,7 @@
   "lock_head_sha256": "",
   "lock_path": "",
   "lock_seal_sha256": "",
-  "locked_claims_count": 50,
+  "locked_claims_count": 49,
   "ok": true,
   "recorded_lessons": [],
   "sources": {

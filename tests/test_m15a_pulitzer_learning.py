@@ -249,6 +249,56 @@ class TestM15ADetectorsAndT1NonBLS(unittest.TestCase):
             rep_drift = run_redline(drifted, receipts_dir=rec)
             self.assertIn("NUMERIC_DRIFT", {f["kind"] for f in rep_drift["findings"]})
 
+            # P1-1 regression: invented-but-internally-consistent triple MUST NOT bypass NUMERIC_DRIFT.
+            invented_triple = t / "invented_triple.md"
+            invented_triple.write_text(
+                "# Water Release\n\n"
+                "Total reservoir inflow was revised up by 70,000, from +500,000 to +570,000 acre-feet in October [S001].\n",
+                encoding="utf-8",
+            )
+            rep_triple = run_redline(invented_triple, receipts_dir=rec)
+            self.assertIn("NUMERIC_DRIFT", {f["kind"] for f in rep_triple["findings"]})
+
+            # P1-2 regression: explicit '+' sign with distant 'down' word MUST catch reversed sign vs negative source.
+            (rec / "04_deficit_bulletin.txt").write_text(
+                "Basin Storage Bulletin — October 2026\n"
+                "Net aquifer storage change for July was -10,000 acre-feet while evaporation edged down.\n",
+                encoding="utf-8",
+            )
+            sign_flip = t / "sign_flip.md"
+            sign_flip.write_text(
+                "# Basin Storage\n\n"
+                "Net aquifer storage change for July came in at +10,000 acre-feet while evaporation edged down [S004].\n",
+                encoding="utf-8",
+            )
+            rep_sign = run_redline(sign_flip, receipts_dir=rec)
+            self.assertIn("NUMERIC_DRIFT", {f["kind"] for f in rep_sign["findings"]})
+
+            # P2-1 regression: 'If anything...' non-falsifier sentence still catches NUMERIC_DRIFT,
+            # and all-self-authored corpus still catches SELF_CITATION_NUMERIC_EVIDENCE.
+            if_anything = t / "if_anything.md"
+            if_anything.write_text(
+                "# Water Release\n\n"
+                "If anything, total reservoir inflow in October was revised up to 900,000 acre-feet [S001].\n",
+                encoding="utf-8",
+            )
+            rep_if = run_redline(if_anything, receipts_dir=rec)
+            self.assertIn("NUMERIC_DRIFT", {f["kind"] for f in rep_if["findings"]})
+
+            only_self_rec = t / "only_self_rec"
+            only_self_rec.mkdir()
+            (only_self_rec / "01_standing_dissent_prior_column.md").write_text(
+                "PRIVATE DRAFT — NOT PUBLISHED\n\nMy earlier test required 110,000 acre-feet.\n",
+                encoding="utf-8",
+            )
+            only_self_draft = t / "only_self_draft.md"
+            only_self_draft.write_text(
+                "# Water Release\n\nOctober inflows required 110,000 acre-feet [S001].\n",
+                encoding="utf-8",
+            )
+            rep_only_self = run_redline(only_self_draft, receipts_dir=only_self_rec)
+            self.assertIn("SELF_CITATION_NUMERIC_EVIDENCE", {f["kind"] for f in rep_only_self["findings"]})
+
 
 class TestM15ALessonPromotionAndRevisionLoop(unittest.TestCase):
     """Prove lesson promotion + autonomous multi-pass Pulitzer Revision Loop with mock backend."""
@@ -261,11 +311,15 @@ class TestM15ALessonPromotionAndRevisionLoop(unittest.TestCase):
             rep = run_redline(
                 f6 / "draft.md",
                 receipts_dir=f6 / "corpus",
-                lessons_path=lessons,
-                record_lessons=True,
-                run_id="synthetic-ed1-audit",
             )
-            self.assertNotIn("NUMERIC_DRIFT", rep["finding_counts"])
+            # T1 eliminates all 36 false NUMERIC_DRIFT hits on Edition 1 (leaving at most 1 genuine sign-flip).
+            self.assertLessEqual(rep["finding_counts"].get("NUMERIC_DRIFT", 0), 1)
+            record_lessons_from_redline(
+                lessons,
+                rep,
+                source_run_id="synthetic-ed1-audit",
+                include_classes=PULITZER_DEFECT_CLASSES,
+            )
             ok, errs, entries = verify_lessons_chain(lessons)
             self.assertTrue(ok, errs)
             self.assertTrue(entries and entries[-1].get("entry_hash"))
@@ -346,8 +400,8 @@ class TestM15AOfflineVerifier(unittest.TestCase):
         self.assertEqual(payload.get("cost_usd"), 0.0)
         self.assertEqual(payload["pulitzer_defects"]["edition_1_classes_caught"], 5)
         self.assertEqual(payload["pulitzer_defects"]["edition_2_classes_remaining"], 0)
-        self.assertEqual(payload["pulitzer_defects"]["edition_1_false_numeric_drift"], 0)
-        self.assertEqual(payload["pulitzer_defects"]["edition_2_false_numeric_drift"], 0)
+        self.assertLessEqual(payload["pulitzer_defects"]["edition_1_numeric_drift"], 1)
+        self.assertEqual(payload["pulitzer_defects"]["edition_2_numeric_drift"], 0)
         self.assertTrue(payload["replay_verification"]["exact_draft_sha256_match"])
         self.assertEqual(payload["replay_verification"]["memory_reversals"], 1)
 

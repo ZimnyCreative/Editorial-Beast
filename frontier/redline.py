@@ -1421,20 +1421,19 @@ def _check_numeric_alignment(
         self_nums_by_source[s.source_id] = vals
     external_sources = [s for s in sources if s.source_id not in self_source_ids]
     quote_pool = _all_source_quotes(external_sources)
-    if not quote_pool:
-        return [], []
     docs_tokens = [_bm25_tokens(q.text) for _, q in quote_pool]
     docs_filtered_nums = [_filter_alignment_numbers(q.text, extract_numbers(q.text)) for _, q in quote_pool]
     findings: list[Finding] = []
     locked_claims: list[dict[str, Any]] = []
 
     prev_line_no = -1
-    prev_sent_nums: list[ExtractedNumber] = []
+    prev_verified_nums: list[ExtractedNumber] = []
     for sent in sentences:
         nums = _filter_alignment_numbers(sent.text, extract_numbers(sent.text))
-        same_para_prev = prev_sent_nums if sent.line_no == prev_line_no else []
-        prev_line_no = sent.line_no
-        prev_sent_nums = nums
+        same_para_prev_verified = prev_verified_nums if sent.line_no == prev_line_no else []
+        if sent.line_no != prev_line_no:
+            prev_line_no = sent.line_no
+            prev_verified_nums = []
         if not nums:
             continue
         q_tokens = _bm25_tokens(sent.text)
@@ -1459,37 +1458,58 @@ def _check_numeric_alignment(
             )
             continue
 
+        if not quote_pool:
+            continue
+
         external_cited_ids = cited_ids - self_source_ids
         cited_self_ids = cited_ids & self_source_ids
         scores = bm25_rank(docs_tokens, q_tokens)
         ranked_indices = sorted(range(len(scores)), key=lambda idx: scores[idx], reverse=True)[:5]
 
-        for num in nums:
-            if external_cited_ids:
-                # Multi-citation sentences: check ALL quotes across the cited external sources first so
-                # a secondary cited source's figure isn't falsely flagged against a single top BM25 quote.
-                cited_exact: list[tuple[float, CorpusSource, VerifiedQuote, ExtractedNumber, set[str]]] = []
-                cited_qualifying: list[tuple[float, CorpusSource, VerifiedQuote, list[ExtractedNumber], set[str]]] = []
-                sent_low = sent.text.casefold()
-                neg_desc = bool(
+        if external_cited_ids:
+            norm_sent = _normalize_quotes(sent.text)
+            sent_low = sent.text.casefold()
+            has_prior_ref_cue = bool(
+                re.search(
+                    r"\b(?:earlier|prior|previous|last\s+month|staked|threshold|hurdle|bar|"
+                    r"argued|wrote|column|dissent|retract|retracted|cited|test|october\s+column)\b",
+                    sent_low,
+                )
+            )
+            is_future_falsifier_clause = bool(
+                re.match(r"^\s*if\b", sent_low)
+                and re.search(
+                    r"\b(?:subsequent|next|future|upcoming|cumulative|collapse|falsifier|threshold|hurdle)\b",
+                    sent_low,
+                )
+            )
+            # Pass 1: match all numbers that align directly with a cited external source quote.
+            sent_verified: list[ExtractedNumber] = []
+            unmatched_nums: list[tuple[ExtractedNumber, list[tuple[float, CorpusSource, VerifiedQuote, list[ExtractedNumber], set[str]]]]] = []
+            for num in nums:
+                start = num.span[0]
+                local_before = norm_sent[max(0, start - 36) : start].casefold()
+                has_explicit_sign = num.raw.lstrip().startswith(("+", "-"))
+                local_neg_desc = (not has_explicit_sign) and bool(
                     re.search(
-                        r"\b(?:cut|down|downward|drop|decline|minus|negative|missing|subtract|shortfall|deficit|loss|losses)\b",
-                        sent_low,
+                        r"\b(?:cut|down|downward|drop|dropped|decline|declined|minus|negative|"
+                        r"missing|subtract|subtracted|shortfall|deficit|loss|losses)\b",
+                        local_before,
                     )
                 )
+                cited_exact: list[tuple[float, CorpusSource, VerifiedQuote, ExtractedNumber, set[str]]] = []
+                cited_qualifying: list[tuple[float, CorpusSource, VerifiedQuote, list[ExtractedNumber], set[str]]] = []
                 for idx, (src, vq) in enumerate(quote_pool):
                     if vq.source_id not in external_cited_ids:
                         continue
                     src_nums = [sn for sn in docs_filtered_nums[idx] if _units_compatible(sn.unit, num.unit)]
-                    # Also match table rows where percentages/thousands omit explicit '%' or ',000' suffix.
                     all_src_nums = docs_filtered_nums[idx]
                     shared = _non_digit_context_tokens(set(q_tokens) & set(docs_tokens[idx]))
                     exact_hits = [
                         sn for sn in src_nums
-                        if sn.value == num.value or (neg_desc and num.sign >= 0 and abs(sn.value) == abs(num.value))
+                        if sn.value == num.value or (local_neg_desc and num.sign >= 0 and sn.sign < 0 and abs(sn.value) == abs(num.value))
                     ]
                     if not exact_hits and len(shared) >= 2:
-                        # Table cell match (e.g. "-96" in "(in thousands)" table for "-96,000", or "-0.3" for "-0.3 percent").
                         for sn in all_src_nums:
                             if num.unit == "%" and sn.unit == "count" and sn.value == num.value:
                                 exact_hits.append(sn)
@@ -1509,6 +1529,8 @@ def _check_numeric_alignment(
                 if cited_exact:
                     cited_exact.sort(key=lambda item: (item[0], len(item[4])), reverse=True)
                     _, _, best_vq, best_sn, best_shared = cited_exact[0]
+                    locked_val = best_sn.value if local_neg_desc and best_sn.sign < 0 else num.value
+                    locked_sign = best_sn.sign if local_neg_desc and best_sn.sign < 0 else num.sign
                     locked_claims.append(
                         {
                             "line_no": sent.line_no,
@@ -1519,34 +1541,40 @@ def _check_numeric_alignment(
                             "line_start": best_vq.line_start,
                             "line_end": best_vq.line_end,
                             "source_quote": best_vq.text,
-                            "signed_value": str(num.value),
+                            "signed_value": str(locked_val),
                             "unit": num.unit,
-                            "sign": num.sign,
+                            "sign": locked_sign,
                             "context_tokens": sorted(best_shared)[:10],
                             "falsifier": _infer_falsifier(sent.text, num, best_vq),
                             "matched_source_raw": best_sn.raw,
                         }
                     )
-                    continue
+                    sent_verified.append(num)
+                else:
+                    unmatched_nums.append((num, cited_qualifying))
 
-                # If explicitly quoting a prior column alongside a primary filing (e.g. retracting a prior
-                # falsifier threshold), stating an exact computed arithmetic delta of cited numbers in this
-                # paragraph, or setting a hypothetical future falsifier threshold ("If future releases revise..."),
-                # skip false NUMERIC_DRIFT without locking it as primary numeric evidence.
-                if cited_self_ids and any(
+            # Also track explicitly-quoted prior-column threshold/historical figures as verified operands ONLY
+            # when the sentence carries explicit prior-reference/retraction cues.
+            prior_quoted_operands: list[ExtractedNumber] = []
+            still_unmatched: list[tuple[ExtractedNumber, list[tuple[float, CorpusSource, VerifiedQuote, list[ExtractedNumber], set[str]]]]] = []
+            for num, cited_qualifying in unmatched_nums:
+                if cited_self_ids and has_prior_ref_cue and any(
                     (num.unit, num.value) in self_nums_by_source.get(sid, set())
-                    or (num.sign >= 0 and (num.unit, abs(num.value)) in self_nums_by_source.get(sid, set()))
+                    or (not num.raw.lstrip().startswith(("+", "-")) and (num.unit, abs(num.value)) in self_nums_by_source.get(sid, set()))
                     for sid in cited_self_ids
                 ):
-                    continue
-                if _is_derived_arithmetic(num, nums, same_para_prev):
-                    continue
-                if re.match(r"^\s*if\b", sent_low) and re.search(
-                    r"\b(?:revise|revises|revised|drop|fall|pulling|below|at\s+least|more\s+than|exceed)\b",
-                    sent_low,
-                ):
-                    continue
+                    prior_quoted_operands.append(num)
+                else:
+                    still_unmatched.append((num, cited_qualifying))
 
+            # Pass 2: check remaining unmatched figures; allow derived arithmetic ONLY when BOTH operands
+            # matched a verified external quote (or an explicitly-attributed prior-column threshold).
+            verified_operand_pool = sent_verified + prior_quoted_operands
+            for num, cited_qualifying in still_unmatched:
+                if _is_derived_arithmetic(num, verified_operand_pool, same_para_prev_verified):
+                    continue
+                if is_future_falsifier_clause:
+                    continue
                 if not cited_qualifying:
                     continue
                 cited_qualifying.sort(key=lambda item: item[0], reverse=True)
@@ -1578,8 +1606,10 @@ def _check_numeric_alignment(
                             },
                         )
                     )
-                continue
+            prev_verified_nums = same_para_prev_verified + verified_operand_pool
+            continue
 
+        for num in nums:
             # Uncited sentence: preserve strict top-BM25-quote-only check so lower-ranked coincidences cannot mask conflicts.
             if not ranked_indices or scores[ranked_indices[0]] <= 0.0:
                 continue

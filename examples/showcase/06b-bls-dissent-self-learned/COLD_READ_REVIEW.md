@@ -17,10 +17,12 @@
 | `SCOPE_OR_WINDOW_MISMATCH` | 3 | **0** |
 | `OVERLOADED_OPENING_CADENCE` | 4 | **0** |
 | `SELF_CITATION_NUMERIC_EVIDENCE` | 1 | **0** |
-| False `NUMERIC_DRIFT` (after T1 fix) | **0** (down from 37) | **0** |
-| Total Redline Findings (All Tiers) | 15 | **0** |
+| `NUMERIC_DRIFT` (after T1 fix; down from 37 false hits) | **1** (genuine sign-flip on `"178,000 ... sit missing"`) | **0** |
+| Total Redline Findings (All Rule-Based Tiers)* | 16 | **0** |
 | Learned Hard Blocks (`SPIKE`) | N/A (source of lessons) | **0** |
 | Cryptographically Locked Claims | 30 | **52** |
+
+*\*Note on "0 findings": Deterministic redline checks verify zero repeats across the 5 promoted Pulitzer defect classes and zero rule-based findings; they do **not** claim the sealed essay is free of prose or analytical imperfections. As both independent blind reviewers flag verbatim below, Take 2 still carries two open M16 targets (closing falsifier arithmetic `-85k` vs `-118k` and household-vs-payroll scope on the October 2025 shutdown note).*
 
 ## 2. Counterbalanced Blind Multi-Lab Cold-Reads (Both Disclosed Takes, Max 2 Takes)
 
@@ -33,7 +35,7 @@ To eliminate position bias and cherry-picking, both independent model labs grade
 | **Take 2 (Sealed `de319406dcb9`, `$0.43`)** | **Anthropic `claude-opus-5-5 high` (tool-free judge)** | **`A=Ed.2, B=Ed.1`** | **6.5** | **7.6** | **+1.1** | **Ed. 2** | `9f80478893c4769512c79fa018d0499e40798caf70fb8c45b0f59673f3ac206d` |
 | **Take 2 (Sealed `de319406dcb9`, `$0.43`)** | **OpenAI `gpt-6.2-sol high` (live BLS-checked)** | **`A=Ed.1, B=Ed.2`** | **5.4** | **7.2** | **+1.8** | **Ed. 2** | `98ed76f0d59d36dbadbccac61ed9c4299dfd948f9d089327c4bd7ddc9dca5d96` |
 
-**4/4 unanimous blind victories** across two independent labs in counterbalanced A/B order, with Take 2 winning every single sub-criterion on `gpt-6.2-sol high` (Opening `5.3 -> 8.8`, Voice `6.6 -> 7.3`, Retraction `6.0 -> 8.1`, Rigor `4.0 -> 5.8`) and jumping Opening `6.2 -> 8.0`, Retraction `6.9 -> 8.6`, and Rigor `5.7 -> 7.3` on `claude-opus-5-5 high`. Remaining honest critiques from both judges (closing falsifier arithmetic `-85k` vs `-118k` and household-vs-payroll shutdown scope) are preserved verbatim below as transparent M16 targets.
+**4/4 unanimous blind victories** across two independent labs in counterbalanced A/B order: Take 2 won every single sub-criterion on `gpt-6.2-sol high` (Opening `5.3 -> 8.8`, Voice `6.6 -> 7.3`, Retraction `6.0 -> 8.1`, Rigor `4.0 -> 5.8`), and on `claude-opus-5-5 high` won Opening (`6.2 -> 8.0`), Retraction (`6.9 -> 8.6`), and Rigor (`5.7 -> 7.3`) while trading off Voice (`7.6 -> 6.7`, noted transparently in `PROGRESSION_RECEIPT.json`). Remaining honest critiques from both judges are preserved verbatim below as open M16 targets.
 
 ---
 

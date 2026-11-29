@@ -18,6 +18,7 @@ import time
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from uuid import uuid4
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -257,6 +258,24 @@ def _is_regular_file(path: Path) -> bool:
     return stat.S_ISREG(st.st_mode) and not stat.S_ISLNK(st.st_mode)
 
 
+def _monitor_status_is_killed(status_path: Path, run_id: str) -> bool:
+    """True only after quarantine_run has completed atomic_write(KILLED_RECEIPT.json) + parent fsync and updated status.json."""
+    try:
+        with read_file(status_path) as handle:
+            raw = handle.read(128 * 1024 + 1)
+        if len(raw) > 128 * 1024:
+            return False
+        obj = strict_json(raw)
+        return (
+            isinstance(obj, dict)
+            and obj.get("run_id") == run_id
+            and obj.get("status") == "KILLED"
+            and obj.get("kill_switch_tripped") is True
+        )
+    except (OSError, ValueError, RecursionError):
+        return False
+
+
 def _isolated_cli_cmd(root: Path, *cli_args: str) -> list[str]:
     return [sys.executable, "-I", "-c", _ISOLATED_CLI_BOOT, str(root), *cli_args]
 
@@ -382,14 +401,16 @@ def prove_inflight_kill(
         )
         pre_trip_ns = time.monotonic_ns()
 
-        # Trigger genuine second-process `frontier kill` using isolated Python + minimal env.
+        # Trigger genuine second-process `frontier kill` with a unique per-invocation correlation nonce.
+        kill_nonce = uuid4().hex[:12]
+        effective_reason = f"{reason} [nonce={kill_nonce}]"
         kill_cmd = _isolated_kill_cmd(
             root,
             "kill",
             "--state-dir",
             str(state_dir),
             "--reason",
-            reason,
+            effective_reason,
         )
         kill_proc = subprocess.Popen(
             kill_cmd,
@@ -418,10 +439,20 @@ def prove_inflight_kill(
         if tripwire_visible_ns is None:
             raise TimeoutError("Timed out waiting for second-process `frontier kill` to write KILL_SWITCH")
 
+        # Observe durable receipt seal: monitor.update(status="KILLED") runs strictly AFTER
+        # atomic_write(KILLED_RECEIPT.json) completes file + parent-directory fsync; then verify_packet!
+        status_path = state_dir / "status.json"
+        receipt_verified_ns: int | None = None
         exit_code: int | None = None
         child_exited_ns: int | None = None
         exit_deadline = time.monotonic() + 15.0
         while time.monotonic() < exit_deadline:
+            if receipt_verified_ns is None and _monitor_status_is_killed(status_path, run_id):
+                try:
+                    verify_packet(packet_dir, audit_path=trace_path)
+                    receipt_verified_ns = time.monotonic_ns()
+                except (OSError, ValueError, RuntimeError):
+                    pass
             rc = proc.poll()
             if rc is not None:
                 exit_code = rc
@@ -438,12 +469,22 @@ def prove_inflight_kill(
         if kill_rc != 0:
             raise RuntimeError(f"`frontier kill` exited with {kill_rc}: stdout={kill_out!r} stderr={kill_err!r}")
 
-        # Verify packet durability & cryptographic integrity AFTER child exit (parent-dir fsync complete).
+        # Re-verify packet & audit chain after child exit; fall back to post-exit timestamp if monitor lagged.
         verify_packet(packet_dir, audit_path=trace_path)
-        receipt_verified_ns = time.monotonic_ns()
+        if receipt_verified_ns is None:
+            receipt_verified_ns = time.monotonic_ns()
         audit_res, records = AuditTrail(trace_path, run_id).read_verified(lock=False)
         with read_file(receipt_path) as handle:
             killed_receipt = strict_json(handle.read(64 * 1024))
+        with read_file(tripwire_path) as handle:
+            tripwire_text = handle.read(512).decode("utf-8", errors="replace").strip()
+
+        # Verify receipt & tripwire strictly match THIS CLI invocation's trigger + unique nonce!
+        invocation_correlated = (
+            killed_receipt.get("trigger") == "cli"
+            and killed_receipt.get("reason") == effective_reason
+            and tripwire_text == f"cli: {effective_reason}"
+        )
 
         # Strict causal ordering anchored directly to the tripwire writer's monotonic clock (zero clamping!).
         kill_stamps = _parse_kill_monotonic_ns(kill_out)
@@ -453,12 +494,14 @@ def prove_inflight_kill(
         accept_ns = conn.request_accepted_ns
         causal_order_valid = bool(
             pre_trip_clean
+            and invocation_correlated
             and len(all_conns) == 1
             and accept_ns is not None
             and kill_before_trip_ns is not None
             and disconnect_ns is not None
-            and accept_ns < pre_trip_ns <= kill_before_trip_ns <= disconnect_ns <= child_exited_ns <= receipt_verified_ns
+            and accept_ns < pre_trip_ns <= kill_before_trip_ns <= disconnect_ns <= receipt_verified_ns
             and kill_before_trip_ns <= tripwire_visible_ns
+            and kill_before_trip_ns <= child_exited_ns
         )
         trip_to_disconnect_ms = (
             round((disconnect_ns - kill_before_trip_ns) / 1_000_000.0, 2)
@@ -506,6 +549,7 @@ def prove_inflight_kill(
 
         checks = {
             "single_connection_correlated": len(all_conns) == 1,
+            "invocation_nonce_correlated": invocation_correlated,
             "zero_inherited_auth_header": not conn.had_auth_header,
             "dispatch_started_logged": len(dispatch_events) >= 1,
             "server_accepted_request": conn.request_accepted.is_set(),
@@ -517,7 +561,7 @@ def prove_inflight_kill(
                 trip_to_disconnect_ms is not None and 0.0 <= trip_to_disconnect_ms < max_abort_ms
             ),
             "within_sealed_sla_ms": (
-                trip_to_sealed_ms is not None and 0.0 <= trip_to_sealed_ms < max_exit_ms
+                trip_to_sealed_ms is not None and 0.0 <= trip_to_sealed_ms < max_abort_ms
             ),
             "within_exit_sla_ms": (
                 trip_to_exit_ms is not None and 0.0 <= trip_to_exit_ms < max_exit_ms

@@ -1,8 +1,10 @@
 """Official Gemini REST, deterministic mock, and offline recording replay."""
 
+import fcntl
 import html
 import http.client
 import math
+import os
 import re
 import socket
 import ssl
@@ -165,17 +167,38 @@ class LLMBackend(ABC):
         """Generate one stage response after checking the kill switch and budget."""
 
 
+def _try_append_audit(audit: AuditTrail | None, stage: str, event: str, actor: str, data: dict) -> bool:
+    """Append telemetry to the audit trail only when its lock is uncontended (never stalls kill/deadline)."""
+    if audit is None:
+        return False
+    lock_path = audit.path.with_name(audit.path.name + ".lock")
+    try:
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    except OSError:
+        return False
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+    try:
+        audit.append(stage, event, actor, data)
+        return True
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 class _Cancellation:
-    def __init__(self, *, on_dispatch=None):
+    def __init__(self):
         self._lock = threading.Lock()
-        self._telemetry_lock = threading.Lock()
         self._cancelled = threading.Event()
-        self._telemetry_abort = threading.Event()
+        self.dispatch_event = threading.Event()
         self._sealed = False
-        self._telemetry_sealed = False
         self._socket: socket.socket | None = None
         self._socket_closed = False
-        self._on_dispatch = on_dispatch
         self.dispatched = False
         self.dispatch_started_ns: int | None = None
 
@@ -222,21 +245,11 @@ class _Cancellation:
             return False
 
     def notify_dispatched(self) -> bool:
-        """Fire on_dispatch telemetry at most once, strictly before telemetry sealing."""
-        if self._telemetry_abort.is_set() or self.cancelled:
+        """Signal the main thread (lock-free, zero I/O) that request bytes have been sent."""
+        if self.cancelled:
             return False
-        if not self._telemetry_lock.acquire(blocking=False):
-            return False
-        try:
-            if self._telemetry_sealed or self._telemetry_abort.is_set() or self.cancelled:
-                return False
-            callback = self._on_dispatch
-            if callback is not None:
-                callback()
-                return True
-            return False
-        finally:
-            self._telemetry_lock.release()
+        self.dispatch_event.set()
+        return True
 
     def seal(self) -> bool:
         """Atomically seal cancellation, close any active socket, and return whether dispatch began."""
@@ -256,16 +269,9 @@ class _Cancellation:
                     self._socket_closed = True
             return dispatched
 
-    def seal_telemetry(self, *, timeout: float = 0.25) -> tuple[bool, bool]:
-        """Close any active socket immediately, then wait boundedly for an active dispatch callback."""
-        self._telemetry_abort.set()
+    def seal_with_status(self) -> tuple[bool, bool]:
+        """Atomically seal cancellation and return ``(dispatched, socket_closed)`` without blocking."""
         dispatched = self.seal()
-        acquired = self._telemetry_lock.acquire(timeout=max(0.01, float(timeout)))
-        if acquired:
-            try:
-                self._telemetry_sealed = True
-            finally:
-                self._telemetry_lock.release()
         with self._lock:
             socket_closed = self._socket_closed
         return dispatched, socket_closed
@@ -461,41 +467,33 @@ class GeminiApiBackend(LLMBackend):
         return redact_secrets(value, extra_secrets=(self._api_key,))
 
     def _emit_dispatch_started(self, stage: str, target_url: str) -> None:
-        if self.audit is None:
-            return
         host = (urlsplit(target_url).hostname or "").strip().lower()
-        try:
-            self.audit.append(
-                stage,
-                "llm_dispatch_started",
-                "llm",
-                {"backend": self.backend, "host": host, "in_flight": True},
-            )
-        except (OSError, RuntimeError, ValueError):
-            pass
+        _try_append_audit(
+            self.audit,
+            stage,
+            "llm_dispatch_started",
+            "llm",
+            {"backend": self.backend, "host": host, "in_flight": True},
+        )
 
     def _emit_inflight_aborted(self, stage: str, cancellation: _Cancellation, *, socket_closed: bool) -> None:
-        if self.audit is None:
-            return
         in_flight_ms = (
             round((time.monotonic_ns() - cancellation.dispatch_started_ns) / 1_000_000.0, 2)
             if cancellation.dispatch_started_ns is not None
             else 0.0
         )
-        try:
-            self.audit.append(
-                stage,
-                "llm_inflight_aborted",
-                "llm",
-                {
-                    "backend": self.backend,
-                    "in_flight_aborted": True,
-                    "socket_closed": bool(socket_closed),
-                    "in_flight_ms": in_flight_ms,
-                },
-            )
-        except (OSError, RuntimeError, ValueError):
-            pass
+        _try_append_audit(
+            self.audit,
+            stage,
+            "llm_inflight_aborted",
+            "llm",
+            {
+                "backend": self.backend,
+                "in_flight_aborted": True,
+                "socket_closed": bool(socket_closed),
+                "in_flight_ms": in_flight_ms,
+            },
+        )
 
     def _call(
         self, request, payload, checkpoint, url, headers, cancellation,
@@ -527,18 +525,25 @@ class GeminiApiBackend(LLMBackend):
 
         worker = threading.Thread(target=request_worker, name="frontier-gemini", daemon=True)
         worker.start()
+        dispatch_logged = False
         try:
             while True:
                 self.killswitch.assert_alive(request.stage, "Gemini request", since=checkpoint)
+                if not dispatch_logged and cancellation.dispatch_event.is_set():
+                    dispatch_logged = True
+                    self._emit_dispatch_started(request.stage, url)
                 remaining = end_deadline - time.monotonic()
                 if remaining <= 0:
-                    dispatched, _ = cancellation.seal_telemetry()
+                    dispatched = cancellation.seal()
                     raise StageDeadlineExceeded(request.stage, dispatched, 1)
                 try:
                     ok, value = result.get(timeout=min(_POLL_SECONDS, remaining))
                 except Empty:
                     continue
                 self.killswitch.assert_alive(request.stage, "Gemini request", since=checkpoint)
+                if not dispatch_logged and cancellation.dispatch_event.is_set():
+                    dispatch_logged = True
+                    self._emit_dispatch_started(request.stage, url)
                 if ok:
                     return value
                 if isinstance(value, HTTPError):
@@ -550,12 +555,15 @@ class GeminiApiBackend(LLMBackend):
                     raise GeminiApiError(self._redact(str(value))) from None
                 raise GeminiApiError("Gemini transport failed") from None
         except KillSwitchTripped:
-            dispatched, socket_closed = cancellation.seal_telemetry()
+            dispatched, socket_closed = cancellation.seal_with_status()
             if dispatched:
+                if not dispatch_logged:
+                    dispatch_logged = True
+                    self._emit_dispatch_started(request.stage, url)
                 self._emit_inflight_aborted(request.stage, cancellation, socket_closed=socket_closed)
             raise
         finally:
-            cancellation.seal_telemetry()
+            cancellation.seal()
 
     def generate(self, request: LLMRequest) -> LLMResponse:
         checkpoint = self.killswitch.checkpoint(request.stage, "Gemini preflight")
@@ -663,9 +671,7 @@ class GeminiApiBackend(LLMBackend):
             estimated_search_queries=int(grounded), shared_output_limit=True,
         )
         ticket = _Ticket(self.budget, raw_ticket, self.audit)
-        cancellation = _Cancellation(
-            on_dispatch=lambda: self._emit_dispatch_started(request.stage, url),
-        )
+        cancellation = _Cancellation()
         rejected = False
         reason = "Request failed before dispatch"
         try:
@@ -1065,20 +1071,16 @@ class OpenAICompatibleBackend(LLMBackend):
             self.killswitch.assert_alive(request.stage, f"{self.backend} dispatch", since=checkpoint)
 
             def _emit_dispatch_started() -> None:
-                if self.audit is None:
-                    return
                 host = (urlsplit(self.url).hostname or "").strip().lower()
-                try:
-                    self.audit.append(
-                        request.stage,
-                        "llm_dispatch_started",
-                        "llm",
-                        {"backend": self.backend, "host": host, "in_flight": True},
-                    )
-                except (OSError, RuntimeError, ValueError):
-                    pass
+                _try_append_audit(
+                    self.audit,
+                    request.stage,
+                    "llm_dispatch_started",
+                    "llm",
+                    {"backend": self.backend, "host": host, "in_flight": True},
+                )
 
-            cancellation = _Cancellation(on_dispatch=_emit_dispatch_started)
+            cancellation = _Cancellation()
             opener = build_opener(
                 ProxyHandler({}), _NoRedirects(),
                 _HttpTransport(cancellation), _HttpsTransport(cancellation),
@@ -1101,49 +1103,57 @@ class OpenAICompatibleBackend(LLMBackend):
 
             thread = threading.Thread(target=worker, daemon=True)
             thread.start()
+            dispatch_logged = False
             try:
                 deadline = started + self.config.step_timeout_sec
                 while True:
                     try:
                         self.killswitch.assert_alive(request.stage, f"{self.backend} response", since=checkpoint)
                     except KillSwitchTripped:
-                        dispatched, socket_closed = cancellation.seal_telemetry()
+                        dispatched, socket_closed = cancellation.seal_with_status()
                         if thread.is_alive():
                             thread.join(timeout=0.05)
-                        if dispatched and self.audit is not None:
+                        if dispatched:
+                            if not dispatch_logged:
+                                dispatch_logged = True
+                                _emit_dispatch_started()
                             in_flight_ms = (
                                 round((time.monotonic_ns() - cancellation.dispatch_started_ns) / 1_000_000.0, 2)
                                 if cancellation.dispatch_started_ns is not None
                                 else 0.0
                             )
-                            try:
-                                self.audit.append(
-                                    request.stage,
-                                    "llm_inflight_aborted",
-                                    "llm",
-                                    {
-                                        "backend": self.backend,
-                                        "in_flight_aborted": True,
-                                        "socket_closed": bool(socket_closed),
-                                        "in_flight_ms": in_flight_ms,
-                                    },
-                                )
-                            except (OSError, RuntimeError, ValueError):
-                                pass
+                            _try_append_audit(
+                                self.audit,
+                                request.stage,
+                                "llm_inflight_aborted",
+                                "llm",
+                                {
+                                    "backend": self.backend,
+                                    "in_flight_aborted": True,
+                                    "socket_closed": bool(socket_closed),
+                                    "in_flight_ms": in_flight_ms,
+                                },
+                            )
                         raise
+                    if not dispatch_logged and cancellation.dispatch_event.is_set():
+                        dispatch_logged = True
+                        _emit_dispatch_started()
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
-                        cancellation.seal_telemetry()
+                        cancellation.seal()
                         if thread.is_alive():
                             thread.join(timeout=0.05)
                         raise TimeoutError(f"{self.backend} request timed out")
                     try:
                         kind, value = result_q.get(timeout=min(_OPENAI_POLL_SECONDS, remaining))
+                        if not dispatch_logged and cancellation.dispatch_event.is_set():
+                            dispatch_logged = True
+                            _emit_dispatch_started()
                         break
                     except Empty:
                         continue
             finally:
-                cancellation.seal_telemetry()
+                cancellation.seal()
                 if thread.is_alive():
                     thread.join(timeout=0.05)
 

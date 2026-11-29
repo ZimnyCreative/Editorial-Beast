@@ -331,6 +331,79 @@ class TestM15BBroadsheetAesthetics(unittest.TestCase):
         w, h = struct.unpack(">II", raw[16:24])
         self.assertEqual((w, h), (360, 360))
 
+    def test_t2_split_verification_pills_private_draft_banner_and_undated_freshness_label(self) -> None:
+        # 1. Unreviewed private draft (like Flagship #6) splits VERIFIED and renders visible PRIVATE DRAFT strip.
+        private_pkt = {
+            **_sample_packet(),
+            "private_draft": True,
+            "freshness": {
+                "summary": {"current": 2, "stale": 1, "missing": 3, "unverifiable": 0},
+                "sources": [
+                    {"source_id": "S001", "freshness_status": "Stale", "source_missing": False},
+                    {"source_id": "S004", "freshness_status": "Missing", "source_missing": False},
+                ],
+            },
+        }
+        priv_art = render_broadsheet_html(private_pkt)
+        priv_idx = _render_edition_index_html([private_pkt])
+
+        for label, html_out in (("private_article", priv_art), ("private_index", priv_idx)):
+            with self.subTest(view=label):
+                self.assertIn("PACKET HASHES VERIFIED", html_out)
+                self.assertIn("EDITORIAL REVIEW: UNREVIEWED GALLEY", html_out)
+                self.assertNotIn('<span class="pill">VERIFIED</span>', html_out)
+                self.assertNotIn("EDITORIAL REVIEW: PASSED", html_out)
+
+        self.assertIn('class="draft-banner"', priv_art)
+        self.assertIn("PRIVATE DRAFT — UNREVIEWED GALLEY", priv_art)
+        self.assertNotIn("PRIVATE DRAFT — FOR HUMAN EDITORIAL REVIEW ONLY", priv_art)
+        self.assertIn("Freshness: 2 Current · 1 Stale · 3 Undated", priv_art)
+        self.assertNotIn("3 Missing", priv_art)
+
+        # 2. Published flagship (no PRIVATE DRAFT header) shows EDITORIAL REVIEW: PASSED and no draft banner.
+        published_pkt = {
+            **_sample_packet(),
+            "private_draft": False,
+            "freshness": {
+                "summary": {"current": 4, "stale": 0, "missing": 2, "unverifiable": 0},
+                "sources": [
+                    {"source_id": "S001", "freshness_status": "Missing", "source_missing": False},
+                    {"source_id": "S002", "freshness_status": "Missing", "source_missing": True},
+                ],
+            },
+        }
+        pub_art = render_broadsheet_html(published_pkt)
+        pub_idx = _render_edition_index_html([published_pkt])
+        for label, html_out in (("published_article", pub_art), ("published_index", pub_idx)):
+            with self.subTest(view=label):
+                self.assertIn("PACKET HASHES VERIFIED", html_out)
+                self.assertIn("EDITORIAL REVIEW: PASSED", html_out)
+                self.assertNotIn("UNREVIEWED GALLEY", html_out)
+        self.assertNotIn('class="draft-banner"', pub_art)
+        # Deleted file stays truthfully surfaced as Missing File alongside Undated count.
+        self.assertIn("Freshness: 4 Current · 0 Stale · 1 Undated · 1 Missing File", pub_art)
+
+        # 3. Untrusted editorial_review_status fails closed to allowlist (zero XSS).
+        xss_pkt = {
+            **_sample_packet(),
+            "private_draft": True,
+            "editorial_review_status": "<script>alert(1)</script>",
+        }
+        xss_art = render_broadsheet_html(xss_pkt)
+        self.assertIn("EDITORIAL REVIEW: UNREVIEWED GALLEY", xss_art)
+        self.assertNotIn("<script>", xss_art)
+
+        # 4. Committed Flagship #6 site/ reflects split pills, draft banner, and Undated label.
+        f6_index = (F6_DIR / "site" / "index.html").read_text(encoding="utf-8")
+        f6_article = (
+            F6_DIR / "site" / "articles" / "01-flagship-06-bls-dissent-correction.html"
+        ).read_text(encoding="utf-8")
+        self.assertIn("PACKET HASHES VERIFIED", f6_index)
+        self.assertIn("EDITORIAL REVIEW: UNREVIEWED GALLEY", f6_index)
+        self.assertIn("PRIVATE DRAFT — UNREVIEWED GALLEY", f6_article)
+        self.assertIn("3 Undated", f6_article)
+        self.assertNotIn("3 Missing", f6_article)
+
 
 if __name__ == "__main__":
     unittest.main()

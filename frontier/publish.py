@@ -38,11 +38,13 @@ body{margin:0;background:var(--paper-outer);color:var(--ink-primary);font:18px/1
 .masthead h1{margin:0;font-family:var(--font-display);font-size:clamp(1.85rem,3.4vw,2.55rem);line-height:1.04;letter-spacing:-0.02em;color:var(--ink-primary)}
 .colophon-sub{font-family:var(--font-mono);font-size:.68rem;letter-spacing:.09em;text-transform:uppercase;color:var(--ink-muted);margin-top:3px}
 .colophon-sub strong{color:var(--ink-primary);font-weight:700}
-.masthead-actions{display:flex;align-items:center;gap:14px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end}
+.masthead-actions{display:flex;align-items:center;gap:14px;flex-shrink:1;min-width:0;flex-wrap:wrap;justify-content:flex-end}
+.masthead-actions .meta{max-width:100%;overflow-wrap:anywhere}
 .masthead-nav{font-family:var(--font-ui);font-size:.86rem;font-weight:600;color:var(--editorial-red);text-decoration:none;white-space:nowrap}
 .masthead-nav:hover{text-decoration:underline}
 .kicker{font-family:var(--font-ui);font-size:.76rem;text-transform:uppercase;letter-spacing:.12em;color:var(--editorial-red);font-weight:700}
-.banner{font-family:var(--font-mono);font-size:.78rem;background:var(--paper-surface);border:1px solid var(--paper-rule);border-left:4px solid var(--editorial-red);padding:8px 12px;margin-bottom:18px;color:var(--ink-secondary);overflow-wrap:anywhere}
+.banner{font-family:var(--font-mono);font-size:.78rem;background:var(--paper-surface);border:1px solid var(--paper-rule);border-left:4px solid var(--editorial-red);padding:8px 12px;margin-bottom:16px;color:var(--ink-secondary);overflow-wrap:anywhere}
+.draft-banner{font-family:var(--font-mono);font-size:.78rem;background:var(--amber-bg);border:1px solid #D97706;border-left:4px solid var(--amber-ink);padding:8px 12px;margin-bottom:16px;color:var(--amber-ink);overflow-wrap:anywhere}
 .card{background:var(--paper-surface);border:1px solid var(--paper-rule);padding:22px 24px;margin-bottom:18px}
 .card h2{margin:0 0 8px;font-family:var(--font-display);font-size:1.55rem;line-height:1.2}
 .card h2 a{color:var(--ink-primary);text-decoration:none}
@@ -148,6 +150,51 @@ def slugify_topic(topic: str, index: int = 1) -> str:
 
 
 _PRIVATE_BANNER = "PRIVATE DRAFT — FOR HUMAN EDITORIAL REVIEW ONLY — NOT PUBLISHED"
+_ALLOWED_EDITORIAL_REVIEW_STATUSES = frozenset({"UNREVIEWED GALLEY", "PASSED"})
+
+
+def _has_private_draft_header(markdown: str) -> bool:
+    """Return True when draft markdown begins with a PRIVATE DRAFT header banner."""
+    for line in markdown.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        return stripped == _PRIVATE_BANNER or stripped.upper().startswith("PRIVATE DRAFT")
+    return False
+
+
+def _resolve_editorial_review_status(packet: dict) -> tuple[bool, str]:
+    """Return (is_private_draft, allowlisted_editorial_review_status)."""
+    is_private = bool(packet.get("private_draft"))
+    raw = str(packet.get("editorial_review_status") or "").strip().upper()
+    if raw in _ALLOWED_EDITORIAL_REVIEW_STATUSES:
+        return is_private, raw
+    if raw in {"APPROVED", "REVIEWED"}:
+        return is_private, "PASSED"
+    return is_private, ("UNREVIEWED GALLEY" if is_private else "PASSED")
+
+
+def _format_freshness_display_badge(freshness: dict | None) -> str:
+    """Render HTML freshness pill, mapping undated 'Missing' counts to 'Undated' on screen."""
+    if not freshness or not isinstance(freshness.get("summary"), dict):
+        return ""
+    s = freshness["summary"]
+    current = int(s.get("current", 0) or 0)
+    stale = int(s.get("stale", 0) or 0)
+    missing_total = int(s.get("missing", 0) or 0)
+    sources = freshness.get("sources") if isinstance(freshness.get("sources"), list) else []
+    file_missing = sum(
+        1 for src in sources if isinstance(src, dict) and bool(src.get("source_missing"))
+    )
+    undated = max(0, missing_total - file_missing)
+    pill_cls = "pill-warn" if (stale > 0 or file_missing > 0) else "pill"
+    parts = [f"{current} Current", f"{stale} Stale", f"{undated} Undated"]
+    if file_missing > 0:
+        parts.append(f"{file_missing} Missing File")
+    unverifiable = int(s.get("unverifiable", 0) or 0)
+    if unverifiable > 0:
+        parts.append(f"{unverifiable} Unverifiable")
+    return f' <span class="{pill_cls}">Freshness: {" · ".join(parts)}</span>'
 
 
 def _parse_draft_markdown(markdown: str) -> tuple[str, str, list[str]]:
@@ -1305,15 +1352,21 @@ def _render_packet_article_html(
     )
     as_of_str = str(packet.get("as_of_utc") or "")
     freshness = packet.get("freshness") if isinstance(packet.get("freshness"), dict) else None
-    fresh_badge = ""
-    if freshness and isinstance(freshness.get("summary"), dict):
-        s = freshness["summary"]
-        pill_cls = "pill-warn" if s.get("stale", 0) > 0 else "pill"
-        unv_part = f' · {s.get("unverifiable", 0)} Unverifiable' if s.get("unverifiable", 0) > 0 else ""
-        fresh_badge = (
-            f' <span class="{pill_cls}">Freshness: {s.get("current", 0)} Current · '
-            f'{s.get("stale", 0)} Stale · {s.get("missing", 0)} Missing{unv_part}</span>'
-        )
+    fresh_badge = _format_freshness_display_badge(freshness)
+    is_private_draft, ed_status = _resolve_editorial_review_status(packet)
+    ed_pill_cls = "pill pill-warn" if ed_status == "UNREVIEWED GALLEY" else "pill"
+    status_pills_html = (
+        f'<span class="pill">PACKET HASHES VERIFIED</span> '
+        f'<span class="{ed_pill_cls}">EDITORIAL REVIEW: {esc(ed_status)}</span>'
+    )
+    draft_banner_html = (
+        '<div class="draft-banner" role="status">'
+        "<strong>PRIVATE DRAFT — UNREVIEWED GALLEY</strong> · "
+        "Packet artifact hashes are cryptographically verified; human editorial review has not cleared this draft for publication."
+        "</div>"
+        if (is_private_draft or ed_status == "UNREVIEWED GALLEY")
+        else ""
+    )
     dateline = f" · As of {esc(as_of_str)}" if as_of_str else ""
     socratic_items = []
     for ch in packet.get("socratic_challenges") or []:
@@ -1356,12 +1409,13 @@ def _render_packet_article_html(
   </div>
 </header>
 <div class="banner">OFFLINE STATIC EDITION · ZERO CDN / ZERO JS / ZERO TRACKING · Run <code>{esc(packet['run_id'])}</code>{dateline} · Cost ${packet['cost_usd']:.4f} · Voice {packet['voice_score']}/50</div>
+{draft_banner_html}
 {xray_legend_html}
 {shift_card_html}
 <article class="prose">
   <h1>{esc(packet['title'])}</h1>
   <p class="deck">{esc(packet['deck'])}</p>
-  <p class="meta">Backend: {esc(packet['backend'])} · Model: {esc(packet['model'])} · Clean sources: {packet['clean_sources']} · Quarantined: {packet['quarantined_sources']}{fresh_badge}</p>
+  <p class="meta">{status_pills_html} · Backend: {esc(packet['backend'])} · Model: {esc(packet['model'])} · Clean sources: {packet['clean_sources']} · Quarantined: {packet['quarantined_sources']}{fresh_badge}</p>
   {paragraphs_html}
 </article>
 {quarantine_drawer_html}
@@ -1399,12 +1453,16 @@ def _render_edition_card(pkt: dict) -> str:
         f'Audit <code>{esc(pkt["audit_head_hash"][:24])}…</code>'
         "</div>"
     )
+    _, ed_status = _resolve_editorial_review_status(pkt)
+    ed_pill_cls = "pill pill-warn" if ed_status == "UNREVIEWED GALLEY" else "pill"
     return (
         f'<article class="card">'
         f'<div class="kicker">Run {esc(pkt["run_id"])} · {esc(pkt["backend"])}{urgent_badge}</div>'
         f'<h2><a href="articles/{esc(pkt["slug"])}.html">{esc(pkt["title"])}</a></h2>'
         f'<p class="deck">{esc(pkt["deck"])}</p>'
-        f'<p class="meta"><span class="pill">VERIFIED</span> Voice {pkt["voice_score"]}/50 · '
+        f'<p class="meta"><span class="pill">PACKET HASHES VERIFIED</span> '
+        f'<span class="{ed_pill_cls}">EDITORIAL REVIEW: {esc(ed_status)}</span> '
+        f'Voice {pkt["voice_score"]}/50 · '
         f'Quotes: {len(pkt["quotes"])} · Cost: ${pkt["cost_usd"]:.4f} · '
         f'Audit: <code>{esc(pkt["audit_head_hash"][:16])}…</code></p>'
         f"{xray_strip}"
@@ -1548,6 +1606,10 @@ def publish_packets(
                 loaded = strict_json(fh.read())
                 if isinstance(loaded, dict):
                     evidence_data = loaded
+        private_draft = _has_private_draft_header(draft_md) or bool(receipt.get("private_draft"))
+        raw_editorial_review = str(
+            receipt.get("editorial_review_status") or evidence_data.get("editorial_review_status") or ""
+        ).strip().upper()
         title, deck, paragraphs = _parse_draft_markdown(draft_md)
         raw_quotes = evidence_data.get("verified_quotes", [])
         quotes_list: list[dict] = []
@@ -1636,6 +1698,8 @@ def publish_packets(
             "quarantined_sources": int(counts.get("quarantined_sources", len(quarantined_source_records))),
             "audit_head_hash": str(receipt.get("audit_head_hash") or ""),
             "artifact_hashes": receipt.get("artifact_hashes") or {},
+            "private_draft": private_draft,
+            "editorial_review_status": raw_editorial_review,
         }
         html_path = assert_path_within(articles_dir / f"{slug}.html", site_root)
         atomic_write(

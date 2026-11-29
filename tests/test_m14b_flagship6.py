@@ -64,7 +64,7 @@ class Milestone14BFlagship6Tests(unittest.TestCase):
         committed_art = (f6_dir / "site" / "articles" / "01-flagship-06-bls-dissent-correction.html").read_text(encoding="utf-8")
         self.assertIn("2 Current", committed_art)
         self.assertIn("1 Stale", committed_art)
-        self.assertIn("3 Missing", committed_art)
+        self.assertIn("3 Undated", committed_art)
         with tempfile.TemporaryDirectory(prefix="eb-pub-future-") as tmp:
             t = Path(tmp)
             # Mock system clock to Dec 15 (>30d after Nov 6): default publish_packets must pin to receipt's
@@ -80,7 +80,7 @@ class Milestone14BFlagship6Tests(unittest.TestCase):
             rerender_default = (t / "site_default" / "articles" / "01-flagship-06-bls-dissent-correction.html").read_text(encoding="utf-8")
             self.assertEqual(committed_art, rerender_default)
 
-            # Explicit future clock >30d after Nov 6 (2026-12-15) must flip both Current sources to Stale (0 Current, 3 Stale, 3 Missing).
+            # Explicit future clock >30d after Nov 6 (2026-12-15) must flip both Current sources to Stale (0 Current, 3 Stale, 3 Undated).
             publish_packets(
                 f6_dir / "packet",
                 t / "site_dec15",
@@ -92,7 +92,7 @@ class Milestone14BFlagship6Tests(unittest.TestCase):
             rerender_future = (t / "site_dec15" / "articles" / "01-flagship-06-bls-dissent-correction.html").read_text(encoding="utf-8")
             self.assertIn("0 Current", rerender_future)
             self.assertIn("3 Stale", rerender_future)
-            self.assertIn("3 Missing", rerender_future)
+            self.assertIn("3 Undated", rerender_future)
             self.assertNotIn("2 Current", rerender_future)
 
     def test_xray_prefers_inline_cited_source_for_duplicate_boilerplate_quotes(self):

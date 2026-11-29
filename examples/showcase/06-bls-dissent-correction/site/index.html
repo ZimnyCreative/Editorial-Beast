@@ -26,11 +26,13 @@ body{margin:0;background:var(--paper-outer);color:var(--ink-primary);font:18px/1
 .masthead h1{margin:0;font-family:var(--font-display);font-size:clamp(1.85rem,3.4vw,2.55rem);line-height:1.04;letter-spacing:-0.02em;color:var(--ink-primary)}
 .colophon-sub{font-family:var(--font-mono);font-size:.68rem;letter-spacing:.09em;text-transform:uppercase;color:var(--ink-muted);margin-top:3px}
 .colophon-sub strong{color:var(--ink-primary);font-weight:700}
-.masthead-actions{display:flex;align-items:center;gap:14px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end}
+.masthead-actions{display:flex;align-items:center;gap:14px;flex-shrink:1;min-width:0;flex-wrap:wrap;justify-content:flex-end}
+.masthead-actions .meta{max-width:100%;overflow-wrap:anywhere}
 .masthead-nav{font-family:var(--font-ui);font-size:.86rem;font-weight:600;color:var(--editorial-red);text-decoration:none;white-space:nowrap}
 .masthead-nav:hover{text-decoration:underline}
 .kicker{font-family:var(--font-ui);font-size:.76rem;text-transform:uppercase;letter-spacing:.12em;color:var(--editorial-red);font-weight:700}
-.banner{font-family:var(--font-mono);font-size:.78rem;background:var(--paper-surface);border:1px solid var(--paper-rule);border-left:4px solid var(--editorial-red);padding:8px 12px;margin-bottom:18px;color:var(--ink-secondary);overflow-wrap:anywhere}
+.banner{font-family:var(--font-mono);font-size:.78rem;background:var(--paper-surface);border:1px solid var(--paper-rule);border-left:4px solid var(--editorial-red);padding:8px 12px;margin-bottom:16px;color:var(--ink-secondary);overflow-wrap:anywhere}
+.draft-banner{font-family:var(--font-mono);font-size:.78rem;background:var(--amber-bg);border:1px solid #D97706;border-left:4px solid var(--amber-ink);padding:8px 12px;margin-bottom:16px;color:var(--amber-ink);overflow-wrap:anywhere}
 .card{background:var(--paper-surface);border:1px solid var(--paper-rule);padding:22px 24px;margin-bottom:18px}
 .card h2{margin:0 0 8px;font-family:var(--font-display);font-size:1.55rem;line-height:1.2}
 .card h2 a{color:var(--ink-primary);text-decoration:none}
@@ -117,7 +119,7 @@ a:focus-visible,summary:focus-visible{outline:2px solid var(--editorial-red);out
   </div>
 </header>
 <div class="banner">LOCAL STATIC BROADSHEET · ZERO EXTERNAL JS / ZERO CDN / ZERO TRACKING</div>
-<section><div class="kicker">READ NOW</div><article class="card"><div class="kicker">Run flagship-06-bls-dissent-correction · gemini-api</div><h2><a href="articles/01-flagship-06-bls-dissent-correction.html">Late Filers Acquitted the Sample, Not the Baseline</a></h2><p class="deck">November&#x27;s payroll revisions demolished my October case for downward late-reporting drift, yet market celebration mistakes a completed establishment sample for a reconciled tax universe.</p><p class="meta"><span class="pill">VERIFIED</span> Voice 50/50 · Quotes: 97 · Cost: $0.2692 · Audit: <code>5230e3341d6e3ccb…</code></p><div class="xray-index-strip xray-only"><strong>X-Ray:</strong> Clean sources 6 · Spiked at Gate 0 · Position Shift: <span class="pill pill-warn">REVERSED</span> · Audit <code>5230e3341d6e3ccb96b7d1af…</code></div></article></section>
+<section><div class="kicker">READ NOW</div><article class="card"><div class="kicker">Run flagship-06-bls-dissent-correction · gemini-api</div><h2><a href="articles/01-flagship-06-bls-dissent-correction.html">Late Filers Acquitted the Sample, Not the Baseline</a></h2><p class="deck">November&#x27;s payroll revisions demolished my October case for downward late-reporting drift, yet market celebration mistakes a completed establishment sample for a reconciled tax universe.</p><p class="meta"><span class="pill">PACKET HASHES VERIFIED</span> <span class="pill pill-warn">EDITORIAL REVIEW: UNREVIEWED GALLEY</span> Voice 50/50 · Quotes: 97 · Cost: $0.2692 · Audit: <code>5230e3341d6e3ccb…</code></p><div class="xray-index-strip xray-only"><strong>X-Ray:</strong> Clean sources 6 · Spiked at Gate 0 · Position Shift: <span class="pill pill-warn">REVERSED</span> · Audit <code>5230e3341d6e3ccb96b7d1af…</code></div></article></section>
 </div>
 </body>
 </html>

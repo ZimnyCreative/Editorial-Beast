@@ -578,8 +578,20 @@ def _dissent(args):
 
 def _gather(args) -> int:
     cwd = resolve_trusted_root(Path.cwd())
+    out_resolved = resolve_trusted_root(args.out_dir) if args.out_dir.is_absolute() else (cwd / args.out_dir)
+    state_resolved = (
+        resolve_trusted_root(args.state_dir)
+        if (args.state_dir is not None and args.state_dir.is_absolute())
+        else None
+    )
+    if state_resolved is not None and not state_resolved.is_relative_to(cwd):
+        base_dir = state_resolved.parent
+        default_traces = base_dir / "traces"
+    else:
+        base_dir = cwd
+        default_traces = None
     root, state_dir, output_dir, traces_dir = _resolve_workspace(
-        cwd, args.state_dir, None, None, (args.out_dir,),
+        base_dir, args.state_dir, out_resolved, default_traces, (args.out_dir,),
     )
     env_file = resolve_trusted_root(args.env_file) if args.env_file is not None else None
     if env_file is not None and not env_file.is_relative_to(root) and not env_file.is_relative_to(cwd):

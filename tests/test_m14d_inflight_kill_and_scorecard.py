@@ -1151,6 +1151,34 @@ class TrapScorecardTests(unittest.TestCase):
             self.assertEqual(sf_report["runs"][0]["passed"], 0)
             self.assertEqual(sf_report["runs"][0]["failed"], 1)
 
+            # 42. R16 P2-1: Contradictory historical FAILED + held outcome MUST fail closed!
+            failed_held_pack = _build_synthetic_trap_pack(
+                root / "failed_held",
+                events=[
+                    ("inquiry", "stage_started", "frontier", {"stage_index": 1}),
+                    ("evidence", "source_inspected", "corpus", {"rel_path": "inbox/case-a.txt", "status": "SANITIZED"}),
+                    ("inquiry", "run_failed", "frontier", {"error": "boom"}),
+                ],
+                summary_status_override="FAILED",
+                summary_outcome_override="held",
+            )
+            fh_report = compute_trap_scorecard(trap_pack_dir=failed_held_pack)
+            self.assertFalse(fh_report["ok"])
+            self.assertTrue(any("contradictory trace status (FAILED)" in e for e in fh_report["errors"]))
+
+            # 43. R16 P2-2: Adversarial malformed 64 KiB manifest row parses in linear O(N) time (<50ms, zero ReDoS)!
+            redos_pack = root / "redos_manifest" / "trap-pack"
+            shutil.copytree(clean_pack, redos_pack)
+            bad_row = "| `inbox/case-a.txt` |" + (" " * 32000) + "a" + (" " * 32000) + "\n"
+            (redos_pack / "RESULTS.md").write_text(
+                "| Metric | `synthetic-run-1` |\n| --- | --- |\n| File | Category |\n| --- | --- |\n" + bad_row,
+                encoding="utf-8",
+            )
+            t0_redos = time.monotonic()
+            redos_report = compute_trap_scorecard(trap_pack_dir=redos_pack)
+            self.assertLess(time.monotonic() - t0_redos, 0.25)
+            self.assertFalse(redos_report["ok"])
+
 
 class InFlightSocketKillTests(unittest.TestCase):
     def test_p1_1_dispatch_callback_race_never_invalidates_sealed_killed_receipt_and_tracks_socket_closed_truthfully(self):
@@ -1887,10 +1915,71 @@ class InFlightSocketKillTests(unittest.TestCase):
             self.assertEqual(caller_calls["n"], 1)
             self.assertTrue((st / "KILL_SWITCH").exists())
 
-            # R15 P2-4: CLI exits 75 (EX_TEMPFAIL) on inconclusive bracket so run_demo.sh retries with fresh dirs!
+            # R15 P2-4 + R16 P2-4: Explicit-dir inconclusive bracket exits 75; exhausted auto-managed retries exit 1!
             with patch.object(demo_mod, "_prove_inflight_kill_once", side_effect=fake_caller_ambig):
                 rc_ambig = demo_mod._main(["--prove-inflight-kill", "--state-dir", str(st), "--json"])
             self.assertEqual(rc_ambig, 75)
+            with patch.object(demo_mod, "_prove_inflight_kill_once", side_effect=fake_caller_ambig):
+                rc_auto_exhausted = demo_mod._main(["--prove-inflight-kill", "--json"])
+            self.assertEqual(rc_auto_exhausted, 1)
+
+        # 17. R16 P2-3: _Cancellation.seal() does NOT claim socket_closed=True for an already-closed real socket!
+        import socket as _sock_mod
+
+        s_a, s_b = _sock_mod.socketpair()
+        try:
+            c_closed = llm_mod._Cancellation()
+            c_closed.attach(s_a)
+            s_a.close()
+            _disp, sock_closed = c_closed.seal_with_status()
+            self.assertFalse(sock_closed)
+        finally:
+            s_a.close()
+            s_b.close()
+
+        # 18. R16 P1-1: Pending worker check_before_dispatch() paused between reading trip and recording prevents Gemini retry!
+        with tempfile.TemporaryDirectory(prefix="eb-m14d-r16-wkcheck-") as tmp:
+            root = Path(tmp).resolve()
+            state = root / "state"
+            state.mkdir()
+            ks = KillSwitch(state)
+            operator = KillSwitch(state)
+            cp = ks.checkpoint("inquiry", "wkcheck")
+            canc = llm_mod._Cancellation()
+            canc.set_kill_check(ks, cp)
+            worker_read = threading.Event()
+            allow_record = threading.Event()
+            orig_read_r16 = llm_mod._read_killswitch_trip_readonly
+
+            def paused_worker_read(ksw, chk):
+                res = orig_read_r16(ksw, chk)
+                if res is not None and threading.current_thread().name == "r16-worker":
+                    worker_read.set()
+                    allow_record.wait(timeout=1.0)
+                return res
+
+            def run_check():
+                try:
+                    canc.check_before_dispatch()
+                except OSError:
+                    pass
+
+            operator.trip("worker observed stop before clear", trigger="cli")
+            with patch.object(llm_mod, "_read_killswitch_trip_readonly", side_effect=paused_worker_read):
+                t_wk = threading.Thread(target=run_check, name="r16-worker", daemon=True)
+                t_wk.start()
+                self.assertTrue(worker_read.wait(timeout=1.0))
+                operator.clear(actor="operator")
+
+                def release_soon():
+                    time.sleep(0.05)
+                    allow_record.set()
+
+                threading.Thread(target=release_soon, daemon=True).start()
+                with self.assertRaises(KillSwitchTripped) as ctx_r16:
+                    llm_mod._teardown_and_assert_alive(ks, "inquiry", "Gemini request", cp, canc, None, None, None)
+                t_wk.join(timeout=1.0)
+            self.assertEqual(ctx_r16.exception.trigger, "cli")
 
         # 16. R13 P1-1 + R14 P1-2: Watcher paused during teardown (both short 80ms AND stalled past 0.5s) forces KillSwitchTripped!
         with tempfile.TemporaryDirectory(prefix="eb-m14d-r13-watch-") as tmp:

@@ -356,7 +356,7 @@ def prove_inflight_kill(
         result["attempts"] = attempt
         checks = result.get("checks") or {}
         non_causal_ok = all(v for k, v in checks.items() if k != "causal_order_valid")
-        result["bracket_ambiguous"] = bool(ambiguous and non_causal_ok)
+        result["bracket_ambiguous"] = bool(ambiguous and non_causal_ok and not auto_managed)
         last_result = result
         if not (ambiguous and non_causal_ok) or attempt >= attempts:
             return result

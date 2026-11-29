@@ -362,7 +362,7 @@ def _teardown_and_assert_alive(
     watcher: threading.Thread | None,
     worker: threading.Thread | None,
 ) -> bool:
-    """Seal socket, join worker while watcher is active, stop+join watcher, and fail closed if watcher stalled."""
+    """Seal socket, join worker while watcher is active, stop+join watcher, and fail closed if kill checks stall."""
     dispatched = cancellation.seal()
     if worker is not None and worker.is_alive():
         worker.join(timeout=0.05)
@@ -375,7 +375,12 @@ def _teardown_and_assert_alive(
             raise KillSwitchTripped(
                 "Kill switch watcher stalled during teardown", "watcher", utc_now(), stage, action,
             )
-    # Watcher is guaranteed terminated before this final trip read (zero race with watcher recording).
+    if not cancellation.wait_kill_check_idle(timeout=0.5):
+        _assert_alive_settled(killswitch, stage, action, checkpoint, cancellation=cancellation)
+        raise KillSwitchTripped(
+            "Worker kill check stalled during teardown", "watcher", utc_now(), stage, action,
+        )
+    # Both watcher and any worker pre-dispatch kill check are guaranteed idle before this final trip read.
     _assert_alive_settled(killswitch, stage, action, checkpoint, cancellation=cancellation)
     return dispatched
 
@@ -424,6 +429,8 @@ def _start_kill_socket_watcher(
 class _Cancellation:
     def __init__(self):
         self._lock = threading.Lock()
+        self._kill_check_cond = threading.Condition(self._lock)
+        self._active_kill_checks = 0
         self._cancelled = threading.Event()
         self.dispatch_event = threading.Event()
         self._sealed = False
@@ -438,18 +445,36 @@ class _Cancellation:
         with self._lock:
             self._kill_check = (killswitch, checkpoint)
 
+    def wait_kill_check_idle(self, timeout: float = 0.5) -> bool:
+        """Wait until any in-flight check_before_dispatch() finishes recording its trip result."""
+        deadline = time.monotonic() + timeout
+        with self._kill_check_cond:
+            while self._active_kill_checks > 0:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._kill_check_cond.wait(timeout=remaining)
+            return True
+
     def check_before_dispatch(self) -> None:
         """Recheck killswitch immediately before sending bytes (after TCP/TLS connect)."""
-        with self._lock:
+        with self._kill_check_cond:
             kill_check = self._kill_check
-        if kill_check is None:
-            return
-        killswitch, checkpoint = kill_check
-        trip = _read_killswitch_trip_readonly(killswitch, checkpoint)
-        if trip is not None:
-            self.record_watcher_trip(*trip)
-            self.seal()
-            raise OSError("Request cancelled before dispatch")
+            if kill_check is None:
+                return
+            self._active_kill_checks += 1
+        try:
+            killswitch, checkpoint = kill_check
+            trip = _read_killswitch_trip_readonly(killswitch, checkpoint)
+            if trip is not None:
+                self.record_watcher_trip(*trip)
+                self.seal()
+                raise OSError("Request cancelled before dispatch")
+        finally:
+            with self._kill_check_cond:
+                self._active_kill_checks -= 1
+                if self._active_kill_checks == 0:
+                    self._kill_check_cond.notify_all()
 
     def record_watcher_trip(self, reason: str, trigger: str, ts_utc: str) -> None:
         with self._lock:
@@ -517,13 +542,23 @@ class _Cancellation:
             sock = self._socket
             self._socket = None
             if sock is not None:
+                was_open = False
+                try:
+                    fileno = getattr(sock, "fileno", None)
+                    if callable(fileno):
+                        was_open = fileno() >= 0
+                    else:
+                        was_open = not bool(getattr(sock, "_closed", False))
+                except OSError:
+                    was_open = False
                 try:
                     sock.shutdown(socket.SHUT_RDWR)
                 except OSError:
                     pass
                 finally:
                     sock.close()
-                    self._socket_closed = True
+                    if was_open:
+                        self._socket_closed = True
             return dispatched
 
     def seal_with_status(self) -> tuple[bool, bool]:

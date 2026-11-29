@@ -1,0 +1,53 @@
+{
+  "acquired_utc": "2026-11-29T04:03:17Z",
+  "files": [
+    {
+      "acquired_utc": "2026-11-29T04:03:17Z",
+      "acquisition_method": "fraser_direct_txt",
+      "bls_canonical_url": "https://www.bls.gov/news.release/archives/empsit_11062026.htm",
+      "bls_stats_url": "https://stats.bls.gov/news.release/archives/empsit_11062026.htm",
+      "bytes": 166972,
+      "filename": "nov_2026_empsit_11062026.txt",
+      "fraser_item_url": "https://fraser.stlouisfed.org/title/employment-situation-144/october-2026-742275",
+      "release_date_utc": "2026-11-06T13:30:00Z",
+      "release_id": "USDL-26-1632",
+      "sha256": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b",
+      "title": "The Employment Situation \u2014 October 2026",
+      "upstream_url": "https://fraser.stlouisfed.org/files/text/releases/bls/bls_employnews_USDL-26-1632.txt",
+      "verified_facts": {
+        "august_2026_revised_from": 133000,
+        "august_2026_revised_to": 186000,
+        "august_2026_revision_delta": 53000,
+        "combined_aug_sep_revision_delta": 84000,
+        "dissent_falsifier_august_threshold": 122000,
+        "dissent_falsifier_cleared": true,
+        "dissent_falsifier_september_margin_jobs": 1000,
+        "dissent_falsifier_september_revision_threshold": 30000,
+        "october_2026_initial_payrolls": 165000,
+        "september_2026_revised_from": 29000,
+        "september_2026_revised_to": 60000,
+        "september_2026_revision_delta": 31000
+      }
+    },
+    {
+      "acquired_utc": "2026-11-29T04:03:17Z",
+      "acquisition_method": "keenable_index_only_fetch_max_age_-1",
+      "bls_canonical_url": "https://www.bls.gov/news.release/archives/prebmk_08282026.htm",
+      "bls_stats_html_url": "https://stats.bls.gov/news.release/prebmk.nr0.htm",
+      "bls_stats_pdf_url": "https://stats.bls.gov/news.release/pdf/prebmk.pdf",
+      "bytes": 6635,
+      "filename": "aug28_2026_prebmk_08282026.txt",
+      "release_date_utc": "2026-08-28T14:00:00Z",
+      "release_id": "USDL-26-1425",
+      "sha256": "1a6c46a546e4affe7e47981b651b953cb790b3a6130831fda98889b5ac390c6c",
+      "title": "Current Employment Statistics Preliminary Benchmark (National) \u2014 March 2026",
+      "upstream_url": "https://stats.bls.gov/news.release/pdf/prebmk.pdf",
+      "verified_facts": {
+        "march_2026_preliminary_benchmark_percent": -0.1,
+        "march_2026_preliminary_benchmark_revision": -79000
+      }
+    }
+  ],
+  "public_domain_notice": "Authentic U.S. Bureau of Labor Statistics releases (17 U.S.C. \u00a7 105). Nov 6 release is unmodified FRASER plain text; Aug 28 preliminary benchmark is PDF-extracted plain text retrieved via Keenable index-only fetch (max_age_hours=-1) with original layout wrapping.",
+  "schema_version": "1.0"
+}

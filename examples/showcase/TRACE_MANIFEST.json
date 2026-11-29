@@ -23,7 +23,7 @@
       "replay_sha256": "f1835ffb6064c21596372051683631069ec1aafcc3b1fff3518bea3f95de5c1b",
       "run_id": "flagship-06-bls-dissent-correction",
       "site_index_path": "examples/showcase/06-bls-dissent-correction/site/index.html",
-      "site_index_sha256": "af1c6674c1a25b7155a76095e2113d8af6f60bd95a25cc17b8de97ec1021397c",
+      "site_index_sha256": "4b8b6623d1c555a8a5aa8dd4e1d751a040f7e200f84fe25bd95d725bb374ba1f",
       "title": "Late Filers Acquitted the Sample, Not the Baseline",
       "trace_head_path": "examples/showcase/06-bls-dissent-correction/traces/flagship-06-bls-dissent-correction.jsonl.head",
       "trace_head_sha256": "1bf625d4adde9e002b6c06aa77ac089325a367fddbb8bc5d53fb7b48d2f2d1a7",

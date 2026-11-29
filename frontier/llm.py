@@ -1,6 +1,7 @@
 """Official Gemini REST, deterministic mock, and offline recording replay."""
 
 import fcntl
+import hashlib
 import html
 import http.client
 import math
@@ -21,7 +22,7 @@ from urllib.request import (
 )
 
 from frontier._files import (
-    append_bytes, canonical_json, file_lock, read_file, resolve_trusted_root, safe_component, strict_json,
+    append_bytes, atomic_write, canonical_json, file_lock, read_file, resolve_trusted_root, safe_component, strict_json,
 )
 from frontier._mock_editorial import editorial_response
 from frontier.config import DEFAULT_GEMINI_HOST, FrontierConfig
@@ -122,7 +123,9 @@ class _Ticket:
             self.outcome = "settled"
             return True
 
-    def close(self, outcome: str, *, dispatched: bool | None = None, reason: str = "") -> bool:
+    def close(
+        self, outcome: str, *, dispatched: bool | None = None, reason: str = "", skip_audit: bool = False,
+    ) -> bool:
         with self._lock:
             if self._closed:
                 return False
@@ -135,7 +138,7 @@ class _Ticket:
             settle=settle,
             reason=reason or f"Reservation closed ({outcome})",
             dispatched=was_dispatched,
-            audit=self._audit,
+            audit=None if skip_audit else self._audit,
         )
         return True
 
@@ -167,28 +170,83 @@ class LLMBackend(ABC):
         """Generate one stage response after checking the kill switch and budget."""
 
 
-def _try_append_audit(audit: AuditTrail | None, stage: str, event: str, actor: str, data: dict) -> bool:
-    """Append telemetry to the audit trail only when its lock is uncontended (never stalls kill/deadline)."""
+def _audit_lock_busy(audit: AuditTrail | None) -> bool:
+    """Return True if the audit trail's in-process or cross-process lock is currently held."""
     if audit is None:
         return False
-    lock_path = audit.path.with_name(audit.path.name + ".lock")
-    try:
-        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    except OSError:
-        return False
-    try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return False
-        fcntl.flock(fd, fcntl.LOCK_UN)
-    finally:
-        os.close(fd)
-    try:
-        audit.append(stage, event, actor, data)
+    if not audit._lock.acquire(blocking=False):
         return True
-    except (OSError, RuntimeError, ValueError):
+    try:
+        lock_path = audit.path.with_name(audit.path.name + ".lock")
+        try:
+            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        except OSError:
+            return True
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            return False
+        finally:
+            os.close(fd)
+    finally:
+        audit._lock.release()
+
+
+def _try_append_audit(audit: AuditTrail | None, stage: str, event: str, actor: str, data: dict) -> bool:
+    """Append one hash-chained audit record holding BOTH locks non-blockingly (zero TOCTOU, zero stall)."""
+    if audit is None:
         return False
+    if not audit._lock.acquire(blocking=False):
+        return False
+    try:
+        lock_path = audit.path.with_name(audit.path.name + ".lock")
+        try:
+            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        except OSError:
+            return False
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            try:
+                verification, records = audit.read_verified(lock=False)
+                if not verification.ok or (records and records[0]["run_id"] != audit.run_id):
+                    audit._invalidate()
+                    return False
+                prev_hash = verification.head_hash
+                entry = {
+                    "seq": len(records) + 1,
+                    "ts_utc": utc_now(),
+                    "run_id": audit.run_id,
+                    "stage": redact_secrets(stage),
+                    "event": redact_secrets(event),
+                    "actor": redact_secrets(actor),
+                    "data": redact_secrets(data or {}),
+                    "prev_hash": prev_hash,
+                }
+                entry_hash = hashlib.sha256(canonical_json(entry)).hexdigest()
+                entry["entry_hash"] = entry_hash
+                append_bytes(audit.path, canonical_json(entry) + b"\n")
+                head_path = audit.path.with_name(audit.path.name + ".head")
+                atomic_write(
+                    head_path,
+                    canonical_json({"entries": entry["seq"], "head_hash": entry_hash}) + b"\n",
+                )
+                audit._invalidate()
+                return True
+            except (OSError, RuntimeError, ValueError):
+                audit._invalidate()
+                return False
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+    finally:
+        audit._lock.release()
 
 
 class _Cancellation:
@@ -557,7 +615,7 @@ class GeminiApiBackend(LLMBackend):
         except KillSwitchTripped:
             dispatched, socket_closed = cancellation.seal_with_status()
             if dispatched:
-                if not dispatch_logged:
+                if not dispatch_logged and cancellation.dispatch_event.is_set():
                     dispatch_logged = True
                     self._emit_dispatch_started(request.stage, url)
                 self._emit_inflight_aborted(request.stage, cancellation, socket_closed=socket_closed)
@@ -673,6 +731,7 @@ class GeminiApiBackend(LLMBackend):
         ticket = _Ticket(self.budget, raw_ticket, self.audit)
         cancellation = _Cancellation()
         rejected = False
+        kill_tripped = False
         reason = "Request failed before dispatch"
         try:
             if self.audit is not None and self._base_url == GEMINI_ORIGIN:
@@ -704,6 +763,9 @@ class GeminiApiBackend(LLMBackend):
                 reason = "Invalid Gemini response or usage metadata"
                 raise GeminiApiError(reason) from None
             return reply, candidates, usage
+        except KillSwitchTripped:
+            kill_tripped = True
+            raise
         except _GeminiHTTPError as error:
             rejected = error.status in _UNBILLED_REJECT_STATUS
             reason = str(error)
@@ -726,7 +788,8 @@ class GeminiApiBackend(LLMBackend):
             if dispatched and not rejected and reason == "Request failed before dispatch":
                 reason = "Request outcome unknown after dispatch"
             outcome = "settled_unknown" if (dispatched and not rejected) else "released"
-            ticket.close(outcome, dispatched=dispatched, reason=reason)
+            skip_audit = kill_tripped and _audit_lock_busy(self.audit)
+            ticket.close(outcome, dispatched=dispatched, reason=reason, skip_audit=skip_audit)
 
     @staticmethod
     def _search_query_count(candidates: list) -> int:
@@ -1107,34 +1170,7 @@ class OpenAICompatibleBackend(LLMBackend):
             try:
                 deadline = started + self.config.step_timeout_sec
                 while True:
-                    try:
-                        self.killswitch.assert_alive(request.stage, f"{self.backend} response", since=checkpoint)
-                    except KillSwitchTripped:
-                        dispatched, socket_closed = cancellation.seal_with_status()
-                        if thread.is_alive():
-                            thread.join(timeout=0.05)
-                        if dispatched:
-                            if not dispatch_logged:
-                                dispatch_logged = True
-                                _emit_dispatch_started()
-                            in_flight_ms = (
-                                round((time.monotonic_ns() - cancellation.dispatch_started_ns) / 1_000_000.0, 2)
-                                if cancellation.dispatch_started_ns is not None
-                                else 0.0
-                            )
-                            _try_append_audit(
-                                self.audit,
-                                request.stage,
-                                "llm_inflight_aborted",
-                                "llm",
-                                {
-                                    "backend": self.backend,
-                                    "in_flight_aborted": True,
-                                    "socket_closed": bool(socket_closed),
-                                    "in_flight_ms": in_flight_ms,
-                                },
-                            )
-                        raise
+                    self.killswitch.assert_alive(request.stage, f"{self.backend} response", since=checkpoint)
                     if not dispatch_logged and cancellation.dispatch_event.is_set():
                         dispatch_logged = True
                         _emit_dispatch_started()
@@ -1146,12 +1182,39 @@ class OpenAICompatibleBackend(LLMBackend):
                         raise TimeoutError(f"{self.backend} request timed out")
                     try:
                         kind, value = result_q.get(timeout=min(_OPENAI_POLL_SECONDS, remaining))
-                        if not dispatch_logged and cancellation.dispatch_event.is_set():
-                            dispatch_logged = True
-                            _emit_dispatch_started()
-                        break
                     except Empty:
                         continue
+                    self.killswitch.assert_alive(request.stage, f"{self.backend} response", since=checkpoint)
+                    if not dispatch_logged and cancellation.dispatch_event.is_set():
+                        dispatch_logged = True
+                        _emit_dispatch_started()
+                    break
+            except KillSwitchTripped:
+                dispatched, socket_closed = cancellation.seal_with_status()
+                if thread.is_alive():
+                    thread.join(timeout=0.05)
+                if dispatched:
+                    if not dispatch_logged and cancellation.dispatch_event.is_set():
+                        dispatch_logged = True
+                        _emit_dispatch_started()
+                    in_flight_ms = (
+                        round((time.monotonic_ns() - cancellation.dispatch_started_ns) / 1_000_000.0, 2)
+                        if cancellation.dispatch_started_ns is not None
+                        else 0.0
+                    )
+                    _try_append_audit(
+                        self.audit,
+                        request.stage,
+                        "llm_inflight_aborted",
+                        "llm",
+                        {
+                            "backend": self.backend,
+                            "in_flight_aborted": True,
+                            "socket_closed": bool(socket_closed),
+                            "in_flight_ms": in_flight_ms,
+                        },
+                    )
+                raise
             finally:
                 cancellation.seal()
                 if thread.is_alive():

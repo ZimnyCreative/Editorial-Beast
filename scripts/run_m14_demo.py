@@ -32,7 +32,7 @@ from frontier._files import (  # noqa: E402
 )
 from frontier.pipeline import verify_packet  # noqa: E402
 from frontier.publish import publish_packets  # noqa: E402
-from frontier.safety.audit import AuditTrail  # noqa: E402
+from frontier.safety.audit import AuditTrail, redact_secrets  # noqa: E402
 
 _EXPECTED_KILLED_TOP_ENTRIES = frozenset({"KILLED_RECEIPT.json", "QUARANTINED_PARTIAL"})
 _FORBIDDEN_PUBLISHED_ARTIFACTS = frozenset({
@@ -401,9 +401,11 @@ def prove_inflight_kill(
         )
         pre_trip_ns = time.monotonic_ns()
 
-        # Trigger genuine second-process `frontier kill` with a unique per-invocation correlation nonce.
+        # Trigger genuine second-process `frontier kill` with a prefix-first correlation nonce
+        # (sanitized & length-bounded identically to KillSwitch.trip so redaction/512B cap cannot truncate it).
         kill_nonce = uuid4().hex[:12]
-        effective_reason = f"{reason} [nonce={kill_nonce}]"
+        clean_reason = redact_secrets((reason or "").strip() or "Mid-flight demo abort")[:240]
+        effective_reason = f"[nonce={kill_nonce}] {clean_reason}"
         kill_cmd = _isolated_kill_cmd(
             root,
             "kill",
@@ -487,6 +489,8 @@ def prove_inflight_kill(
         )
 
         # Strict causal ordering anchored directly to the tripwire writer's monotonic clock (zero clamping!).
+        # Do not require cross-thread scheduling order between server EOF observer and parent receipt verifier;
+        # both must independently follow kill_before_trip_ns and each meet the strict <max_abort_ms SLA.
         kill_stamps = _parse_kill_monotonic_ns(kill_out)
         kill_before_trip_ns = kill_stamps[0] if kill_stamps is not None else None
         all_conns = server.connections()
@@ -499,8 +503,9 @@ def prove_inflight_kill(
             and accept_ns is not None
             and kill_before_trip_ns is not None
             and disconnect_ns is not None
-            and accept_ns < pre_trip_ns <= kill_before_trip_ns <= disconnect_ns <= receipt_verified_ns
+            and accept_ns < pre_trip_ns <= kill_before_trip_ns <= disconnect_ns
             and kill_before_trip_ns <= tripwire_visible_ns
+            and kill_before_trip_ns <= receipt_verified_ns
             and kill_before_trip_ns <= child_exited_ns
         )
         trip_to_disconnect_ms = (

@@ -44,16 +44,22 @@ __all__ = [
     "BLSEmploymentSituation",
     "BLSReleaseError",
     "COMPARATORS",
+    "ClauseEvaluation",
     "CompositeFalsifier",
     "EvidenceRecord",
     "FalsifierEvaluation",
     "FalsifierPredicate",
     "FalsifierVerdict",
+    "FlipDistance",
     "MonthRevision",
+    "SealedConcession",
+    "SealedConcessionEvaluation",
     "check_signed_delta_consistency",
+    "compute_flip_distance",
     "decimal_str",
     "evaluate_counterfactual_grid",
     "evaluate_falsifier",
+    "evaluate_sealed_concession",
     "format_utc",
     "is_authorized_domain",
     "lint_draft_arithmetic",
@@ -427,9 +433,22 @@ class FalsifierEvaluation:
     source_authority_domain: str | None = None
     sha256_evidence: str | None = None
     clause_results: tuple[FalsifierEvaluation, ...] = ()
+    unit: str = ""
+    # Used to check a sealed concession's rules. ``to_dict`` omits it, so committed receipts still recompute exactly.
+    required_pass: str | None = None
 
-    def to_dict(self) -> dict:
-        """Return a JSON-serializable mapping."""
+    @property
+    def flip_distance(self) -> FlipDistance:
+        """Signed arithmetic distance between the observation and the point where this verdict flips."""
+        return compute_flip_distance(self)
+
+    def to_dict(self, *, include_flip_distance: bool = False) -> dict:
+        """Return a JSON-serializable mapping.
+
+        Args:
+            include_flip_distance: Also add ``flip_distance`` here and in every clause result. The default output
+                is unchanged, so committed receipts still recompute exactly.
+        """
         result = {
             "verdict": self.verdict.value,
             "predicate_sha256": self.predicate_sha256,
@@ -445,13 +464,566 @@ class FalsifierEvaluation:
             "sha256_evidence": self.sha256_evidence,
             "reason_codes": list(self.reason_codes),
             "evaluated_at_utc": self.evaluated_at_utc,
-            "clause_results": [item.to_dict() for item in self.clause_results],
+            "clause_results": [
+                item.to_dict(include_flip_distance=include_flip_distance) for item in self.clause_results
+            ],
         }
         if self.falsifier_id is not None:
             result["falsifier_id"] = self.falsifier_id
         else:
             result["metric_id"] = self.metric_id
+        if include_flip_distance:
+            result["flip_distance"] = self.flip_distance.to_dict()
         return result
+
+
+ClauseEvaluation = FalsifierEvaluation
+
+
+# ---------------------------------------------------------------------------
+# Signed arithmetic flip distance
+# ---------------------------------------------------------------------------
+
+_BOUNDARY_RULES = {
+    "<=": "inclusive_tie_triggers",
+    ">=": "inclusive_tie_triggers",
+    "<": "strict_tie_holds",
+    ">": "strict_tie_holds",
+    "==": "equality_match_triggers",
+    "!=": "inequality_match_holds",
+}
+_PENDING_SUMMARY = "PENDING · pre-embargo (not yet evaluated)"
+_PASS_BLOCKED_SUMMARY = "HELD · required pass stage not met"
+
+
+def _tie_triggers(comparator: str) -> bool:
+    """Whether an observation exactly equal to the threshold triggers the falsifier."""
+    return bool(COMPARATORS[comparator](Decimal(0), Decimal(0)))
+
+
+def _grouped(value: Decimal) -> str:
+    """Render a ``Decimal`` with thousands separators, keeping every fractional digit."""
+    text = decimal_str(value)
+    sign = "-" if text.startswith("-") else ""
+    whole, point, fraction = text.removeprefix("-").partition(".")
+    groups: list[str] = []
+    while len(whole) > 3:
+        groups.append(whole[-3:])
+        whole = whole[:-3]
+    return sign + ",".join([whole, *reversed(groups)]) + point + fraction
+
+
+def _signed_grouped(value: Decimal) -> str:
+    return ("+" if value > 0 else "") + _grouped(value)
+
+
+@dataclass(frozen=True)
+class FlipDistance:
+    """How far an observation is from the point where the verdict changes, in exact ``Decimal`` arithmetic.
+
+    ``signed_distance_to_threshold`` is ``observed - threshold``. ``signed_margin_to_flip`` is positive when the
+    falsifier held with room, negative when it fired past the threshold, and zero on the boundary. For ``==`` it is
+    never negative and for ``!=`` it is never positive. ``flip_direction`` is the way the observed value would have
+    to move to change the verdict: ``down``, ``up``, ``nonzero`` (either way), or ``none`` (no numeric move is
+    available). A composite copies the scalar fields of its bottleneck clause.
+    """
+
+    verdict: FalsifierVerdict
+    summary: str
+    metric_id: str | None = None
+    falsifier_id: str | None = None
+    logic: str | None = None
+    comparator: str | None = None
+    threshold: Decimal | None = None
+    observed_value: Decimal | None = None
+    unit: str = ""
+    signed_distance_to_threshold: Decimal | None = None
+    signed_margin_to_flip: Decimal | None = None
+    distance_to_flip: Decimal | None = None
+    at_boundary: bool = False
+    tie_triggers: bool | None = None
+    boundary_rule: str | None = None
+    flip_direction: str | None = None
+    bottleneck_metric_id: str | None = None
+    mixed_units: bool = False
+    clause_distances: tuple[FlipDistance, ...] = ()
+
+    def to_dict(self) -> dict:
+        """Return a JSON-serializable mapping with ``Decimal`` values rendered as strings."""
+        return {
+            "verdict": self.verdict.value,
+            "summary": self.summary,
+            "metric_id": self.metric_id,
+            "falsifier_id": self.falsifier_id,
+            "logic": self.logic,
+            "comparator": self.comparator,
+            "threshold": decimal_str(self.threshold),
+            "observed_value": decimal_str(self.observed_value),
+            "unit": self.unit,
+            "signed_distance_to_threshold": decimal_str(self.signed_distance_to_threshold),
+            "signed_margin_to_flip": decimal_str(self.signed_margin_to_flip),
+            "distance_to_flip": decimal_str(self.distance_to_flip),
+            "at_boundary": self.at_boundary,
+            "tie_triggers": self.tie_triggers,
+            "boundary_rule": self.boundary_rule,
+            "flip_direction": self.flip_direction,
+            "bottleneck_metric_id": self.bottleneck_metric_id,
+            "mixed_units": self.mixed_units,
+            "clause_distances": [item.to_dict() for item in self.clause_distances],
+        }
+
+
+def _undecided_summary(evaluation: FalsifierEvaluation) -> str | None:
+    """Return the summary for a pending or invalid evaluation, or ``None`` for a decided one."""
+    if evaluation.verdict == FalsifierVerdict.PRE_EMBARGO_PENDING:
+        return _PENDING_SUMMARY
+    if evaluation.verdict == FalsifierVerdict.DATA_INVALID:
+        return f"HALTED · data invalid ({', '.join(evaluation.reason_codes)})"
+    return None
+
+
+def _flip_direction(comparator: str, held: bool, distance: Decimal) -> str:
+    if comparator in ("<=", "<"):
+        return "down" if held else "up"
+    if comparator in (">=", ">"):
+        return "up" if held else "down"
+    # For == and !=, a verdict on the threshold flips with any move; off the threshold it flips only by reaching it.
+    if distance == 0:
+        return "nonzero"
+    return "down" if distance > 0 else "up"
+
+
+def _clause_summary(comparator: str, threshold: Decimal, distance: Decimal, met: bool, unit: str) -> str:
+    moved = _signed_grouped(distance) + (f" {unit}" if unit else "")
+    limit = _grouped(threshold)
+    if comparator == "==":
+        if met:
+            return f"FALSIFIED · {moved} at == {limit} threshold (equality match triggers)"
+        return f"HELD · {moved} from == {limit} falsifier"
+    if comparator == "!=":
+        if met:
+            return f"FALSIFIED · {moved} past != {limit} threshold"
+        return f"HELD · {moved} at != {limit} falsifier (equality match holds)"
+    if distance == 0:
+        if met:
+            return f"FALSIFIED · {moved} at {comparator} {limit} threshold (inclusive tie triggers)"
+        return f"HELD · {moved} at {comparator} {limit} falsifier (strict tie holds)"
+    if met:
+        return f"FALSIFIED · {moved} past {comparator} {limit} threshold"
+    side = "above" if comparator in ("<=", "<") else "below"
+    return f"HELD · {moved} {side} {comparator} {limit} falsifier"
+
+
+def _clause_flip_distance(evaluation: FalsifierEvaluation, unit: str) -> FlipDistance:
+    comparator, threshold = evaluation.comparator, evaluation.threshold
+    observed, margin = evaluation.observed_value, evaluation.margin
+    known = comparator in COMPARATORS
+    shared = {
+        "verdict": evaluation.verdict,
+        "metric_id": evaluation.metric_id,
+        "falsifier_id": evaluation.falsifier_id,
+        "logic": evaluation.logic,
+        "comparator": comparator,
+        "threshold": threshold,
+        "observed_value": observed,
+        "unit": unit,
+        "tie_triggers": _tie_triggers(comparator) if known else None,
+        "boundary_rule": _BOUNDARY_RULES[comparator] if known else None,
+    }
+    undecided = _undecided_summary(evaluation)
+    if undecided is not None:
+        return FlipDistance(summary=undecided, **shared)
+    met = evaluation.verdict == FalsifierVerdict.FALSIFIER_MET
+    if not known or threshold is None or observed is None or margin is None:
+        if "PASS_STAGE_NOT_MET" in evaluation.reason_codes:
+            summary = _PASS_BLOCKED_SUMMARY
+        else:
+            summary = f"{'FALSIFIED' if met else 'HELD'} · flip distance unavailable"
+        return FlipDistance(summary=summary, flip_direction="none", **shared)
+    distance = evaluation.delta_from_threshold
+    if distance is None:
+        with _exact_decimal_context(observed, threshold):
+            distance = observed - threshold
+    # The copy_* methods ignore the active context, so they never round. A carry in the difference can need one
+    # digit more than the widest exact context allows, so no new context is sized from the margin.
+    signed_margin = Decimal("0") if margin == 0 else margin.copy_negate()
+    magnitude = Decimal("0") if margin == 0 else margin.copy_abs()
+    return FlipDistance(
+        summary=_clause_summary(comparator, threshold, distance, met, unit),
+        signed_distance_to_threshold=distance,
+        signed_margin_to_flip=signed_margin,
+        distance_to_flip=magnitude,
+        at_boundary=distance == 0,
+        flip_direction=_flip_direction(comparator, not met, distance),
+        **shared,
+    )
+
+
+def _bottleneck_distance(
+    evaluation: FalsifierEvaluation, clauses: tuple[FlipDistance, ...], bottleneck: FlipDistance
+) -> FlipDistance:
+    """Return the composite distance that carries one clause's scalar fields."""
+    summary = bottleneck.summary if len(clauses) == 1 else f"{bottleneck.summary} [{bottleneck.metric_id}]"
+    return FlipDistance(
+        verdict=evaluation.verdict,
+        summary=summary,
+        falsifier_id=evaluation.falsifier_id,
+        logic=evaluation.logic,
+        comparator=bottleneck.comparator,
+        threshold=bottleneck.threshold,
+        observed_value=bottleneck.observed_value,
+        unit=bottleneck.unit,
+        signed_distance_to_threshold=bottleneck.signed_distance_to_threshold,
+        signed_margin_to_flip=bottleneck.signed_margin_to_flip,
+        distance_to_flip=bottleneck.distance_to_flip,
+        at_boundary=bottleneck.at_boundary,
+        tie_triggers=bottleneck.tie_triggers,
+        boundary_rule=bottleneck.boundary_rule,
+        flip_direction=bottleneck.flip_direction,
+        bottleneck_metric_id=bottleneck.metric_id,
+        clause_distances=clauses,
+    )
+
+
+def _composite_flip_distance(evaluation: FalsifierEvaluation, fallback_unit: str) -> FlipDistance:
+    clauses = tuple(_clause_flip_distance(item, item.unit or fallback_unit) for item in evaluation.clause_results)
+    shared = {
+        "verdict": evaluation.verdict,
+        "falsifier_id": evaluation.falsifier_id,
+        "logic": evaluation.logic,
+        "clause_distances": clauses,
+    }
+    undecided = _undecided_summary(evaluation)
+    if undecided is not None:
+        return FlipDistance(summary=undecided, **shared)
+    held = evaluation.verdict == FalsifierVerdict.NO_NEW_EDITION_HELD
+    word = "HELD" if held else "FALSIFIED"
+    # Only clauses that share the composite verdict can decide how far that verdict is from flipping.
+    relevant = [item for item in clauses if item.verdict == evaluation.verdict]
+    finite = [item for item in relevant if item.signed_margin_to_flip is not None]
+    blocked = [item for item in relevant if item.signed_margin_to_flip is None]
+    # A held AND flips only when every holding clause fires, and a blocked clause cannot fire on any value.
+    if evaluation.logic == "AND" and held and blocked:
+        return _bottleneck_distance(evaluation, clauses, blocked[0])
+    if not finite:
+        pass_blocked = held and "PASS_STAGE_NOT_MET" in evaluation.reason_codes
+        summary = _PASS_BLOCKED_SUMMARY if pass_blocked else f"{word} · flip distance unavailable"
+        return FlipDistance(summary=summary, flip_direction="none", **shared)
+    if len({item.unit for item in finite}) > 1:
+        detail = "; ".join(f"{item.summary} [{item.metric_id}]" for item in relevant)
+        return FlipDistance(summary=f"{word} · mixed units, not compared: {detail}", mixed_units=True, **shared)
+    # OR takes the smallest signed margin (nearest to firing, or deepest past); AND takes the largest.
+    choose = min if evaluation.logic == "OR" else max
+    return _bottleneck_distance(evaluation, clauses, choose(finite, key=lambda item: item.signed_margin_to_flip))
+
+
+def compute_flip_distance(evaluation: FalsifierEvaluation, *, unit: str | None = None) -> FlipDistance:
+    """Compute the signed, unrounded distance between an evaluation and the point where its verdict flips.
+
+    Args:
+        evaluation: A single-clause or composite evaluation.
+        unit: Unit label. It replaces a single clause's unit. In a composite it only labels clauses that declare
+            no unit, so a declared unit is never relabeled.
+
+    Returns:
+        The flip distance. A composite reports its bottleneck clause and leaves its scalar distances empty when it
+        is pending, invalid, or would have to compare different units.
+
+    Raises:
+        TypeError: If ``evaluation`` is not a ``FalsifierEvaluation``.
+    """
+    if not isinstance(evaluation, FalsifierEvaluation):
+        raise TypeError("evaluation must be a FalsifierEvaluation")
+    if evaluation.logic is not None:
+        return _composite_flip_distance(evaluation, unit or "")
+    return _clause_flip_distance(evaluation, evaluation.unit if unit is None else unit)
+
+
+# ---------------------------------------------------------------------------
+# Pre-committed sealed concession
+# ---------------------------------------------------------------------------
+
+_CONCESSION_REQUIRED_KEYS = frozenset(
+    {"concession_id", "predicate_sha256", "comparison_rules", "text_falsified", "text_survives", "text_halt"}
+)
+_CONCESSION_KEYS = _CONCESSION_REQUIRED_KEYS | {"schema_version", "pre_committed_at_utc", "commitment_sha256"}
+_RULE_KEYS = frozenset({"logic", "tie_policy", "clauses"})
+_CLAUSE_RULE_REQUIRED_KEYS = frozenset({"comparator", "threshold", "tie_triggers"})
+_CLAUSE_RULE_KEYS = _CLAUSE_RULE_REQUIRED_KEYS | {"baseline_value", "required_pass", "unit"}
+# tie_policy -> the set of ``tie_triggers`` values that the judged clauses must have, exactly.
+_TIE_POLICIES = MappingProxyType(
+    {
+        "inclusive_triggers": frozenset({True}),
+        "strict_holds": frozenset({False}),
+        "mixed": frozenset({True, False}),
+    }
+)
+
+
+def _freeze_json(value: object) -> object:
+    """Return a read-only copy of a JSON value, refusing floats and anything JSON cannot represent exactly."""
+    if isinstance(value, Mapping):
+        if not all(isinstance(key, str) for key in value):
+            raise ValueError("comparison_rules keys must be strings")
+        return MappingProxyType({key: _freeze_json(item) for key, item in value.items()})
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze_json(item) for item in value)
+    if value is None or isinstance(value, (str, bool, int)):
+        return value
+    raise ValueError(f"comparison_rules cannot hold a {type(value).__name__}")
+
+
+def _thaw_json(value: object) -> object:
+    if isinstance(value, Mapping):
+        return {key: _thaw_json(item) for key, item in value.items()}
+    if isinstance(value, tuple):
+        return [_thaw_json(item) for item in value]
+    return value
+
+
+@dataclass(frozen=True)
+class SealedConcession:
+    """The statements an editor commits to publishing for each outcome, written before the outcome is known.
+
+    ``commitment_sha256`` covers the texts, the comparison rules, and the predicate they are bound to. It does not
+    prove when they were written; ``pre_committed_at_utc`` is declared by the author.
+    """
+
+    concession_id: str
+    predicate_sha256: str
+    comparison_rules: Mapping[str, object]
+    text_falsified: str
+    text_survives: str
+    text_halt: str
+    schema_version: str = "m17s3.sealed_concession.v1"
+    pre_committed_at_utc: str | None = None
+    declared_commitment_sha256: str | None = None
+
+    def __post_init__(self) -> None:
+        for field in ("concession_id", "schema_version", "text_falsified", "text_survives", "text_halt"):
+            _require_text(getattr(self, field), field)
+        _require_sha256(self.predicate_sha256, "predicate_sha256")
+        if not isinstance(self.comparison_rules, Mapping) or not self.comparison_rules:
+            raise ValueError("comparison_rules must be a non-empty mapping")
+        object.__setattr__(self, "comparison_rules", _freeze_json(self.comparison_rules))
+        if self.pre_committed_at_utc is not None:
+            parse_utc_timestamp(self.pre_committed_at_utc)
+        if self.declared_commitment_sha256 is not None:
+            _require_sha256(self.declared_commitment_sha256, "commitment_sha256")
+        # Text that cannot be encoded would only fail later, at hashing time.
+        canonical_json(self.spec_dict())
+
+    def spec_dict(self) -> dict:
+        """Return the hashed content as plain JSON values."""
+        return {
+            "schema_version": self.schema_version,
+            "concession_id": self.concession_id,
+            "predicate_sha256": self.predicate_sha256,
+            "comparison_rules": _thaw_json(self.comparison_rules),
+            "text_falsified": self.text_falsified,
+            "text_survives": self.text_survives,
+            "text_halt": self.text_halt,
+            "pre_committed_at_utc": self.pre_committed_at_utc,
+        }
+
+    def commitment_sha256(self) -> str:
+        """Hash the canonical content; the declared digest is not part of it."""
+        return hashlib.sha256(canonical_json(self.spec_dict())).hexdigest()
+
+    def with_commitment(self) -> SealedConcession:
+        """Return a copy that declares its own computed digest."""
+        return replace(self, declared_commitment_sha256=self.commitment_sha256())
+
+    def to_dict(self) -> dict:
+        """Return the content plus the declared digest, or the computed one when none is declared."""
+        return {
+            **self.spec_dict(),
+            "commitment_sha256": self.declared_commitment_sha256 or self.commitment_sha256(),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping) -> SealedConcession:
+        """Build a concession, rejecting unknown or missing keys. A wrong declared digest is kept, not repaired."""
+        if not isinstance(data, Mapping):
+            raise ValueError("Sealed concession must be a mapping")
+        unknown = set(data) - _CONCESSION_KEYS
+        missing = _CONCESSION_REQUIRED_KEYS - set(data)
+        if unknown or missing:
+            raise ValueError(
+                f"Concession keys invalid: unknown={sorted(unknown, key=repr)}, missing={sorted(missing)}"
+            )
+        values = dict(data)
+        values["declared_commitment_sha256"] = values.pop("commitment_sha256", None)
+        return cls(**values)
+
+
+@dataclass(frozen=True)
+class SealedConcessionEvaluation:
+    """Which pre-committed text applies to an evaluation, or why none may be selected."""
+
+    verified: bool
+    verdict: FalsifierVerdict
+    commitment_sha256: str
+    declared_commitment_sha256: str | None
+    expected_commitment_sha256: str | None
+    predicate_sha256: str
+    selected_outcome: str | None
+    selected_text: str | None
+    flip_distance: FlipDistance
+    reason_codes: tuple[str, ...]
+    llm_calls: int = 0
+    cost_usd: float = 0.0
+
+    def to_dict(self) -> dict:
+        """Return a JSON-serializable mapping."""
+        return {
+            "verified": self.verified,
+            "verdict": self.verdict.value,
+            "commitment_sha256": self.commitment_sha256,
+            "declared_commitment_sha256": self.declared_commitment_sha256,
+            "expected_commitment_sha256": self.expected_commitment_sha256,
+            "predicate_sha256": self.predicate_sha256,
+            "selected_outcome": self.selected_outcome,
+            "selected_text": self.selected_text,
+            "flip_distance": self.flip_distance.to_dict(),
+            "reason_codes": list(self.reason_codes),
+            "llm_calls": self.llm_calls,
+            "cost_usd": self.cost_usd,
+        }
+
+
+def _decimal_rule_equals(declared: object, actual: Decimal | None) -> bool:
+    """Whether a declared rule value is a valid number equal to ``actual``."""
+    try:
+        return to_decimal(declared, field="comparison_rules") == actual
+    except ValueError:
+        return False
+
+
+def _clause_rule_matches(rule: object, clause: FalsifierEvaluation) -> bool:
+    """Whether one clause rule is complete, has no unknown keys, and agrees with everything it declares."""
+    if not isinstance(rule, Mapping) or not _CLAUSE_RULE_REQUIRED_KEYS <= set(rule) <= _CLAUSE_RULE_KEYS:
+        return False
+    if clause.comparator not in COMPARATORS or rule["comparator"] != clause.comparator:
+        return False
+    if not _decimal_rule_equals(rule["threshold"], clause.threshold):
+        return False
+    if rule["tie_triggers"] is not _tie_triggers(clause.comparator):
+        return False
+    if "baseline_value" in rule:
+        baseline = rule["baseline_value"]
+        if baseline is None:
+            if clause.baseline_value is not None:
+                return False
+        elif not _decimal_rule_equals(baseline, clause.baseline_value):
+            return False
+    if "unit" in rule and not (isinstance(rule["unit"], str) and rule["unit"] == clause.unit):
+        return False
+    return "required_pass" not in rule or rule["required_pass"] == clause.required_pass
+
+
+def _comparison_rules_match(rules: Mapping, evaluation: FalsifierEvaluation) -> bool:
+    """Whether the rules cover every judged clause and agree with the logic, comparisons, and tie behavior."""
+    if not set(rules) <= _RULE_KEYS:
+        return False
+    # A composite must declare its logic, and a single clause must not declare any.
+    if ("logic" in rules) != (evaluation.logic is not None) or rules.get("logic") != evaluation.logic:
+        return False
+    judged = evaluation.clause_results if evaluation.logic is not None else (evaluation,)
+    declared = rules.get("clauses")
+    if not isinstance(declared, Mapping) or not declared or set(declared) != {item.metric_id for item in judged}:
+        return False
+    if not all(_clause_rule_matches(declared[item.metric_id], item) for item in judged):
+        return False
+    if "tie_policy" not in rules:
+        return True
+    policy = rules["tie_policy"]
+    ties = {_tie_triggers(item.comparator) for item in judged}
+    return isinstance(policy, str) and _TIE_POLICIES.get(policy) == ties
+
+
+def _concession_failure(
+    concession: SealedConcession, evaluation: FalsifierEvaluation, computed: str, expected: object
+) -> str | None:
+    """Return the first reason a concession cannot be applied to an evaluation."""
+    declared = concession.declared_commitment_sha256
+    if declared is None and expected is None:
+        return "CONCESSION_COMMITMENT_MISSING"
+    if declared is not None and declared != computed:
+        return "CONCESSION_HASH_MISMATCH"
+    if expected is not None and (
+        not isinstance(expected, str) or not _SHA256_RE.fullmatch(expected) or expected != computed
+    ):
+        return "CONCESSION_PIN_MISMATCH"
+    if concession.predicate_sha256 != evaluation.predicate_sha256:
+        return "CONCESSION_PREDICATE_MISMATCH"
+    if not _comparison_rules_match(concession.comparison_rules, evaluation):
+        return "CONCESSION_RULES_MISMATCH"
+    return None
+
+
+def evaluate_sealed_concession(
+    concession: SealedConcession,
+    evaluation: FalsifierEvaluation,
+    *,
+    expected_commitment_sha256: str | None = None,
+) -> SealedConcessionEvaluation:
+    """Select the pre-committed text for an evaluation by lookup alone, failing closed.
+
+    Args:
+        concession: The pre-committed texts and the predicate they are bound to.
+        evaluation: The evaluation of that predicate.
+        expected_commitment_sha256: Digest pinned independently of the concession document. Without it, only the
+            concession's own declared digest is checked, which anyone who edits the document can recompute.
+
+    Returns:
+        The selection. When any check fails, ``verified`` is ``False``, the verdict is ``DATA_INVALID``, no
+        outcome or text is selected, and the flip distance is halted with no numbers.
+
+    Raises:
+        TypeError: If an argument has the wrong type.
+    """
+    if not isinstance(concession, SealedConcession):
+        raise TypeError("concession must be a SealedConcession")
+    if not isinstance(evaluation, FalsifierEvaluation):
+        raise TypeError("evaluation must be a FalsifierEvaluation")
+    computed = concession.commitment_sha256()
+    failure = _concession_failure(concession, evaluation, computed, expected_commitment_sha256)
+    if failure is None:
+        flip = compute_flip_distance(evaluation)
+        verdict, reasons = evaluation.verdict, evaluation.reason_codes
+        if verdict == FalsifierVerdict.FALSIFIER_MET:
+            outcome, text = "falsified", concession.text_falsified
+        elif verdict == FalsifierVerdict.NO_NEW_EDITION_HELD:
+            outcome, text = "survives", concession.text_survives
+        else:
+            outcome, text = "halt", concession.text_halt
+    else:
+        verdict, reasons = FalsifierVerdict.DATA_INVALID, (failure,)
+        outcome, text = None, None
+        # A refused concession must not carry the evaluation's decision or distances along with it.
+        flip = FlipDistance(
+            verdict=verdict,
+            summary=f"HALTED · data invalid ({failure})",
+            metric_id=evaluation.metric_id,
+            falsifier_id=evaluation.falsifier_id,
+            logic=evaluation.logic,
+            flip_direction="none",
+        )
+    return SealedConcessionEvaluation(
+        verified=failure is None,
+        verdict=verdict,
+        commitment_sha256=computed,
+        declared_commitment_sha256=concession.declared_commitment_sha256,
+        expected_commitment_sha256=(
+            expected_commitment_sha256 if isinstance(expected_commitment_sha256, str) else None
+        ),
+        predicate_sha256=evaluation.predicate_sha256,
+        selected_outcome=outcome,
+        selected_text=text,
+        flip_distance=flip,
+        reason_codes=reasons,
+    )
 
 
 def _coerce_record(item: object, default_metric: str | None = None) -> EvidenceRecord:
@@ -537,6 +1109,8 @@ def _clause_result(
         baseline_value=clause.baseline_value,
         window_utc=dict(clause.window_utc),
         source_authority_domain=clause.source_authority_domain,
+        unit=clause.unit,
+        required_pass=clause.required_pass,
         **observation,
     )
 
@@ -724,6 +1298,7 @@ def _evaluate_spec(
         source_authority_domain=_shared([clause.source_authority_domain for clause in spec.clauses]),
         sha256_evidence=_shared([item.sha256_evidence for item in results]),
         clause_results=results,
+        unit=_shared([clause.unit for clause in spec.clauses]) or "",
     )
 
 

@@ -6,6 +6,7 @@ import html
 import re
 from pathlib import Path
 
+from frontier._brand_assets import ZC_PUBLISHER_NAME, ZC_SEAL_ALT, ZC_SEAL_DATA_URI
 from frontier._files import assert_path_within, atomic_write, read_file, resolve_trusted_root, safe_component, strict_json
 from frontier.freshness import check_packet_freshness
 from frontier.safety.guardrails import (
@@ -14,34 +15,46 @@ from frontier.safety.guardrails import (
 
 _SLUG_CLEAN = re.compile(r"[^a-z0-9]+")
 
-# Classic Editorial Broadsheet (Light) — zero external CDN, Pro Figma tokens.
+# Classic Editorial Broadsheet (Light) — zero external CDN, WCAG AA+/AAA archival palette.
 BROADSHEET_CSS = """
 :root{
   --font-display:"Playfair Display","Iowan Old Style","Palatino Linotype",Georgia,serif;
   --font-editorial:"Newsreader","Source Serif 4",Georgia,"Times New Roman",serif;
   --font-ui:"IBM Plex Sans",-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
   --font-mono:"IBM Plex Mono",ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace;
-  --paper-canvas:#F7F4EC;--paper-surface:#FFFDF8;--paper-rule:#D6CFC0;--paper-rule-strong:#1A1917;
-  --ink-primary:#141413;--ink-secondary:#47443E;--ink-muted:#6E6A61;--editorial-red:#B81D24;
-  --verified-green:#166534;--verified-bg:#E6F4EA;--amber-ink:#9A5B00;--amber-bg:#FEF3C7;
+  --paper-outer:#EFEAE0;--paper-canvas:#F7F4EC;--paper-surface:#FFFDF8;
+  --paper-rule:#D6CFC0;--paper-rule-strong:#1A1917;--paper-gold:#B8A98E;
+  --ink-primary:#141413;--ink-secondary:#3F3C36;--ink-muted:#59554D;--editorial-red:#B81D24;
+  --verified-green:#166534;--verified-bg:#E6F4EA;--amber-ink:#7C4700;--amber-bg:#FEF3C7;
 }
 *{box-sizing:border-box}
-body{margin:0;background:var(--paper-canvas);color:var(--ink-primary);font:18px/1.68 var(--font-editorial)}
-.page{max-width:860px;margin:0 auto;padding:28px 20px 64px}
-.masthead{border-top:3px solid var(--paper-rule-strong);border-bottom:1px solid var(--paper-rule-strong);padding:16px 0;margin-bottom:28px;display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:10px}
-.masthead h1{margin:0;font-family:var(--font-display);font-size:clamp(2rem,4.5vw,3rem);letter-spacing:-0.02em}
+body{margin:0;background:var(--paper-outer);color:var(--ink-primary);font:18px/1.68 var(--font-editorial);-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+.page{max-width:1160px;min-height:100vh;margin:0 auto;padding:28px 36px 64px;background:var(--paper-canvas);box-shadow:0 0 0 1px rgba(26,25,23,.08)}
+.masthead{border-top:4px solid var(--paper-rule-strong);border-bottom:2px double var(--paper-rule-strong);padding:16px 0 18px;margin-bottom:20px;display:flex;justify-content:space-between;align-items:center;flex-wrap:nowrap;gap:18px}
+.masthead-brand{display:flex;align-items:center;gap:18px;min-width:0}
+.zc-seal-wrap{width:68px;height:68px;border-radius:50%;background:#000000;border:2px solid var(--paper-rule-strong);box-shadow:0 0 0 3px var(--paper-canvas),0 0 0 4.5px var(--paper-gold),0 4px 12px rgba(20,20,19,.14);display:flex;align-items:center;justify-content:center;overflow:hidden;flex-shrink:0;padding:5px}
+.zc-seal-img{width:100%;height:100%;object-fit:contain;display:block}
+.masthead-titles{display:flex;flex-direction:column;gap:2px;min-width:0}
+.masthead h1{margin:0;font-family:var(--font-display);font-size:clamp(1.85rem,3.4vw,2.55rem);line-height:1.04;letter-spacing:-0.02em;color:var(--ink-primary)}
+.colophon-sub{font-family:var(--font-mono);font-size:.68rem;letter-spacing:.09em;text-transform:uppercase;color:var(--ink-muted);margin-top:3px}
+.colophon-sub strong{color:var(--ink-primary);font-weight:700}
+.masthead-actions{display:flex;align-items:center;gap:14px;flex-shrink:1;min-width:0;flex-wrap:wrap;justify-content:flex-end}
+.masthead-actions .meta{max-width:100%;overflow-wrap:anywhere}
+.masthead-nav{font-family:var(--font-ui);font-size:.86rem;font-weight:600;color:var(--editorial-red);text-decoration:none;white-space:nowrap}
+.masthead-nav:hover{text-decoration:underline}
 .kicker{font-family:var(--font-ui);font-size:.76rem;text-transform:uppercase;letter-spacing:.12em;color:var(--editorial-red);font-weight:700}
-.banner{font-family:var(--font-mono);font-size:.78rem;background:var(--paper-surface);border:1px solid var(--paper-rule);border-left:4px solid var(--editorial-red);padding:8px 12px;margin-bottom:22px;color:var(--ink-secondary)}
+.banner{font-family:var(--font-mono);font-size:.78rem;background:var(--paper-surface);border:1px solid var(--paper-rule);border-left:4px solid var(--editorial-red);padding:8px 12px;margin-bottom:16px;color:var(--ink-secondary);overflow-wrap:anywhere}
+.draft-banner{font-family:var(--font-mono);font-size:.78rem;background:var(--amber-bg);border:1px solid #D97706;border-left:4px solid var(--amber-ink);padding:8px 12px;margin-bottom:16px;color:var(--amber-ink);overflow-wrap:anywhere}
 .card{background:var(--paper-surface);border:1px solid var(--paper-rule);padding:22px 24px;margin-bottom:18px}
 .card h2{margin:0 0 8px;font-family:var(--font-display);font-size:1.55rem;line-height:1.2}
 .card h2 a{color:var(--ink-primary);text-decoration:none}
 .card h2 a:hover{color:var(--editorial-red);text-decoration:underline}
-.deck{font-size:1.15rem;color:var(--ink-secondary);font-style:italic;margin:0 0 14px}
-.meta{font-family:var(--font-mono);font-size:.8rem;color:var(--ink-muted);margin:0 0 14px}
+.deck{font-size:1.12rem;color:var(--ink-secondary);font-style:italic;margin:0 0 12px}
+.meta{font-family:var(--font-mono);font-size:.8rem;color:var(--ink-muted);margin:0 0 14px;overflow-wrap:anywhere}
 .pill{display:inline-block;padding:2px 8px;border-radius:3px;font-family:var(--font-mono);font-size:.74rem;font-weight:700;background:var(--verified-bg);color:var(--verified-green)}
 .pill-warn{background:var(--amber-bg);color:var(--amber-ink)}
-article.prose{background:var(--paper-surface);border:1px solid var(--paper-rule);padding:28px 32px}
-article.prose h1{font-family:var(--font-display);font-size:clamp(1.9rem,4vw,2.6rem);line-height:1.15;margin:0 0 10px}
+article.prose{background:var(--paper-surface);border:1px solid var(--paper-rule);padding:28px 34px}
+article.prose h1{font-family:var(--font-display);font-size:clamp(1.85rem,3.6vw,2.45rem);line-height:1.14;margin:0 0 10px;letter-spacing:-0.015em}
 article.prose p{margin:0 0 1.15em}
 details.provenance{margin-top:20px;background:var(--paper-surface);border:1px solid var(--paper-rule);padding:14px 18px}
 details.provenance summary{cursor:pointer;font-family:var(--font-ui);font-weight:700;font-size:.9rem;color:var(--ink-primary)}
@@ -50,8 +63,8 @@ details.provenance summary{cursor:pointer;font-family:var(--font-ui);font-weight
 .quote-list blockquote{margin:4px 0;padding-left:12px;border-left:3px solid var(--verified-green);color:var(--ink-secondary)}
 /* Zero-JS Reader Galley <-> Editor's X-Ray pure CSS toggle */
 .xray-checkbox{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}
-.xray-switch{display:inline-flex;align-items:center;gap:8px;cursor:pointer;user-select:none;font-family:var(--font-mono);font-size:.78rem;font-weight:700;padding:6px 12px;border:1px solid var(--paper-rule-strong);border-radius:4px;background:var(--paper-surface);color:var(--ink-primary)}
-.xray-switch .xray-dot{width:10px;height:10px;border-radius:50%;background:var(--ink-muted);display:inline-block}
+.xray-switch{display:inline-flex;align-items:center;gap:8px;cursor:pointer;user-select:none;font-family:var(--font-mono);font-size:.78rem;font-weight:700;padding:7px 13px;border:1px solid var(--paper-rule-strong);border-radius:4px;background:var(--paper-surface);color:var(--ink-primary);white-space:nowrap}
+.xray-switch .xray-dot{width:10px;height:10px;border-radius:50%;background:var(--ink-muted);display:inline-block;flex-shrink:0}
 .xray-switch .lbl-xray{display:none}
 #eb-xray-toggle:focus-visible ~ .masthead .xray-switch{outline:2px solid var(--editorial-red);outline-offset:2px}
 #eb-xray-toggle:checked ~ .masthead .xray-switch{background:var(--paper-rule-strong);color:var(--paper-surface)}
@@ -62,25 +75,25 @@ details.provenance summary{cursor:pointer;font-family:var(--font-ui);font-weight
 #eb-xray-toggle:checked ~ .xray-only,#eb-xray-toggle:checked ~ * .xray-only{display:block}
 #eb-xray-toggle:checked ~ * .xray-badge{display:inline-block;margin-right:8px;padding:1px 7px;border-radius:3px;font-family:var(--font-mono);font-size:.72rem;font-weight:700;vertical-align:baseline}
 #eb-xray-toggle:checked ~ article.prose .xray-para{padding:8px 12px;margin:0 0 1.15em;border-left:4px solid var(--paper-rule);border-radius:0 4px 4px 0}
-#eb-xray-toggle:checked ~ article.prose .xray-evidence{border-left-color:var(--verified-green);background:rgba(22,101,52,.04)}
-#eb-xray-toggle:checked ~ article.prose .xray-inference{border-left-color:var(--amber-ink);background:rgba(154,91,0,.05)}
-#eb-xray-toggle:checked ~ article.prose .xray-standpoint{border-left-color:var(--editorial-red);background:rgba(184,29,36,.04)}
-#eb-xray-toggle:checked ~ article.prose .xray-unsourced-assertion{border-left-color:var(--editorial-red);background:rgba(184,29,36,.06)}
+#eb-xray-toggle:checked ~ article.prose .xray-evidence{border-left-color:var(--verified-green);background:rgba(20,83,45,.04)}
+#eb-xray-toggle:checked ~ article.prose .xray-inference{border-left-color:var(--amber-ink);background:rgba(124,71,0,.05)}
+#eb-xray-toggle:checked ~ article.prose .xray-standpoint{border-left-color:var(--editorial-red);background:rgba(166,23,30,.04)}
+#eb-xray-toggle:checked ~ article.prose .xray-unsourced-assertion{border-left-color:var(--editorial-red);background:rgba(166,23,30,.06)}
 #eb-xray-toggle:checked ~ article.prose .xray-sent{display:inline;padding:1px 3px;border-radius:3px;box-decoration-break:clone;-webkit-box-decoration-break:clone}
-#eb-xray-toggle:checked ~ article.prose .xray-sent-evidence{background:rgba(22,101,52,.13);border-bottom:2px solid var(--verified-green)}
-#eb-xray-toggle:checked ~ article.prose .xray-sent-inference{background:rgba(154,91,0,.11);border-bottom:2px solid var(--amber-ink)}
-#eb-xray-toggle:checked ~ article.prose .xray-sent-standpoint{background:rgba(184,29,36,.08);border-bottom:2px dotted var(--editorial-red)}
+#eb-xray-toggle:checked ~ article.prose .xray-sent-evidence{background:rgba(20,83,45,.13);border-bottom:2px solid var(--verified-green)}
+#eb-xray-toggle:checked ~ article.prose .xray-sent-inference{background:rgba(124,71,0,.11);border-bottom:2px solid var(--amber-ink)}
+#eb-xray-toggle:checked ~ article.prose .xray-sent-standpoint{background:rgba(166,23,30,.08);border-bottom:2px dotted var(--editorial-red)}
 #eb-xray-toggle:checked ~ article.prose .xray-sent-unsourced-assertion{background:#FEE2E2;border-bottom:2px solid var(--editorial-red)}
 .xray-badge-evidence{background:var(--verified-bg);color:var(--verified-green)}
 .xray-badge-inference{background:var(--amber-bg);color:var(--amber-ink)}
 .xray-badge-standpoint{background:#FEE2E2;color:var(--editorial-red)}
-.xray-badge-unsourced-assertion{background:#B81D24;color:#FFFDF8}
-.xray-diff-drawer{background:#FFFBF0;border:1px solid #F59E0B;border-left:5px solid var(--amber-ink);padding:14px 18px;margin-top:18px}
+.xray-badge-unsourced-assertion{background:var(--editorial-red);color:#FFFDF8}
+.xray-diff-drawer{background:#FFFBF0;border:1px solid #D97706;border-left:5px solid var(--amber-ink);padding:14px 18px;margin-top:18px}
 .xray-diff-drawer summary{cursor:pointer;font-family:var(--font-ui);font-weight:700;font-size:.92rem;color:var(--amber-ink)}
 .xray-diff-before{color:var(--editorial-red);text-decoration:line-through;display:block;margin:4px 0}
 .xray-diff-after{color:var(--verified-green);display:block;margin:4px 0}
-.xray-legend{font-family:var(--font-mono);font-size:.76rem;background:var(--paper-surface);border:1px solid var(--paper-rule-strong);padding:10px 14px;margin-bottom:18px}
-.xray-shift-card{background:var(--paper-surface);border:1px solid var(--paper-rule-strong);border-left:5px solid #6D28D9;padding:16px 20px;margin:18px 0}
+.xray-legend{font-family:var(--font-mono);font-size:.76rem;background:var(--paper-surface);border:1px solid var(--paper-rule-strong);padding:10px 14px;margin-bottom:16px}
+.xray-shift-card{background:var(--paper-surface);border:1px solid var(--paper-rule-strong);border-left:5px solid #5B21B6;padding:16px 20px;margin:16px 0}
 .xray-shift-card h2{margin:0 0 10px;font-family:var(--font-ui);font-size:1.05rem;color:#4C1D95}
 .xray-shift-grid{display:grid;grid-template-columns:1fr;gap:8px;font-size:.9rem}
 .xray-quarantine{background:#FFF7F7;border:1px solid #FCA5A5;border-left:5px solid var(--editorial-red);padding:14px 18px;margin-top:18px}
@@ -88,7 +101,47 @@ details.provenance summary{cursor:pointer;font-family:var(--font-ui);font-weight
 .xray-index-strip{font-family:var(--font-mono);font-size:.75rem;margin-top:8px;padding-top:8px;border-top:1px dashed var(--paper-rule);color:var(--ink-secondary)}
 code{font-family:var(--font-mono);font-size:.84em}
 a{color:var(--editorial-red)}
+a:focus-visible,summary:focus-visible{outline:2px solid var(--editorial-red);outline-offset:2px}
+@media (max-width:780px){
+  body{background:var(--paper-canvas);font-size:17px}
+  .page{padding:18px 16px 48px;box-shadow:none}
+  .masthead{flex-wrap:wrap;align-items:flex-start;gap:14px;padding:12px 0 14px}
+  .masthead-brand{gap:12px}
+  .zc-seal-wrap{width:54px;height:54px;padding:4px}
+  .colophon-sub{font-size:.66rem;letter-spacing:.08em}
+  .masthead-actions{width:100%;justify-content:space-between}
+  article.prose{padding:20px 18px}
+  .card{padding:18px 16px}
+}
+@media print{
+  body{background:#fff}
+  .page{max-width:none;padding:0;background:#fff;box-shadow:none}
+  .xray-switch{display:none}
+}
 """
+
+
+def _render_masthead_brand_html(
+    kicker: str,
+    *,
+    colophon_edition: str = "Zero-JS Archival Edition",
+) -> str:
+    """Render the publisher colophon crest (ZC_Logo_4 obsidian medallion) and broadsheet masthead."""
+    esc = html.escape
+    return (
+        '<div class="masthead-brand">'
+        '<div class="zc-seal-wrap" title="ZimnyCreative Publisher Colophon">'
+        f'<img class="zc-seal-img" src="{ZC_SEAL_DATA_URI}" '
+        f'width="64" height="64" alt="{esc(ZC_SEAL_ALT)}">'
+        "</div>"
+        '<div class="masthead-titles">'
+        f'<div class="kicker">{esc(kicker)}</div>'
+        "<h1>Editorial Beast</h1>"
+        f'<div class="colophon-sub">Published by <strong>{esc(ZC_PUBLISHER_NAME)}</strong>'
+        f" · {esc(colophon_edition)}</div>"
+        "</div>"
+        "</div>"
+    )
 
 
 def slugify_topic(topic: str, index: int = 1) -> str:
@@ -97,6 +150,93 @@ def slugify_topic(topic: str, index: int = 1) -> str:
 
 
 _PRIVATE_BANNER = "PRIVATE DRAFT — FOR HUMAN EDITORIAL REVIEW ONLY — NOT PUBLISHED"
+_PASSED_EDITORIAL_REVIEW_STATUSES = frozenset({"PASSED", "APPROVED", "REVIEWED"})
+
+
+def _has_private_draft_header(markdown: str) -> bool:
+    """Return True when draft markdown begins with a PRIVATE DRAFT header banner (plain or blockquoted)."""
+    for line in markdown.splitlines():
+        stripped = line.lstrip("> \t").strip()
+        if not stripped:
+            continue
+        return stripped == _PRIVATE_BANNER or stripped.upper().startswith("PRIVATE DRAFT")
+    return False
+
+
+def _resolve_editorial_review_status(packet: dict) -> tuple[bool, str]:
+    """Fail-closed editorial status: PASSED only on explicit hash-verified pass without PRIVATE DRAFT header."""
+    is_private = bool(packet.get("private_draft"))
+    if is_private:
+        return True, "UNREVIEWED GALLEY"
+    raw = str(packet.get("editorial_review_status") or "").strip().upper()
+    if raw in _PASSED_EDITORIAL_REVIEW_STATUSES:
+        return False, "PASSED"
+    return False, "UNREVIEWED GALLEY"
+
+
+def _format_freshness_display_badge(freshness: dict | None) -> str:
+    """Render HTML freshness pill from per-row fields without altering freshness.py status enums."""
+    if not freshness or not isinstance(freshness.get("summary"), dict):
+        return ""
+    s = freshness["summary"]
+    current = int(s.get("current", 0) or 0)
+    stale = int(s.get("stale", 0) or 0)
+    missing_total = int(s.get("missing", 0) or 0)
+    unverifiable = int(s.get("unverifiable", 0) or 0)
+    sources = freshness.get("sources") if isinstance(freshness.get("sources"), list) else []
+
+    undated = 0
+    future_dated = 0
+    invalid_date = 0
+    missing_file = 0
+    stale_file_missing = 0
+    for src in sources:
+        if not isinstance(src, dict):
+            continue
+        status = str(src.get("freshness_status") or "")
+        if status == "Missing":
+            if bool(src.get("source_missing")):
+                missing_file += 1
+            elif isinstance(src.get("age_days"), int) and src["age_days"] < 0:
+                future_dated += 1
+            elif str(src.get("published_at") or "").strip():
+                invalid_date += 1
+            else:
+                undated += 1
+        elif status == "Stale" and bool(src.get("source_missing")):
+            stale_file_missing += 1
+
+    classified_missing = undated + future_dated + invalid_date + missing_file
+    if missing_total > classified_missing:
+        undated += missing_total - classified_missing
+
+    stale_part = (
+        f"{stale} Stale ({stale_file_missing} Missing File)"
+        if stale_file_missing > 0
+        else f"{stale} Stale"
+    )
+    parts = [f"{current} Current", stale_part]
+    if undated > 0 or (future_dated == 0 and invalid_date == 0 and missing_file == 0):
+        parts.append(f"{undated} Undated")
+    if future_dated > 0:
+        parts.append(f"{future_dated} Future-dated")
+    if invalid_date > 0:
+        parts.append(f"{invalid_date} Invalid Date")
+    if missing_file > 0:
+        parts.append(f"{missing_file} Missing File")
+    if unverifiable > 0:
+        parts.append(f"{unverifiable} Unverifiable")
+
+    has_warn = (
+        stale > 0
+        or undated > 0
+        or future_dated > 0
+        or invalid_date > 0
+        or missing_file > 0
+        or stale_file_missing > 0
+    )
+    pill_cls = "pill-warn" if has_warn else "pill"
+    return f' <span class="{pill_cls}">Freshness: {" · ".join(parts)}</span>'
 
 
 def _parse_draft_markdown(markdown: str) -> tuple[str, str, list[str]]:
@@ -1224,7 +1364,7 @@ def _render_packet_article_html(
         f'<span class="pill">Evidence ({epistemic_counts["evidence"]})</span> '
         f'<span class="pill pill-warn">Explicit Inference ({epistemic_counts["inference"]})</span> '
         f'<span class="pill" style="background:#FEE2E2;color:var(--editorial-red)">Editorial Standpoint ({epistemic_counts["standpoint"]})</span> '
-        f'<span class="pill" style="background:#B81D24;color:#FFFDF8">Unsourced Assertion ({epistemic_counts["unsourced-assertion"]})</span>'
+        f'<span class="pill" style="background:var(--editorial-red);color:#FFFDF8">Unsourced Assertion ({epistemic_counts["unsourced-assertion"]})</span>'
         " · Galley prose in <code>draft.md</code> remains 100% pure &amp; unmodified."
         "</div>"
     )
@@ -1254,15 +1394,29 @@ def _render_packet_article_html(
     )
     as_of_str = str(packet.get("as_of_utc") or "")
     freshness = packet.get("freshness") if isinstance(packet.get("freshness"), dict) else None
-    fresh_badge = ""
-    if freshness and isinstance(freshness.get("summary"), dict):
-        s = freshness["summary"]
-        pill_cls = "pill-warn" if s.get("stale", 0) > 0 else "pill"
-        unv_part = f' · {s.get("unverifiable", 0)} Unverifiable' if s.get("unverifiable", 0) > 0 else ""
-        fresh_badge = (
-            f' <span class="{pill_cls}">Freshness: {s.get("current", 0)} Current · '
-            f'{s.get("stale", 0)} Stale · {s.get("missing", 0)} Missing{unv_part}</span>'
+    fresh_badge = _format_freshness_display_badge(freshness)
+    is_private_draft, ed_status = _resolve_editorial_review_status(packet)
+    ed_pill_cls = "pill pill-warn" if ed_status == "UNREVIEWED GALLEY" else "pill"
+    status_pills_html = (
+        f'<span class="pill">PACKET HASHES VERIFIED</span> '
+        f'<span class="{ed_pill_cls}">EDITORIAL REVIEW: {esc(ed_status)}</span>'
+    )
+    if is_private_draft:
+        draft_banner_html = (
+            '<div class="draft-banner" role="status">'
+            "<strong>PRIVATE DRAFT — UNREVIEWED GALLEY</strong> · "
+            "Packet artifact hashes are cryptographically verified; human editorial review has not cleared this draft for publication."
+            "</div>"
         )
+    elif ed_status == "UNREVIEWED GALLEY":
+        draft_banner_html = (
+            '<div class="draft-banner" role="status">'
+            "<strong>UNREVIEWED GALLEY</strong> · "
+            "Packet artifact hashes are cryptographically verified; no hash-verified human editorial review pass is recorded."
+            "</div>"
+        )
+    else:
+        draft_banner_html = ""
     dateline = f" · As of {esc(as_of_str)}" if as_of_str else ""
     socratic_items = []
     for ch in packet.get("socratic_challenges") or []:
@@ -1298,19 +1452,20 @@ def _render_packet_article_html(
 <div class="page">
 <input type="checkbox" id="eb-xray-toggle" class="xray-checkbox" aria-label="Toggle Editor's X-Ray">
 <header class="masthead">
-  <div><div class="kicker">The Frontier · Private Offline Broadsheet</div><h1>Editorial Beast</h1></div>
-  <div style="display:flex;align-items:center;gap:14px">
+  {_render_masthead_brand_html("The Frontier · Private Offline Broadsheet")}
+  <div class="masthead-actions">
     <label for="eb-xray-toggle" class="xray-switch"><span class="xray-dot"></span><span class="lbl-reader">Reader Galley &rarr; Editor's X-Ray</span><span class="lbl-xray">Editor's X-Ray ON &rarr; Reader Galley</span></label>
-    <a href="../index.html">&larr; Edition Index</a>
+    <a class="masthead-nav" href="../index.html">&larr; Edition Index</a>
   </div>
 </header>
 <div class="banner">OFFLINE STATIC EDITION · ZERO CDN / ZERO JS / ZERO TRACKING · Run <code>{esc(packet['run_id'])}</code>{dateline} · Cost ${packet['cost_usd']:.4f} · Voice {packet['voice_score']}/50</div>
+{draft_banner_html}
 {xray_legend_html}
 {shift_card_html}
 <article class="prose">
   <h1>{esc(packet['title'])}</h1>
   <p class="deck">{esc(packet['deck'])}</p>
-  <p class="meta">Backend: {esc(packet['backend'])} · Model: {esc(packet['model'])} · Clean sources: {packet['clean_sources']} · Quarantined: {packet['quarantined_sources']}{fresh_badge}</p>
+  <p class="meta">{status_pills_html} · Backend: {esc(packet['backend'])} · Model: {esc(packet['model'])} · Clean sources: {packet['clean_sources']} · Quarantined: {packet['quarantined_sources']}{fresh_badge}</p>
   {paragraphs_html}
 </article>
 {quarantine_drawer_html}
@@ -1348,12 +1503,16 @@ def _render_edition_card(pkt: dict) -> str:
         f'Audit <code>{esc(pkt["audit_head_hash"][:24])}…</code>'
         "</div>"
     )
+    _, ed_status = _resolve_editorial_review_status(pkt)
+    ed_pill_cls = "pill pill-warn" if ed_status == "UNREVIEWED GALLEY" else "pill"
     return (
         f'<article class="card">'
         f'<div class="kicker">Run {esc(pkt["run_id"])} · {esc(pkt["backend"])}{urgent_badge}</div>'
         f'<h2><a href="articles/{esc(pkt["slug"])}.html">{esc(pkt["title"])}</a></h2>'
         f'<p class="deck">{esc(pkt["deck"])}</p>'
-        f'<p class="meta"><span class="pill">VERIFIED</span> Voice {pkt["voice_score"]}/50 · '
+        f'<p class="meta"><span class="pill">PACKET HASHES VERIFIED</span> '
+        f'<span class="{ed_pill_cls}">EDITORIAL REVIEW: {esc(ed_status)}</span> '
+        f'Voice {pkt["voice_score"]}/50 · '
         f'Quotes: {len(pkt["quotes"])} · Cost: ${pkt["cost_usd"]:.4f} · '
         f'Audit: <code>{esc(pkt["audit_head_hash"][:16])}…</code></p>'
         f"{xray_strip}"
@@ -1396,10 +1555,10 @@ def _render_edition_index_html(packets: list[dict]) -> str:
 <div class="page">
 <input type="checkbox" id="eb-xray-toggle" class="xray-checkbox" aria-label="Toggle Editor's X-Ray">
 <header class="masthead">
-  <div><div class="kicker">The Frontier · Private Offline Broadsheet</div><h1>Editorial Beast</h1></div>
-  <div style="display:flex;align-items:center;gap:14px">
+  {_render_masthead_brand_html("The Frontier · Private Offline Broadsheet")}
+  <div class="masthead-actions">
     <label for="eb-xray-toggle" class="xray-switch"><span class="xray-dot"></span><span class="lbl-reader">Reader Galley &rarr; Editor's X-Ray</span><span class="lbl-xray">Editor's X-Ray ON &rarr; Reader Galley</span></label>
-    <div class="meta" style="margin:0">{len(packets)} Verified Article(s)</div>
+    <div class="meta" style="margin:0">{len(packets)} Hash-Verified Article(s)</div>
   </div>
 </header>
 <div class="banner">LOCAL STATIC BROADSHEET · ZERO EXTERNAL JS / ZERO CDN / ZERO TRACKING</div>
@@ -1497,6 +1656,15 @@ def publish_packets(
                 loaded = strict_json(fh.read())
                 if isinstance(loaded, dict):
                     evidence_data = loaded
+        private_draft = _has_private_draft_header(draft_md) or bool(evidence_data.get("private_draft"))
+        # Read editorial_review_status strictly from hash-verified evidence_packet.json (never unauthenticated receipt.json).
+        artifact_hashes = receipt.get("artifact_hashes") if isinstance(receipt.get("artifact_hashes"), dict) else {}
+        ev_hash_verified = ev_path.is_file() and "evidence_packet.json" in artifact_hashes
+        raw_editorial_review = (
+            str(evidence_data.get("editorial_review_status") or "").strip().upper()
+            if ev_hash_verified
+            else ""
+        )
         title, deck, paragraphs = _parse_draft_markdown(draft_md)
         raw_quotes = evidence_data.get("verified_quotes", [])
         quotes_list: list[dict] = []
@@ -1585,6 +1753,8 @@ def publish_packets(
             "quarantined_sources": int(counts.get("quarantined_sources", len(quarantined_source_records))),
             "audit_head_hash": str(receipt.get("audit_head_hash") or ""),
             "artifact_hashes": receipt.get("artifact_hashes") or {},
+            "private_draft": private_draft,
+            "editorial_review_status": raw_editorial_review,
         }
         html_path = assert_path_within(articles_dir / f"{slug}.html", site_root)
         atomic_write(
@@ -1676,8 +1846,8 @@ def _render_article_html(article: PublishedArticle) -> str:
 <body>
 <div class="page">
 <header class="masthead">
-  <div><div class="kicker">The Frontier Desk · Offline Sandbox Broadsheet</div><h1>Editorial Beast</h1></div>
-  <div><a href="../index.html">&larr; Frontier Desk Index</a></div>
+  {_render_masthead_brand_html("The Frontier Desk · Offline Sandbox Broadsheet", colophon_edition="Offline Sandbox Edition")}
+  <div class="masthead-actions"><a class="masthead-nav" href="../index.html">&larr; Frontier Desk Index</a></div>
 </header>
 <div class="banner">SANDBOX STATIC PREVIEW ONLY — NO EXTERNAL PUBLISHING · Run <code>{esc(article.run_id)}</code></div>
 {disclosure_html}
@@ -1744,8 +1914,8 @@ def _render_index_html(
 <body>
 <div class="page">
 <header class="masthead">
-  <div><div class="kicker">The Frontier Desk · Offline Sandbox Broadsheet</div><h1>Editorial Beast</h1></div>
-  <div class="meta">Reader {esc(reader_id)}</div>
+  {_render_masthead_brand_html("The Frontier Desk · Offline Sandbox Broadsheet", colophon_edition="Offline Sandbox Edition")}
+  <div class="masthead-actions"><div class="meta" style="margin:0">Reader {esc(reader_id)}</div></div>
 </header>
 <div class="banner">SANDBOX STATIC SITE ONLY — ZERO EXTERNAL PUBLISHING · Desk Run <code>{esc(desk_run_id)}</code></div>
 {cards_html}

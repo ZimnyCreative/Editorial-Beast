@@ -207,20 +207,50 @@ class SentenceSpanXRayTests(unittest.TestCase):
         self.assertTrue(any(k == "evidence" for k, _, _ in spans_c), spans_c)
         self.assertTrue(any(k == "unsourced-assertion" and "5,000,000" in txt for k, _, txt in spans_c), spans_c)
 
-        # P1-B (R2): Whole-token & adjacent-unit boundaries block -10,0000, sign-prepended -10,000, unable, and 5 billion!
+        # P1-B (R2/R3): Whole-token, short/glued scale suffix, and verbal-sign boundaries block ALL scale/sign spoofs!
         q_pos = [{"quote_id": "S003-L30", "source_id": "S003", "line_start": 30, "text": "10,000 jobs were added in July across the survey."}]
         q_able = [{"quote_id": "S003-L31", "source_id": "S003", "line_start": 31, "text": "Firms were able to meet the filing requirement."}]
-        self.assertNotEqual(_classify_sentence_epistemic("The change in total nonfarm payroll employment for July was revised down to -10,0000.", quotes, [])[0], "evidence")
-        self.assertNotEqual(_classify_sentence_epistemic("-10,000 jobs were added in July across the survey.", q_pos, [])[0], "evidence")
-        self.assertNotEqual(_classify_sentence_epistemic("Firms were unable to meet the filing requirement.", q_able, [])[0], "evidence")
+        q_dol = [{"quote_id": "S003-L32", "source_id": "S003", "line_start": 32, "text": "Total revenue rose by $5"}]
+        for spoofed, qset in (
+            ("The change in total nonfarm payroll employment for July was revised down to -10,0000.", quotes),
+            ("The change in total nonfarm payroll employment for July was revised down to -10,000k.", quotes),
+            ("The change in total nonfarm payroll employment for July was revised down to -10,000M.", quotes),
+            ("The change in total nonfarm payroll employment for July was revised down to -10,000B.", quotes),
+            ("The change in total nonfarm payroll employment for July was revised down to -10,000 bn.", quotes),
+            ("The change in total nonfarm payroll employment for July was revised down to -10,000 per cent.", quotes),
+            ("Total revenue rose by $5B across the quarter.", q_dol),
+            ("-10,000 jobs were added in July across the survey.", q_pos),
+            ("minus 10,000 jobs were added in July across the survey.", q_pos),
+            ("Firms were unable to meet the filing requirement.", q_able),
+        ):
+            with self.subTest(spoofed=spoofed):
+                spans_s = _classify_sentence_spans(spoofed, qset, [])
+                self.assertTrue(all(k != "evidence" for k, _, _ in spans_s), (spoofed, spans_s))
 
-        # P2-a & P2-b (R2): Trailing commentary ("which is false") & negated locked sentence (matching text!) rejected!
-        spans_false = _classify_sentence_spans(
-            '"The change in total nonfarm payroll employment for July was revised down to -10,000," which is false.',
+        # P2-a & P2-b (R3): Leading date before quote is NOT green; trailing "which isn't true" blocks; "It is true that" is NOT false-negated!
+        spans_lead_date = _classify_sentence_spans(
+            'On August 28, 2026, "The change in total nonfarm payroll employment for July was revised down to -10,000."',
             quotes,
             [],
         )
-        self.assertTrue(all(k != "evidence" for k, _, _ in spans_false), spans_false)
+        self.assertTrue(any(k == "unsourced-assertion" and "August 28, 2026" in txt for k, _, txt in spans_lead_date), spans_lead_date)
+        self.assertTrue(any(k == "evidence" for k, _, _ in spans_lead_date), spans_lead_date)
+
+        for neg_trail in (
+            '"The change in total nonfarm payroll employment for July was revised down to -10,000," which is false.',
+            '"The change in total nonfarm payroll employment for July was revised down to -10,000," which isn\'t true.',
+            '"The change in total nonfarm payroll employment for July was revised down to -10,000," which is not true.',
+        ):
+            spans_false = _classify_sentence_spans(neg_trail, quotes, [])
+            self.assertTrue(all(k != "evidence" for k, _, _ in spans_false), (neg_trail, spans_false))
+
+        spans_true = _classify_sentence_spans(
+            'It is true that "The change in total nonfarm payroll employment for July was revised down to -10,000."',
+            quotes,
+            [],
+        )
+        self.assertTrue(any(k == "evidence" for k, _, _ in spans_true), spans_true)
+
         neg_exact_lock = [
             {
                 "claim_type": "numeric",

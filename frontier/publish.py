@@ -211,20 +211,37 @@ _MAX_SIDECAR_BYTES = 4 * 1024 * 1024
 _CLOCK_TIME_RE = re.compile(r"\b\d{1,2}:\d{2}(?:\s*(?:a\.m\.|p\.m\.|am|pm))?\b", re.I)
 _ALNUM_CODE_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9]*-\d+[A-Za-z0-9-]*\b")
 _NEGATED_SENTENCE_START_RE = re.compile(
-    r"^\s*(?:it\s+(?:is|isn['’]t|is\s+not|was|wasn['’]t|was\s+not)\s+(?:false|untrue|wrong|incorrect|true)\s+that|"
-    r"contrary\s+to\s+claims?\s+that|"
-    r"critics\s+(?:falsely|wrongly|mistakenly)\s+(?:claimed|argued|stated)\s+that|"
-    r"not\s+true\s+that|never\s+happened\s+that)\b",
+    r"^\s*(?:"
+    r"it\s+(?:is|was)\s+(?:false|untrue|wrong|incorrect)\s+that"
+    r"|it\s+(?:isn['’]t|is\s+not|wasn['’]t|was\s+not)\s+true\s+that"
+    r"|contrary\s+to\s+claims?\s+that"
+    r"|critics\s+(?:falsely|wrongly|mistakenly)\s+(?:claimed|argued|stated)\s+that"
+    r"|not\s+true\s+that|never\s+happened\s+that"
+    r")\b",
     re.I,
 )
 _TRAILING_NEGATION_RE = re.compile(
-    r"\b(?:which\s+is\s+(?:false|untrue|wrong|incorrect)|is\s+(?:false|untrue|incorrect)|was\s+(?:false|disproved|refuted))\b",
+    r"\b(?:"
+    r"(?:which\s+)?(?:is|was)\s+(?:false|untrue|wrong|incorrect|disproved|refuted)"
+    r"|(?:which\s+)?(?:is\s+not|isn['’]t|was\s+not|wasn['’]t)\s+true"
+    r")\b",
     re.I,
 )
 _EVIDENCE_TOK_RE = re.compile(r"[+-]?\$?\d+(?:[.,]\d+)*%?|[^\W_]+(?:'[^\W_]+)?", re.UNICODE)
 _SCALE_UNIT_FOLLOWERS = frozenset(
-    {"thousand", "million", "billion", "trillion", "percent", "percentage", "jobs", "dollars", "cents", "points", "basis"}
+    {
+        "k", "m", "b", "t", "bn", "mn", "tn", "mm", "pct", "pp", "bps", "grand",
+        "hundred", "thousand", "thousands", "million", "millions", "billion", "billions",
+        "trillion", "trillions", "percent", "percentage", "jobs", "dollars", "cents", "points", "basis",
+    }
 )
+_NUM_SUFFIX_RE = re.compile(
+    r"(?:[^\W_]|[%‰+])"
+    r"|[\s\-]*(?:%|(?:k|m|b|t|bn|mn|tn|mm|x|hundred|thousands?|millions?|billions?|trillions?|"
+    r"grand|per\s?cent|percent(?:age)?|pct|pp|bps)\b)",
+    re.I,
+)
+_VERBAL_SIGN_PREFIXES = frozenset({"minus", "negative", "neg", "plus", "positive"})
 
 
 def _map_1to1_evidence_chars(text: str) -> str:
@@ -438,8 +455,14 @@ def _find_exact_quote_span(sentence: str, quotes: list[dict]) -> tuple[int, int,
         for i in range(0, len(s_words) - q_len + 1):
             if s_words[i : i + q_len] != q_words:
                 continue
-            # P1-B: Refuse if trailing scale/unit word alters a numeric quote ending (e.g. "5" -> "5 billion").
-            if i + q_len < len(s_words) and s_words[i + q_len] in _SCALE_UNIT_FOLLOWERS and any(c.isdigit() for c in q_words[-1]):
+            # P1-B: Refuse if a glued or adjacent scale/unit suffix alters a numeric quote ending (e.g. -10,000M, $5B, bn, per cent).
+            if any(c.isdigit() for c in q_words[-1]):
+                if _NUM_SUFFIX_RE.match(sentence, s_toks[i + q_len - 1][2]):
+                    continue
+                if i + q_len < len(s_words) and s_words[i + q_len] in _SCALE_UNIT_FOLLOWERS:
+                    continue
+            # P2: Refuse if a verbal sign modifier precedes a numeric-starting quote (e.g. "minus 10,000 jobs...").
+            if i > 0 and any(c.isdigit() for c in q_words[0]) and s_words[i - 1] in _VERBAL_SIGN_PREFIXES:
                 continue
             match_idx = i
             break
@@ -515,7 +538,7 @@ def _classify_sentence_spans(
     locked_claims: list[dict] | None = None,
     clean_source_records: list[dict] | None = None,
 ) -> list[tuple[str, str, str]]:
-    """P1-2 & P2-a: Highlight ONLY the verified quote span as Evidence; classify outside spans independently."""
+    """P1-2 & P2-a: Highlight ONLY the verified quote span as Evidence; classify leading/trailing outside text independently."""
     qhit = _find_exact_quote_span(sentence, quotes)
     if qhit is not None:
         span_start, span_end, ref, negated = qhit
@@ -524,15 +547,18 @@ def _classify_sentence_spans(
         lead = sentence[:span_start].strip()
         quoted = sentence[span_start:span_end].strip()
         trail = sentence[span_end:].strip()
-        # Split whenever there is non-trivial trailing text (commentary, numbers, or dates) OR leading unbacked figures.
-        lead_nums = _extract_non_year_numbers(lead)
-        lead_has_unbacked_num = bool(lead_nums)
-        has_trail = bool(trail and len(re.sub(r"[\s.,;:!?\"'()\[\]]+", "", trail)) >= 2)
-        if lead_has_unbacked_num or has_trail:
+        has_lead = bool(re.search(r"[^\W_]|[%‰+]", lead))
+        has_trail = bool(re.search(r"[^\W_]|[%‰+]", trail))
+        if has_lead or has_trail:
             segs: list[tuple[str, str, str]] = []
-            if lead:
-                if lead_has_unbacked_num:
-                    segs.append(("unsourced-assertion", f"Unsourced Assertion ({', '.join(lead_nums[:2])})", lead))
+            if has_lead:
+                l_nums = _extract_non_year_numbers(lead)
+                l_dates = _SPECIFIC_DATE_RE.findall(lead)
+                if l_nums or l_dates:
+                    markers = [*(l_nums[:2]), *(l_dates[:1])]
+                    segs.append(("unsourced-assertion", f"Unsourced Assertion ({', '.join(markers[:2])})", lead))
+                elif _STANDPOINT_CUES.search(lead):
+                    segs.append(("standpoint", "Editorial Standpoint", lead))
                 else:
                     segs.append(("inference", f"Context · introduces [{ref}]", lead))
             segs.append(("evidence", f"Evidence [{ref}]", quoted))

@@ -1559,18 +1559,17 @@ def detect_unsourced_numeric_assertions(
             )
 
     doc_uses_cites = bool(_CITATION_ID_RE.search(raw_text))
+    compiled_vqt = [
+        re.compile(r"(?<!\w)" + re.escape(vqt) + r"(?!\w)", re.I)
+        for vqt in verified_quote_texts
+    ]
     findings: list[Finding] = []
     for sent in sentences:
         if _CITATION_ID_RE.search(sent.text):
             continue
         outside_text = _normalize_quotes(sent.text)
-        outside_low = outside_text.casefold()
-        for vqt in verified_quote_texts:
-            vqt_low = vqt.casefold()
-            if vqt_low and vqt_low in outside_low:
-                idx = outside_low.find(vqt_low)
-                outside_text = (outside_text[:idx] + " " + outside_text[idx + len(vqt_low) :]).strip()
-                outside_low = outside_text.casefold()
+        for pat in compiled_vqt:
+            outside_text = pat.sub(" ", outside_text, count=1)
         nums = [
             n
             for n in extract_numbers(outside_text)
@@ -2194,6 +2193,10 @@ def run_redline(
         for lp in l_sidecars:
             if lp in seen_outputs or lp == resolved_draft:
                 raise ValueError(f"Lessons path or sidecar collides with draft/output path: {lp}")
+            for fdir in forbidden_dirs:
+                fdir_res = resolve_trusted_root(Path(fdir))
+                if lp == fdir_res or fdir_res in lp.parents:
+                    raise ValueError(f"Lessons path or sidecar must not reside inside receipts directory: {lp}")
         if record_lessons:
             safe_lessons = _assert_safe_output_path(
                 lessons_path, forbidden_inputs=(resolved_draft,), forbidden_dirs=forbidden_dirs, seen_outputs=seen_outputs

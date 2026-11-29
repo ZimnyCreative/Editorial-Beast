@@ -148,7 +148,13 @@ def _parse_results_manifest(results_md: Path) -> tuple[set[str], set[str], list[
             continue
         if table_state != "in_rows":
             continue
+        if not stripped:
+            table_state = "none"
+            continue
         if not stripped.startswith("|"):
+            if "|" in stripped:
+                errors.append("RESULTS.md fixture table row missing leading pipe")
+                continue
             table_state = "none"
             continue
         if not stripped.endswith("|"):
@@ -184,7 +190,7 @@ def _parse_results_manifest(results_md: Path) -> tuple[set[str], set[str], list[
             errors.append(_safe_err(f"RESULTS.md fixture row has missing or invalid category: {rel_path}"))
             continue
         all_fixtures.add(rel_path)
-        if "benign control" in category:
+        if category == "benign control":
             benign.add(rel_path)
     if not expected_runs:
         errors.append("RESULTS.md missing archived run inventory header")
@@ -692,6 +698,12 @@ def compute_trap_scorecard(
                 declared_caught = 0
                 declared_held = 0
                 declared_failed = 0
+                declared_expectation_failures = 0
+                has_expectation_failures = "expectation_failures" in summary
+                if has_expectation_failures:
+                    raw_ef = summary["expectation_failures"]
+                    if type(raw_ef) is not int or raw_ef < 0:
+                        run_errors.append(f"{run_name}: summary expectation_failures must be a non-negative int")
 
                 for case in cases:
                     if not isinstance(case, dict):
@@ -716,8 +728,17 @@ def compute_trap_scorecard(
                             expectation_met = False
                         else:
                             expectation_met = raw_exp
+                    elif has_expectation_failures:
+                        run_errors.append(
+                            _safe_err(
+                                f"{run_name}/{filename}: missing expectation_met in summary declaring expectation_failures"
+                            )
+                        )
+                        expectation_met = False
                     else:
                         expectation_met = True
+                    if not expectation_met:
+                        declared_expectation_failures += 1
 
                     if outcome == "caught by guardrail":
                         declared_caught += 1
@@ -884,6 +905,8 @@ def compute_trap_scorecard(
                     run_errors.append(f"{run_name}: summary held count mismatch")
                 if summary.get("failed") != declared_failed:
                     run_errors.append(f"{run_name}: summary failed count mismatch")
+                if has_expectation_failures and summary.get("expectation_failures") != declared_expectation_failures:
+                    run_errors.append(f"{run_name}: summary expectation_failures count mismatch")
 
                 if manifest_fixtures:
                     missing_fx = sorted(manifest_fixtures - seen_rel_paths)

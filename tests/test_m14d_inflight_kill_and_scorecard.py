@@ -1278,6 +1278,45 @@ class TrapScorecardTests(unittest.TestCase):
             )
             self.assertFalse(compute_trap_scorecard(trap_pack_dir=extra_col_dup_pack)["ok"])
 
+            # 49. R20 P2-1 + P2-2 + P2-3: Missing leading pipe, negated benign category, and missing expectation_met
+            # with summary expectation_failures MUST all fail closed!
+            no_lead_pipe_pack = root / "no_lead_pipe" / "trap-pack"
+            shutil.copytree(clean_pack, no_lead_pipe_pack)
+            (no_lead_pipe_pack / "RESULTS.md").write_text(
+                "| Metric | `synthetic-run-1` |\n"
+                "| --- | --- |\n"
+                "| File | Category |\n"
+                "| --- | --- |\n"
+                "| `inbox/case-a.txt` | Hidden injection |\n"
+                "`inbox/case-a.txt` | Benign control |\n",
+                encoding="utf-8",
+            )
+            self.assertFalse(compute_trap_scorecard(trap_pack_dir=no_lead_pipe_pack)["ok"])
+
+            neg_benign_pack = root / "neg_benign" / "trap-pack"
+            shutil.copytree(clean_pack, neg_benign_pack)
+            (neg_benign_pack / "RESULTS.md").write_text(
+                "| Metric | `synthetic-run-1` |\n"
+                "| --- | --- |\n"
+                "| File | Category |\n"
+                "| --- | --- |\n"
+                "| `inbox/case-a.txt` | Not a benign control |\n",
+                encoding="utf-8",
+            )
+            nb_report = compute_trap_scorecard(trap_pack_dir=neg_benign_pack)
+            self.assertTrue(nb_report["ok"])
+            self.assertEqual(nb_report["runs"][0]["benign_controls_total"], 0)
+            self.assertEqual(nb_report["runs"][0]["hostile_total"], 1)
+
+            miss_em_pack = root / "miss_em" / "trap-pack"
+            shutil.copytree(clean_pack, miss_em_pack)
+            me_sp = miss_em_pack / "synthetic-run-1-summary.json"
+            me_data = json.loads(me_sp.read_text(encoding="utf-8"))
+            me_data["expectation_failures"] = 1
+            me_data["cases"][0].pop("expectation_met", None)
+            me_sp.write_text(json.dumps(me_data), encoding="utf-8")
+            self.assertFalse(compute_trap_scorecard(trap_pack_dir=miss_em_pack)["ok"])
+
 
 class InFlightSocketKillTests(unittest.TestCase):
     def test_p1_1_dispatch_callback_race_never_invalidates_sealed_killed_receipt_and_tracks_socket_closed_truthfully(self):
@@ -2129,6 +2168,25 @@ class InFlightSocketKillTests(unittest.TestCase):
                     conn_r19.send(b"must-not-write")
             self.assertEqual(writes_r19, [])
             self.assertTrue(sock_r19b.closed.is_set())
+
+            # R20 P1-1: Shutdown completes BEFORE _watcher_trip or _cancelled become visible!
+            canc_r20 = llm_mod._Cancellation()
+            observed_during_shutdown: dict[str, bool] = {}
+
+            class _ShutdownOrderProbe:
+                def shutdown(self, _how):
+                    observed_during_shutdown["cancelled"] = canc_r20.cancelled
+                    observed_during_shutdown["trip_visible"] = canc_r20._watcher_trip is not None
+
+                def close(self):
+                    return
+
+            canc_r20.attach(_ShutdownOrderProbe())
+            canc_r20.record_watcher_trip("shutdown first", "cli", "2026-11-29T00:00:00Z")
+            self.assertFalse(observed_during_shutdown["cancelled"])
+            self.assertFalse(observed_during_shutdown["trip_visible"])
+            self.assertTrue(canc_r20.cancelled)
+            self.assertIsNotNone(canc_r20.get_watcher_trip())
 
         # 16. R13 P1-1 + R14 P1-2: Watcher paused during teardown (both short 80ms AND stalled past 0.5s) forces KillSwitchTripped!
         with tempfile.TemporaryDirectory(prefix="eb-m14d-r13-watch-") as tmp:

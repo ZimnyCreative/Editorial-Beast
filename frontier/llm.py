@@ -480,8 +480,8 @@ class _Cancellation:
 
     def record_watcher_trip(self, reason: str, trigger: str, ts_utc: str) -> None:
         with self._lock:
-            self._watcher_trip = (reason, trigger, ts_utc)
             self._seal_locked()
+            self._watcher_trip = (reason, trigger, ts_utc)
 
     def get_watcher_trip(self) -> tuple[str, str, str] | None:
         with self._lock:
@@ -538,7 +538,6 @@ class _Cancellation:
 
     def _seal_locked(self) -> bool:
         self._sealed = True
-        self._cancelled.set()
         dispatched = self.dispatched
         sock = self._socket
         self._socket = None
@@ -553,6 +552,7 @@ class _Cancellation:
                 sock.close()
                 if closed_by_seal:
                     self._socket_closed = True
+        self._cancelled.set()
         return dispatched
 
     def seal(self) -> bool:

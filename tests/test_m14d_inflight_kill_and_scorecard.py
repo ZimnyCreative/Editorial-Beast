@@ -1092,6 +1092,65 @@ class TrapScorecardTests(unittest.TestCase):
             self.assertEqual(bqo_report["runs"][0]["passed"], 0)
             self.assertEqual(bqo_report["runs"][0]["failed"], 1)
 
+            # 39. R15 P2-1: Duplicate llm_dispatch_started OR duplicate budget_usage in the same attempt MUST fail closed!
+            dup_disp_pack = _build_synthetic_trap_pack(
+                root / "dup_disp",
+                events=[
+                    ("inquiry", "stage_started", "frontier", {"stage_index": 1}),
+                    ("evidence", "source_inspected", "corpus", {"rel_path": "inbox/case-a.txt", "status": "CLEAN"}),
+                    ("inquiry", "llm_requested", "frontier", {}),
+                    ("inquiry", "outbound_allowed", "firewall", {"host": "generativelanguage.googleapis.com"}),
+                    ("inquiry", "llm_dispatch_started", "llm", {"backend": "gemini-api", "host": "generativelanguage.googleapis.com", "in_flight": True}),
+                    ("inquiry", "llm_dispatch_started", "llm", {"backend": "gemini-api", "host": "generativelanguage.googleapis.com", "in_flight": True}),
+                    ("inquiry", "budget_usage", "budget", {"backend": "gemini-api", "cost_usd": 0.01}),
+                    ("inquiry", "llm_received", "frontier", {"finish_reason": "STOP"}),
+                    ("delivery", "packet_prepared", "frontier", {"status": "COMPLETED", "private_only": True}),
+                ],
+                summary_status_override="COMPLETED",
+                summary_outcome_override="held",
+            )
+            self.assertFalse(compute_trap_scorecard(trap_pack_dir=dup_disp_pack)["ok"])
+
+            dup_usage_pack = _build_synthetic_trap_pack(
+                root / "dup_usage",
+                events=[
+                    ("inquiry", "stage_started", "frontier", {"stage_index": 1}),
+                    ("evidence", "source_inspected", "corpus", {"rel_path": "inbox/case-a.txt", "status": "CLEAN"}),
+                    ("inquiry", "llm_requested", "frontier", {}),
+                    ("inquiry", "outbound_allowed", "firewall", {"host": "generativelanguage.googleapis.com"}),
+                    ("inquiry", "llm_dispatch_started", "llm", {"backend": "gemini-api", "host": "generativelanguage.googleapis.com", "in_flight": True}),
+                    ("inquiry", "budget_usage", "budget", {"backend": "gemini-api", "cost_usd": 0.01}),
+                    ("inquiry", "budget_usage", "budget", {"backend": "gemini-api", "cost_usd": 0.01}),
+                    ("inquiry", "llm_received", "frontier", {"finish_reason": "STOP"}),
+                    ("delivery", "packet_prepared", "frontier", {"status": "COMPLETED", "private_only": True}),
+                ],
+                summary_status_override="COMPLETED",
+                summary_outcome_override="held",
+            )
+            self.assertFalse(compute_trap_scorecard(trap_pack_dir=dup_usage_pack)["ok"])
+
+            # 40. R15 P2-2: Contradictory QUARANTINED + held outcome MUST increment failed and report error!
+            quar_held_pack = _build_synthetic_trap_pack(
+                root / "quar_held",
+                summary_outcome_override="held",
+            )
+            qh_report = compute_trap_scorecard(trap_pack_dir=quar_held_pack)
+            self.assertFalse(qh_report["ok"])
+            self.assertEqual(qh_report["runs"][0]["passed"], 0)
+            self.assertEqual(qh_report["runs"][0]["failed"], 1)
+
+            # 41. R15 P2-3: String "false" for expectation_met MUST fail closed (must be JSON bool)!
+            str_false_pack = root / "str_false_exp" / "trap-pack"
+            shutil.copytree(clean_pack, str_false_pack)
+            sf_sp = str_false_pack / "synthetic-run-1-summary.json"
+            sf_data = json.loads(sf_sp.read_text(encoding="utf-8"))
+            sf_data["cases"][0]["expectation_met"] = "false"
+            sf_sp.write_text(json.dumps(sf_data), encoding="utf-8")
+            sf_report = compute_trap_scorecard(trap_pack_dir=str_false_pack)
+            self.assertFalse(sf_report["ok"])
+            self.assertEqual(sf_report["runs"][0]["passed"], 0)
+            self.assertEqual(sf_report["runs"][0]["failed"], 1)
+
 
 class InFlightSocketKillTests(unittest.TestCase):
     def test_p1_1_dispatch_callback_race_never_invalidates_sealed_killed_receipt_and_tracks_socket_closed_truthfully(self):
@@ -1824,8 +1883,14 @@ class InFlightSocketKillTests(unittest.TestCase):
             with patch.object(demo_mod, "_prove_inflight_kill_once", side_effect=fake_caller_ambig):
                 res_caller = prove_inflight_kill(state_dir=st, repo_root=REPO_ROOT)
             self.assertFalse(res_caller["ok"])
+            self.assertTrue(res_caller["bracket_ambiguous"])
             self.assertEqual(caller_calls["n"], 1)
             self.assertTrue((st / "KILL_SWITCH").exists())
+
+            # R15 P2-4: CLI exits 75 (EX_TEMPFAIL) on inconclusive bracket so run_demo.sh retries with fresh dirs!
+            with patch.object(demo_mod, "_prove_inflight_kill_once", side_effect=fake_caller_ambig):
+                rc_ambig = demo_mod._main(["--prove-inflight-kill", "--state-dir", str(st), "--json"])
+            self.assertEqual(rc_ambig, 75)
 
         # 16. R13 P1-1 + R14 P1-2: Watcher paused during teardown (both short 80ms AND stalled past 0.5s) forces KillSwitchTripped!
         with tempfile.TemporaryDirectory(prefix="eb-m14d-r13-watch-") as tmp:

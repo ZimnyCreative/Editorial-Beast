@@ -354,9 +354,10 @@ def prove_inflight_kill(
         )
         result, ambiguous = out[0], out[1]
         result["attempts"] = attempt
-        last_result = result
         checks = result.get("checks") or {}
         non_causal_ok = all(v for k, v in checks.items() if k != "causal_order_valid")
+        result["bracket_ambiguous"] = bool(ambiguous and non_causal_ok)
+        last_result = result
         if not (ambiguous and non_causal_ok) or attempt >= attempts:
             return result
     assert last_result is not None
@@ -743,7 +744,9 @@ def _main(argv: list[str] | None = None) -> int:
             f"published_drafts={result['published_drafts']} | "
             f"audit_head={result['audit_head_hash'][:16]}"
         )
-    return 0 if result["ok"] else 1
+    if result["ok"]:
+        return 0
+    return 75 if result.get("bracket_ambiguous") else 1
 
 
 if __name__ == "__main__":

@@ -76,14 +76,28 @@ printf 'Which observable measurement would falsify the thesis?\nquit\n' | \
     --max-turns 2
 
 banner "6/7 · Stop-Press Kill Switch (Live Mid-Flight HTTP Socket Abort, Exit 130) & KILLED_RECEIPT Seal"
-KILL_STATE="$DEMO_ROOT/kill_state"
-KILL_OUT="$DEMO_ROOT/kill_out"
-KILL_TRACES="$DEMO_ROOT/kill_traces"
-python3 -I scripts/run_m14_demo.py --prove-inflight-kill \
-  --state-dir "$KILL_STATE" \
-  --output-dir "$KILL_OUT" \
-  --traces-dir "$KILL_TRACES" \
-  --run-id demo-kill
+KILL_ATTEMPT=1
+KILL_RC=1
+while [ "$KILL_ATTEMPT" -le 3 ]; do
+  KILL_STATE="$DEMO_ROOT/kill_state_${KILL_ATTEMPT}"
+  KILL_OUT="$DEMO_ROOT/kill_out_${KILL_ATTEMPT}"
+  KILL_TRACES="$DEMO_ROOT/kill_traces_${KILL_ATTEMPT}"
+  set +e
+  python3 -I scripts/run_m14_demo.py --prove-inflight-kill \
+    --state-dir "$KILL_STATE" \
+    --output-dir "$KILL_OUT" \
+    --traces-dir "$KILL_TRACES" \
+    --run-id demo-kill
+  KILL_RC=$?
+  set -e
+  if [ "$KILL_RC" -eq 0 ] || [ "$KILL_RC" -ne 75 ]; then
+    break
+  fi
+  KILL_ATTEMPT=$((KILL_ATTEMPT + 1))
+done
+if [ "$KILL_RC" -ne 0 ]; then
+  exit "$KILL_RC"
+fi
 python3 -m frontier verify-packet "$KILL_OUT/demo-kill" --audit-trace "$KILL_TRACES/demo-kill.jsonl"
 (cd "$DEMO_ROOT" && PYTHONPATH="$REPO_ROOT" python3 -m frontier resume --clear --state-dir "$KILL_STATE")
 

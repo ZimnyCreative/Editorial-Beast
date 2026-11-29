@@ -370,11 +370,13 @@ def _teardown_and_assert_alive(
         watch_stop.set()
     if watcher is not None:
         watcher.join(timeout=0.5)
+        if watcher.is_alive():
+            _assert_alive_settled(killswitch, stage, action, checkpoint, cancellation=cancellation)
+            raise KillSwitchTripped(
+                "Kill switch watcher stalled during teardown", "watcher", utc_now(), stage, action,
+            )
+    # Watcher is guaranteed terminated before this final trip read (zero race with watcher recording).
     _assert_alive_settled(killswitch, stage, action, checkpoint, cancellation=cancellation)
-    if watcher is not None and watcher.is_alive():
-        raise KillSwitchTripped(
-            "Kill switch watcher stalled during teardown", "watcher", utc_now(), stage, action,
-        )
     return dispatched
 
 

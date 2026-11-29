@@ -7,7 +7,7 @@
       "claims_lock_path": "examples/showcase/06-bls-dissent-correction/draft.claims.lock",
       "claims_lock_sha256": "48996642ce6946b0694242d59dbd0d412fca79811f476e33626fa42ad7381ac9",
       "cold_read_review_path": "examples/showcase/06-bls-dissent-correction/COLD_READ_REVIEW.md",
-      "cold_read_review_sha256": "0efe0df5050ec79e23d175fe7aa5d24ee6ec68d3ccb26b4b39ff756055479b71",
+      "cold_read_review_sha256": "4e9783c5a0d127f34ef13284367dc72187189cb789c77076d94115ef27d8563e",
       "draft_path": "examples/showcase/06-bls-dissent-correction/draft.md",
       "draft_sha256": "5eb8696a3e9c761ddada6608f6a9b32ac4ce720fd366b30659a4fb385c903326",
       "flagship": 6,

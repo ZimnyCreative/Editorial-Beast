@@ -202,6 +202,11 @@ _SPECIFIC_DATE_RE = re.compile(
     r")\b",
     re.I,
 )
+_MONTH_DAY_RE = re.compile(
+    r"\b(?:January|February|March|April|May|June|July|August|September|October|November|December)"
+    r"\s+(?:3[01]|[12]\d|[1-9])(?:st|nd|rd|th)?(?![,.]?\d)"
+    r"(?!\s*(?:%|percent|jobs|points|basis|bps|dollars|million|billion|thousand)\b)"
+)
 _INLINE_CITE_RE = re.compile(r"\[(S\d{3,})(?::L\d+)?\]")
 _INLINE_MULTI_CITE_TAIL_RE = re.compile(r"(?:\s*\[S\d{3,}(?::L\d+)?(?:\s*,\s*S\d{3,}(?::L\d+)?)*\])+")
 _ALLOWED_DIFF_CATEGORIES = frozenset(
@@ -339,9 +344,10 @@ def _split_xray_sentences(paragraph: str) -> list[str]:
 def _extract_non_year_numbers(text: str) -> list[str]:
     from frontier.redline import extract_numbers
 
-    # P2-7: Exclude clock times (8:30 a.m.), calendar dates (October 2, 2026), and alphanumeric codes (GPT-4, U-6).
+    # P2-7: Exclude clock times (8:30 a.m.), calendar dates (October 2, 2026 / November 6), and alphanumeric codes (GPT-4, U-6).
     scrubbed = _CLOCK_TIME_RE.sub(" ", text)
     scrubbed = _SPECIFIC_DATE_RE.sub(" ", scrubbed)
+    scrubbed = _MONTH_DAY_RE.sub(" ", scrubbed)
     scrubbed = _ALNUM_CODE_RE.sub(" ", scrubbed)
     scrubbed = _INLINE_MULTI_CITE_TAIL_RE.sub(" ", scrubbed)
     found: list[str] = []

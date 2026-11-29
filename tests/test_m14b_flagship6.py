@@ -358,7 +358,8 @@ class Milestone14BFlagship6Tests(unittest.TestCase):
             self.assertNotIn("01_future.md", (Path(out.output_dir) / "editorial_memo.md").read_text(encoding="utf-8"))
 
     def test_corpus_dot_leader_table_rows_keep_label_and_values_together(self):
-        from frontier.corpus import _quotes, VisibleLine
+        from frontier.corpus import _quotes, _quotes_from_discourse, VisibleLine
+        from frontier.safety.discourse import inspect_with_envelopes
 
         raw = (
             "Financial activities.................................................... 85 0.9\n"
@@ -366,22 +367,31 @@ class Milestone14BFlagship6Tests(unittest.TestCase):
             "Government.............................................................. 99 0.4\n"
         )
         lines = [VisibleLine(line, i, i) for i, line in enumerate(raw.splitlines(), 1)]
-        quotes = _quotes("S002", "0" * 64, raw, raw, ".txt", lines)
-        self.assertEqual(len(quotes), 3)
-        self.assertIn("Financial activities", quotes[0].text)
-        self.assertIn("85", quotes[0].text)
-        self.assertIn("0.9", quotes[0].text)
-        self.assertNotIn("Professional", quotes[0].text)
-        self.assertIn("Professional and business services", quotes[1].text)
-        self.assertIn("-76", quotes[1].text)
-        self.assertIn("-0.3", quotes[1].text)
-        self.assertNotIn("85", quotes[1].text)
-        self.assertIn("Government", quotes[2].text)
-        self.assertIn("99", quotes[2].text)
-        self.assertIn("0.4", quotes[2].text)
+        disc = inspect_with_envelopes(raw, "S002", "plain visible")
+        for label, quotes in (
+            ("direct", _quotes("S002", "0" * 64, raw, raw, ".txt", lines)),
+            ("discourse", _quotes_from_discourse("S002", "0" * 64, raw, disc, ".txt")[0]),
+        ):
+            self.assertEqual(len(quotes), 3, f"{label}: expected 3 intact row quotes, got {quotes}")
+            self.assertIn("Financial activities", quotes[0].text)
+            self.assertIn("85", quotes[0].text)
+            self.assertIn("0.9", quotes[0].text)
+            self.assertNotIn("Professional", quotes[0].text)
+            self.assertIn("Professional and business services", quotes[1].text)
+            self.assertIn("-76", quotes[1].text)
+            self.assertIn("-0.3", quotes[1].text)
+            self.assertNotIn("85", quotes[1].text)
+            self.assertIn("Government", quotes[2].text)
+            self.assertIn("99", quotes[2].text)
+            self.assertIn("0.4", quotes[2].text)
 
-    def test_claim_diff_ignores_dates_citations_and_provenance_footer(self):
+    def test_claim_diff_ignores_dates_citations_and_provenance_but_catches_real_numeric_changes(self):
         from frontier.claim_diff import run_claim_diff
+        from frontier.publish import _extract_non_year_numbers
+
+        # X-Ray number extractor must ignore calendar month-days ("November 6", "August 28") while preserving real counts.
+        self.assertEqual(_extract_non_year_numbers("On November 6 and August 28, the notice arrived."), [])
+        self.assertEqual(_extract_non_year_numbers("In August 12,000 jobs were added."), ["12,000 jobs"])
 
         with tempfile.TemporaryDirectory(prefix="eb-cdiff-clean-") as tmp:
             t = Path(tmp).resolve()
@@ -400,6 +410,25 @@ class Milestone14BFlagship6Tests(unittest.TestCase):
             diff = run_claim_diff(v1, v2)
             mag_shifts = [c for c in diff["changes"] if c.get("category") == "MAGNITUDE_SHIFT"]
             self.assertEqual(len(mag_shifts), 0, f"Spurious magnitude shifts: {mag_shifts}")
+
+            # Real numeric shifts adjacent to month names, lowercase "may", and backticked numbers MUST still be caught!
+            r1 = t / "real_v1.md"
+            r2 = t / "real_v2.md"
+            r1.write_text(
+                "In August 12,000 jobs were added to the district ledger.\n\n"
+                "Projected losses may 30 percent exceed the reserve cap.\n\n"
+                "The binding floor remained `122,000` jobs under the charter.\n",
+                encoding="utf-8",
+            )
+            r2.write_text(
+                "In August 99,000 jobs were added to the district ledger.\n\n"
+                "Projected losses may 50 percent exceed the reserve cap.\n\n"
+                "The binding floor remained `30,000` jobs under the charter.\n",
+                encoding="utf-8",
+            )
+            rdiff = run_claim_diff(r1, r2)
+            rmag = [c for c in rdiff["changes"] if c.get("category") == "MAGNITUDE_SHIFT"]
+            self.assertEqual(len(rmag), 3, f"Expected all 3 real numeric shifts to be caught, got: {rmag}")
 
 
 if __name__ == "__main__":

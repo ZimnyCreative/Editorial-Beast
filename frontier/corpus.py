@@ -593,7 +593,13 @@ def _quotes_from_discourse(
             else:
                 stripped = _clean_md_inline(stripped)
         if stripped:
-            paragraph.append((stripped, c_start, c_end))
+            if re.search(r"\.{4,}\s+[+-]?\d", stripped):
+                if paragraph:
+                    paragraphs.append(paragraph)
+                    paragraph = []
+                paragraphs.append([(stripped, c_start, c_end)])
+            else:
+                paragraph.append((stripped, c_start, c_end))
         elif paragraph:
             paragraphs.append(paragraph)
             paragraph = []
@@ -656,6 +662,32 @@ def _quotes_from_discourse(
                 else:
                     provenance_ok = False
             start = end
+        if start == 0 and is_dot_leader_row:
+            sentence = joined.strip()
+            if (sentence and sentence[0].isalnum() and len(sentence) <= 1800
+                    and SPECIMEN_PLACEHOLDER not in sentence
+                    and not re.search(r'[<>\[\]`]', sentence)
+                    and not has_invisible_char(sentence)
+                    and not contains_sensitive_or_canary_tokens(sentence)
+                    and len(re.findall(r"\b\w+\b", sentence)) >= 3):
+                c_start = lines_with_off[0][1]
+                c_end = lines_with_off[-1][2]
+                src_start = lm.to_source(c_start)
+                src_end = lm.to_source(c_end)
+                raw_slice = raw_source[src_start:src_end] if extension in {".md", ".txt"} else canon[c_start:c_end]
+                norm_raw_slice = " ".join(
+                    (_clean_md_inline(raw_slice) if is_md else raw_slice).split()
+                )
+                if sentence in norm_raw_slice:
+                    quotes.append(VerifiedQuote(
+                        source_id,
+                        digest,
+                        lm.line_of(c_start),
+                        lm.line_of(max(c_start, c_end - 1)),
+                        sentence,
+                    ))
+                else:
+                    provenance_ok = False
     return quotes, provenance_ok
 
 

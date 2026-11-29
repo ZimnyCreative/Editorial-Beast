@@ -308,15 +308,23 @@ def _ingest_single_doc(path: Path, label: str) -> tuple[Path, str, str, str, lis
 
 
 _INLINE_CITE_STRIP_RE = re.compile(r"\[S\d{3,4}(?:\s*,\s*S\d{3,4})*\]")
+# Case-sensitive month names ONLY (so lowercase modal "may" is never treated as the month May);
+# calendar day must be 1..31 not followed by comma/dot+digit (so "August 12,000" is untouched)
+# and not followed by measurement units (so "May 30 percent" is untouched).
 _MONTH_DATE_STRIP_RE = re.compile(
     r"\b(?:January|February|March|April|May|June|July|August|September|October|November|December)"
-    r"\s+\d{1,2}(?:st|nd|rd|th)?(?:,\s*(?:19|20)\d{2})?\b"
+    r"\s+(?:3[01]|[12]\d|[1-9])(?:st|nd|rd|th)?(?![,.]?\d)"
+    r"(?:\s*,\s*(?:19|20)\d{2})?"
+    r"(?!\s*(?:%|percent|jobs|points|basis|bps|dollars|million|billion|thousand)\b)"
     r"|\b(?:January|February|March|April|May|June|July|August|September|October|November|December)"
-    r"\s+(?:19|20)\d{2}\b",
-    re.I,
+    r"\s+(?:19|20)\d{2}\b"
 )
+# Strip document codes, filenames/paths (optionally backticked), and hex hashes — never backticked plain numbers like `122,000`.
 _DOC_CODE_STRIP_RE = re.compile(
-    r"\bUSDL-\d{2}-\d{4}\b|`[^`]+`|\b\d{2,4}_[a-z0-9_]+\.[a-z]{2,4}\b|\b[0-9a-f]{32,64}\b",
+    r"\bUSDL-\d{2}-\d{4}\b"
+    r"|`[^`\s]*(?:\.[a-z][a-z0-9]{1,5}|/[a-z0-9_.-]+|[0-9a-f]{16,})`"
+    r"|\b\d{2,4}_[a-z0-9_]+\.[a-z]{2,4}\b"
+    r"|\b[0-9a-f]{32,64}\b",
     re.I,
 )
 

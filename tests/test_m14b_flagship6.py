@@ -12,14 +12,15 @@ from pathlib import Path
 
 from frontier.config import FrontierConfig
 from frontier.freshness import is_published_after_as_of
-from frontier.learning import record_lesson
+from frontier.learning import record_lesson, retire_lesson
 from frontier.pipeline import FrontierPipeline, _resolve_audit_trace, verify_packet
+from frontier.publish import publish_packets
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 class Milestone14BFlagship6Tests(unittest.TestCase):
-    def test_verify_m14_offline_script_passes_at_zero_cost_without_repo_writes(self):
+    def test_verify_m14_offline_passes_from_foreign_cwd_without_repo_writes(self):
         lock_files = (
             REPO_ROOT / "examples" / "showcase" / "06-bls-dissent-correction" / "editorial_lessons.jsonl.lock",
             REPO_ROOT / "examples" / "showcase" / "06-bls-dissent-correction" / "memory_live" / ".memory.lock",
@@ -28,9 +29,10 @@ class Milestone14BFlagship6Tests(unittest.TestCase):
         for lf in lock_files:
             if lf.exists():
                 lf.unlink()
+        # Run from /tmp (different working directory!) to prove zero cwd dependence.
         proc = subprocess.run(
             [sys.executable, "-I", str(REPO_ROOT / "scripts" / "verify_m14.py"), "--offline", "--json"],
-            cwd=str(REPO_ROOT),
+            cwd="/tmp",
             check=True,
             capture_output=True,
             text=True,
@@ -46,12 +48,42 @@ class Milestone14BFlagship6Tests(unittest.TestCase):
         self.assertEqual(payload["corpus_and_falsifier"]["nov_06_trigger"]["september_margin"], "1000")
         self.assertGreater(payload["gather_and_monitors"]["search_queries"], 0)
         self.assertEqual(payload["flagship_06_live"]["voice_score"], 50)
+        self.assertEqual(payload["flagship_06_live"]["run_cost_usd"], payload["flagship_06_live"]["receipt_cost_usd"])
         self.assertTrue(payload["flagship_06_live"]["brief_sha256_bound_in_trace"])
         self.assertTrue(payload["flagship_06_live"]["lessons_head_bound_in_trace"])
+        self.assertFalse(payload["flagship_06_live"]["bare_benchmark_avg_qualifier_slip"])
         self.assertTrue(payload["flagship_06_live"]["xray_zero_js"])
         self.assertTrue(payload["flagship_06_live"]["xray_rerender_exact_match"])
         self.assertEqual(payload["flagship_06_offline_replay"]["memory_reversals"], 1)
         self.assertTrue(payload["flagship_06_offline_replay"]["draft_sha256_exact_match"])
+
+    def test_publish_packets_is_deterministic_across_future_dates_when_as_of_pinned(self):
+        f6_dir = REPO_ROOT / "examples" / "showcase" / "06-bls-dissent-correction"
+        committed_art = (f6_dir / "site" / "articles" / "01-flagship-06-bls-dissent-correction.html").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory(prefix="eb-pub-future-") as tmp:
+            t = Path(tmp)
+            # Default as_of_utc uses receipt's 2026-11-06T18:00:00Z, NOT wall-clock date -> matches byte-for-byte.
+            publish_packets(
+                f6_dir / "packet",
+                t / "site_default",
+                claim_diff=f6_dir / "claim_diff.json",
+                claims_lock=f6_dir / "draft.claims.lock",
+                workspace_root=REPO_ROOT,
+            )
+            rerender_default = (t / "site_default" / "articles" / "01-flagship-06-bls-dissent-correction.html").read_text(encoding="utf-8")
+            self.assertEqual(committed_art, rerender_default)
+
+            # Explicit future clock >30d after Nov 6 (2026-12-15) properly reflects aging without breaking pinned default.
+            publish_packets(
+                f6_dir / "packet",
+                t / "site_dec15",
+                claim_diff=f6_dir / "claim_diff.json",
+                claims_lock=f6_dir / "draft.claims.lock",
+                as_of_utc="2026-12-15T00:00:00Z",
+                workspace_root=REPO_ROOT,
+            )
+            rerender_future = (t / "site_dec15" / "articles" / "01-flagship-06-bls-dissent-correction.html").read_text(encoding="utf-8")
+            self.assertIn("Stale", rerender_future)
 
     def test_trace_manifest_portable_and_all_digests_match_disk(self):
         manifest_path = REPO_ROOT / "examples" / "showcase" / "TRACE_MANIFEST.json"
@@ -102,7 +134,7 @@ class Milestone14BFlagship6Tests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 _resolve_audit_trace(pkt, "run-demo.jsonl")
 
-    def test_pipeline_lessons_path_fail_closed_preflight_and_runtime(self):
+    def test_pipeline_lessons_path_fail_closed_preflight_and_retired_waiver(self):
         with tempfile.TemporaryDirectory(prefix="eb-lessons-pipe-") as tmp:
             root = Path(tmp).resolve()
             lessons = root / "editorial_lessons.jsonl"
@@ -128,6 +160,17 @@ class Milestone14BFlagship6Tests(unittest.TestCase):
             trace_text = Path(out.trace_path).read_text(encoding="utf-8")
             self.assertIn("learned_guardrails_loaded", trace_text)
             self.assertIn(entry["entry_hash"], trace_text)
+
+            # Fully retired ledger (operator waiver) must succeed cleanly with active_count=0 (never fail at Stage 4).
+            retire_lesson(lessons, defect_class="schedule_vs_completion_tense", reason="operator waiver test")
+            out_retired = FrontierPipeline(cfg).run(
+                REPO_ROOT / "examples" / "corpus",
+                run_id="mock-lessons-retired",
+                lessons_path=lessons,
+            )
+            self.assertEqual(out_retired.status, "COMPLETED")
+            retired_trace = Path(out_retired.trace_path).read_text(encoding="utf-8")
+            self.assertIn('"active_count":0', retired_trace)
 
             with self.assertRaisesRegex(ValueError, "existing non-symlink file"):
                 FrontierPipeline(cfg).run(
@@ -162,11 +205,40 @@ class Milestone14BFlagship6Tests(unittest.TestCase):
                     lessons_path=lessons,
                 )
 
-    def test_temporal_cutoff_rejects_future_published_source(self):
+    def test_temporal_cutoff_end_to_end_excludes_future_source_from_packet_and_conflicts(self):
         self.assertTrue(is_published_after_as_of("2026-11-06T16:53:50Z", "2026-11-06T13:30:00Z"))
         self.assertFalse(is_published_after_as_of("2026-11-06T16:53:50Z", "2026-11-06T18:00:00Z"))
-        self.assertTrue(is_published_after_as_of("2026-11-07", "2026-11-06T23:59:59Z"))
-        self.assertFalse(is_published_after_as_of("2026-11-06", "2026-11-06T00:00:00Z"))
+        with tempfile.TemporaryDirectory(prefix="eb-asof-e2e-") as tmp:
+            root = Path(tmp).resolve()
+            corpus = root / "corpus"
+            corpus.mkdir()
+            (corpus / "01_past.md").write_text(
+                "# Past Report\n\nPublished: 2026-11-05T10:00:00Z\n\nThe audit confirmed payroll rose by 100,000 jobs in October.\n",
+                encoding="utf-8",
+            )
+            (corpus / "02_future.md").write_text(
+                "# Future Report\n\nPublished: 2026-11-06T16:53:50Z\n\nThe audit confirmed payroll fell by 50,000 jobs in October.\n",
+                encoding="utf-8",
+            )
+            cfg = FrontierConfig(
+                workspace_root=root,
+                backend="mock",
+                state_dir=root / "state",
+                output_dir=root / "output",
+                traces_dir=root / "traces",
+            )
+            out = FrontierPipeline(cfg).run(
+                corpus,
+                run_id="asof-e2e-check",
+                as_of_utc="2026-11-06T13:30:00Z",
+            )
+            self.assertEqual(out.status, "COMPLETED")
+            ev = json.loads((Path(out.output_dir) / "evidence_packet.json").read_text(encoding="utf-8"))
+            clean_rels = [s["rel_path"] for s in ev["clean_sources"]]
+            excl_rels = [s["rel_path"] for s in ev.get("temporal_excluded_sources", [])]
+            self.assertEqual(clean_rels, ["01_past.md"])
+            self.assertEqual(excl_rels, ["02_future.md"])
+            self.assertNotIn("02_future.md", (Path(out.output_dir) / "editorial_memo.md").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

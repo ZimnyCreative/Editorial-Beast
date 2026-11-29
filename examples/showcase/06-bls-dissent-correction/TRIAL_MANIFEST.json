@@ -1,5 +1,6 @@
 {
   "as_of_utc": "2026-11-06T18:00:00Z",
+  "consensus_disclosure": "Secondary open-web coverage reports slightly different October 2026 payroll consensus expectations: Fiscal Lab (S005) cites roughly 60,000 while First Trust (S006) cites 70,000 and notes October's 165,000 headline beat every Economics Group forecast on Bloomberg.",
   "controls_and_triggers": {
     "nov_06_2026_trigger": {
       "august_final": "186000",

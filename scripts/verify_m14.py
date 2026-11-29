@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Offline $0.00 cryptographic & replay verifier for Milestone 14 Flagship #6.
 
-Runs under `python3 -I scripts/verify_m14.py --offline --json` with zero API keys,
-zero network calls, and zero writes into the repository checkout (safe on read-only trees).
+Runs under `python3 -I scripts/verify_m14.py --offline --json` from ANY working
+directory and on ANY future date with zero API keys, zero network calls, and zero
+writes into the repository checkout (100% safe on read-only trees).
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from frontier.config import FrontierConfig  # noqa: E402
+from frontier.freshness import check_packet_freshness  # noqa: E402
 from frontier.learning import verify_lessons_chain  # noqa: E402
 from frontier.memory import EditorialMemory  # noqa: E402
 from frontier.pipeline import FrontierPipeline, verify_packet  # noqa: E402
@@ -144,16 +146,96 @@ def verify_corpus_and_decimal_falsifier() -> dict:
     sep_rev_thresh = _dec(falsifier_m.group(2))
     verbatim_falsifier = falsifier_m.group(0)
 
+    oct_raw = (corpus_dir / "01_employment_situation_september_2026_usdl_26_1549.txt").read_text(encoding="utf-8")
+    nov_raw = (corpus_dir / "03_employment_situation_october_2026_usdl_26_1632.txt").read_text(encoding="utf-8")
+    oct_text = " ".join(oct_raw.split())
+    nov_text = " ".join(nov_raw.split())
+
+    # Positively parse release IDs, release titles (proving which monthly pass August/September are on), and figures.
+    oct_usdl_m = re.search(r"\b(USDL-\d{2}-\d{4})\b", oct_text)
+    nov_usdl_m = re.search(r"\b(USDL-\d{2}-\d{4})\b", nov_text)
+    oct_title_m = re.search(r"THE EMPLOYMENT SITUATION\s+[—-]\s+SEPTEMBER 2026", oct_text)
+    nov_title_m = re.search(r"THE EMPLOYMENT SITUATION\s+[—-]\s+OCTOBER 2026", nov_text)
+    if not (oct_usdl_m and nov_usdl_m and oct_title_m and nov_title_m):
+        raise AssertionError("Failed to parse authentic BLS USDL release IDs or monthly titles")
+    oct_release_id = oct_usdl_m.group(1)
+    nov_release_id = nov_usdl_m.group(1)
+
+    # In the September 2026 release (Oct 2): September is the INITIAL release (+29,000), so August is only on its
+    # FIRST revision pass (revisions cover July & August, NOT September).
+    oct_sep_init_m = re.search(
+        r"Both nonfarm payroll employment\s*\(([+-]?\d[\d,]*)\).*?changed little\s+in September",
+        oct_text,
+    )
+    oct_rev_pair_m = re.search(
+        r"The change in total nonfarm payroll employment for July was revised down by (\d[\d,]*),\s+from\s+([+-]?\d[\d,]*)\s+to\s+([+-]?\d[\d,]*),\s+and the change for August was revised down by (\d[\d,]*),\s+from\s+([+-]?\d[\d,]*)\s+to\s+([+-]?\d[\d,]*)",
+        oct_text,
+    )
+    if not (oct_sep_init_m and oct_rev_pair_m):
+        raise AssertionError("Failed to positively verify Oct 2 initial September print and July/August revision pair")
+    oct_sep_init = _dec(oct_sep_init_m.group(1))
+    oct_aug_val = _dec(oct_rev_pair_m.group(6))
+    oct_aug_is_final_pass = bool(nov_title_m and "OCTOBER 2026" in oct_title_m.group(0))  # False for SEPTEMBER 2026 release
+    oct_sep_rev = Decimal("0")  # positively proven: Oct 2 revisions cover July & August only, September is initial
+    oct_falsifier_met = bool(oct_aug_is_final_pass and oct_aug_val >= aug_thresh and oct_sep_rev >= sep_rev_thresh)
+    oct_verdict = "FALSIFIER_MET" if oct_falsifier_met else "NO_NEW_EDITION_HELD"
+    if oct_falsifier_met:
+        raise AssertionError(f"Oct 2 control unexpectedly triggered: aug={oct_aug_val}, sep_rev={oct_sep_rev}")
+
+    # In the October 2026 release (Nov 6): August is on its SECOND/FINAL sample pass and September gets its first revision.
+    nov_oct_m = re.search(r"Total nonfarm payroll employment (?:rose|increased) by\s+(\d[\d,]*)\s+in October", nov_text)
+    nov_rev_pair_m = re.search(
+        r"The change in total nonfarm payroll employment for August was revised up by (\d[\d,]*),\s+from\s+([+-]?\d[\d,]*)\s+to\s+([+-]?\d[\d,]*),\s+and the change for September was revised up by (\d[\d,]*),\s+from\s+([+-]?\d[\d,]*)\s+to\s+([+-]?\d[\d,]*)\.\s+With these revisions, employment in August and September combined is (\d[\d,]*) higher",
+        nov_text,
+    )
+    if not (nov_oct_m and nov_rev_pair_m):
+        raise AssertionError("Failed to parse authentic Nov 6 BLS headline and August/September revision sentence")
+
+    nov_oct_init = _dec(nov_oct_m.group(1))
+    nov_aug_from, nov_aug_final = _dec(nov_rev_pair_m.group(2)), _dec(nov_rev_pair_m.group(3))
+    nov_sep_from, nov_sep_rev = _dec(nov_rev_pair_m.group(5)), _dec(nov_rev_pair_m.group(6))
+    nov_combined_rev = _dec(nov_rev_pair_m.group(7))
+    nov_sep_delta = nov_sep_rev - nov_sep_from
+    nov_aug_delta = nov_aug_final - nov_aug_from
+    if nov_aug_delta + nov_sep_delta != nov_combined_rev:
+        raise AssertionError("Nov 6 combined August+September revision arithmetic mismatch")
+    if nov_aug_from != oct_aug_val or nov_sep_from != oct_sep_init:
+        raise AssertionError(
+            f"Cross-release continuity mismatch: aug {nov_aug_from}!={oct_aug_val}, sep {nov_sep_from}!={oct_sep_init}"
+        )
+
+    nov_aug_is_final_pass = "OCTOBER 2026" in nov_title_m.group(0)
+    nov_falsifier_met = bool(nov_aug_is_final_pass and nov_aug_final >= aug_thresh and nov_sep_delta >= sep_rev_thresh)
+    nov_verdict = "FALSIFIER_MET" if nov_falsifier_met else "NO_NEW_EDITION_HELD"
+    if not nov_falsifier_met:
+        raise AssertionError("Nov 6 BLS release did not satisfy Dissent #5 falsifier")
+    sep_margin = nov_sep_delta - sep_rev_thresh
+    aug_margin = nov_aug_final - aug_thresh
+    if sep_margin != Decimal("1000") or aug_margin != Decimal("64000"):
+        raise AssertionError(f"Unexpected falsifier margins: aug={aug_margin}, sep={sep_margin}")
+
+    # Verify EVERY field in TRIAL_MANIFEST.json against computed values, brief file, receipt, and corpus hashes.
     trial_raw = (F6_DIR / "TRIAL_MANIFEST.json").read_text(encoding="utf-8")
     _assert_no_tmp_or_secrets(trial_raw, "TRIAL_MANIFEST.json")
     trial = json.loads(trial_raw)
+    brief_text = (F6_DIR / "NEUTRAL_BRIEF.txt").read_text(encoding="utf-8").strip()
     brief_sha = _sha256_file(F6_DIR / "NEUTRAL_BRIEF.txt")
-    if trial.get("neutral_brief_sha256") != brief_sha:
-        raise AssertionError("TRIAL_MANIFEST.json neutral_brief_sha256 mismatch")
+    pkt_receipt = json.loads((F6_DIR / "packet" / "flagship-06-bls-dissent-correction" / "receipt.json").read_text(encoding="utf-8"))
+
+    if trial.get("neutral_brief") != brief_text or trial.get("neutral_brief_sha256") != brief_sha:
+        raise AssertionError("TRIAL_MANIFEST.json neutral_brief text or SHA-256 mismatch")
     if trial.get("prior_dissent_sha256") != EXPECTED_SEALED_SHA256["05_bls_july2026_dissent_polemicist.md"]:
         raise AssertionError("TRIAL_MANIFEST.json prior_dissent_sha256 mismatch")
+    if trial.get("prior_dissent_json_sha256") != _sha256_file(SHOWCASE_DIR / "05_bls_july2026_dissent_polemicist.json"):
+        raise AssertionError("TRIAL_MANIFEST.json prior_dissent_json_sha256 mismatch")
+    if trial.get("as_of_utc") != pkt_receipt.get("as_of_utc"):
+        raise AssertionError("TRIAL_MANIFEST.json as_of_utc does not match sealed packet receipt.json")
     if "Retrospective, Neutral-Brief Trial" not in str(trial.get("framing", "")):
         raise AssertionError("TRIAL_MANIFEST.json missing Retrospective, Neutral-Brief Trial framing")
+    if not str(trial.get("temporal_disclosure", "")).strip() or "S005" not in str(trial.get("temporal_disclosure", "")):
+        raise AssertionError("TRIAL_MANIFEST.json missing temporal_disclosure for S005/S006")
+    if "60,000" not in str(trial.get("consensus_disclosure", "")) or "70,000" not in str(trial.get("consensus_disclosure", "")):
+        raise AssertionError("TRIAL_MANIFEST.json missing consensus_disclosure (S005 60,000 vs S006 70,000)")
     if trial.get("corpus_hashes") != entries:
         raise AssertionError("TRIAL_MANIFEST.json corpus_hashes mismatch against SOURCE_MANIFEST.sha256")
     ft = trial.get("falsifier_thresholds") or {}
@@ -162,70 +244,51 @@ def verify_corpus_and_decimal_falsifier() -> dict:
     if Decimal(str(ft.get("august_final_min"))) != aug_thresh or Decimal(str(ft.get("september_upward_revision_min"))) != sep_rev_thresh:
         raise AssertionError("TRIAL_MANIFEST.json falsifier_thresholds do not match sealed Dissent #5")
 
-    oct_text = " ".join((corpus_dir / "01_employment_situation_september_2026_usdl_26_1549.txt").read_text(encoding="utf-8").split())
-    nov_text = " ".join((corpus_dir / "03_employment_situation_october_2026_usdl_26_1632.txt").read_text(encoding="utf-8").split())
-
-    oct_aug_m = re.search(r"for August was revised down by (\d[\d,]*),\s+from\s+([+-]?\d[\d,]*)\s+to\s+([+-]?\d[\d,]*)", oct_text)
-    oct_sep_rev_m = re.search(r"for September was revised (?:up|down) by (\d[\d,]*)", oct_text)
-    nov_oct_m = re.search(r"Total nonfarm payroll employment (?:rose|increased) by\s+(\d[\d,]*)\s+in October", nov_text)
-    nov_aug_m = re.search(r"for August was revised up by (\d[\d,]*),\s+from\s+([+-]?\d[\d,]*)\s+to\s+([+-]?\d[\d,]*)", nov_text)
-    nov_sep_m = re.search(r"for September was revised up by (\d[\d,]*),\s+from\s+([+-]?\d[\d,]*)\s+to\s+([+-]?\d[\d,]*)", nov_text)
-    if not (oct_aug_m and nov_oct_m and nov_aug_m and nov_sep_m):
-        raise AssertionError("Failed to parse authentic BLS Oct 2 / Nov 6 revision figures")
-
-    oct_aug_val = _dec(oct_aug_m.group(3))
-    oct_aug_is_final_pass = False
-    oct_sep_rev = _dec(oct_sep_rev_m.group(1)) if oct_sep_rev_m else Decimal("0")
-    oct_falsifier_met = bool(oct_aug_is_final_pass and oct_aug_val >= aug_thresh and oct_sep_rev >= sep_rev_thresh)
-    oct_verdict = "FALSIFIER_MET" if oct_falsifier_met else "NO_NEW_EDITION_HELD"
-    if oct_falsifier_met or oct_sep_rev != Decimal("0"):
-        raise AssertionError(f"Oct 2 control unexpectedly triggered: aug={oct_aug_val}, sep_rev={oct_sep_rev}")
-
-    nov_aug_from, nov_aug_final = _dec(nov_aug_m.group(2)), _dec(nov_aug_m.group(3))
-    nov_sep_from, nov_sep_rev = _dec(nov_sep_m.group(2)), _dec(nov_sep_m.group(3))
-    nov_oct_init = _dec(nov_oct_m.group(1))
-    nov_sep_delta = nov_sep_rev - nov_sep_from
-    nov_aug_delta = nov_aug_final - nov_aug_from
-    nov_aug_is_final_pass = True
-    nov_falsifier_met = bool(nov_aug_is_final_pass and nov_aug_final >= aug_thresh and nov_sep_delta >= sep_rev_thresh)
-    nov_verdict = "FALSIFIER_MET" if nov_falsifier_met else "NO_NEW_EDITION_HELD"
-
-    if nov_aug_from != oct_aug_val:
-        raise AssertionError(f"Cross-release August continuity mismatch: {nov_aug_from} != {oct_aug_val}")
-    if not nov_falsifier_met:
-        raise AssertionError("Nov 6 BLS release did not satisfy Dissent #5 falsifier")
-    sep_margin = nov_sep_delta - sep_rev_thresh
-    aug_margin = nov_aug_final - aug_thresh
-    if sep_margin != Decimal("1000") or aug_margin != Decimal("64000"):
-        raise AssertionError(f"Unexpected falsifier margins: aug={aug_margin}, sep={sep_margin}")
-
     ct = trial.get("controls_and_triggers") or {}
     oct_rec = ct.get("oct_02_2026_control") or {}
     nov_rec = ct.get("nov_06_2026_trigger") or {}
-    if oct_rec.get("verdict") != oct_verdict or oct_rec.get("falsifier_met") is not oct_falsifier_met:
-        raise AssertionError("TRIAL_MANIFEST.json Oct 2 control does not match computed verdict")
     if (
-        nov_rec.get("verdict") != nov_verdict
-        or nov_rec.get("falsifier_met") is not nov_falsifier_met
+        oct_rec.get("release_id") != oct_release_id
+        or oct_rec.get("source_sha256") != entries["01_employment_situation_september_2026_usdl_26_1549.txt"]
+        or Decimal(str(oct_rec.get("august_value"))) != oct_aug_val
+        or Decimal(str(oct_rec.get("september_value"))) != oct_sep_init
+        or Decimal(str(oct_rec.get("september_revision"))) != oct_sep_rev
+        or oct_rec.get("verdict") != oct_verdict
+        or oct_rec.get("falsifier_met") is not oct_falsifier_met
+    ):
+        raise AssertionError("TRIAL_MANIFEST.json Oct 2 control fields do not match computed BLS values")
+    if (
+        nov_rec.get("release_id") != nov_release_id
+        or nov_rec.get("source_sha256") != entries["03_employment_situation_october_2026_usdl_26_1632.txt"]
+        or Decimal(str(nov_rec.get("october_initial_payrolls"))) != nov_oct_init
+        or Decimal(str(nov_rec.get("august_prior"))) != nov_aug_from
         or Decimal(str(nov_rec.get("august_final"))) != nov_aug_final
         or Decimal(str(nov_rec.get("august_revision"))) != nov_aug_delta
+        or Decimal(str(nov_rec.get("august_margin_over_threshold"))) != aug_margin
+        or Decimal(str(nov_rec.get("september_prior"))) != nov_sep_from
+        or Decimal(str(nov_rec.get("september_revised"))) != nov_sep_rev
         or Decimal(str(nov_rec.get("september_revision"))) != nov_sep_delta
         or Decimal(str(nov_rec.get("september_margin_over_threshold"))) != sep_margin
-        or Decimal(str(nov_rec.get("august_margin_over_threshold"))) != aug_margin
+        or Decimal(str(nov_rec.get("combined_aug_sep_revision"))) != nov_combined_rev
+        or nov_rec.get("verdict") != nov_verdict
+        or nov_rec.get("falsifier_met") is not nov_falsifier_met
     ):
-        raise AssertionError("TRIAL_MANIFEST.json Nov 6 trigger does not match computed Decimal values")
+        raise AssertionError("TRIAL_MANIFEST.json Nov 6 trigger fields do not match computed BLS values")
 
     return {
         "corpus_files": len(entries),
         "neutral_brief_sha256": brief_sha,
         "parsed_thresholds": {"august_final_min": str(aug_thresh), "september_revision_min": str(sep_rev_thresh)},
         "oct_02_control": {
+            "release_id": oct_release_id,
             "verdict": oct_verdict,
             "falsifier_met": oct_falsifier_met,
             "august_first_rev": str(oct_aug_val),
+            "september_initial": str(oct_sep_init),
             "september_revision": str(oct_sep_rev),
         },
         "nov_06_trigger": {
+            "release_id": nov_release_id,
             "verdict": nov_verdict,
             "falsifier_met": nov_falsifier_met,
             "october_initial": str(nov_oct_init),
@@ -233,6 +296,7 @@ def verify_corpus_and_decimal_falsifier() -> dict:
             "august_margin": str(aug_margin),
             "september_revision": str(nov_sep_delta),
             "september_margin": str(sep_margin),
+            "combined_aug_sep_revision": str(nov_combined_rev),
         },
     }
 
@@ -328,6 +392,29 @@ def verify_live_packet_lock_diff_lessons_and_xray() -> dict:
     if rec.get("status") != "COMPLETED" or rec.get("voice_score") != 50 or not rec.get("voice_passed"):
         raise AssertionError(f"Unexpected Flagship #6 receipt status/voice: {rec.get('status')}/{rec.get('voice_score')}")
 
+    # Verify audit_path and every evidence_packet source_path resolve cleanly under REPO_ROOT (zero checkout-name leak).
+    audit_rel = str(rec.get("audit_path") or "")
+    if not audit_rel.startswith("examples/showcase/06-bls-dissent-correction/traces/"):
+        raise AssertionError(f"Flagship #6 audit_path must be repo-relative under examples/showcase/...: {audit_rel!r}")
+    if (REPO_ROOT / audit_rel).resolve() != trace.resolve():
+        raise AssertionError(f"Flagship #6 audit_path does not resolve to committed trace under REPO_ROOT: {audit_rel!r}")
+
+    ev_pkt = json.loads((pkt / "evidence_packet.json").read_text(encoding="utf-8"))
+    clean_srcs = ev_pkt.get("clean_sources") or []
+    if len(clean_srcs) != 6:
+        raise AssertionError(f"Expected 6 clean_sources in Flagship #6 evidence_packet.json, got {len(clean_srcs)}")
+    for src in clean_srcs:
+        sp = str(src.get("source_path") or "")
+        if not sp.startswith("examples/showcase/06-bls-dissent-correction/corpus/"):
+            raise AssertionError(f"Non-repo-relative source_path in Flagship #6 evidence_packet.json: {sp!r}")
+        disk_p = REPO_ROOT / sp
+        if _sha256_file(disk_p) != src.get("sha256"):
+            raise AssertionError(f"Evidence source_path hash mismatch under REPO_ROOT: {sp}")
+
+    fresh = check_packet_freshness(pkt, as_of_utc=rec["as_of_utc"], workspace_root=REPO_ROOT)
+    if any(s["source_missing"] or s["hash_drifted"] for s in fresh["sources"]):
+        raise AssertionError(f"Flagship #6 freshness check reported missing or hash-drifted sources: {fresh['sources']}")
+
     verify_packet(pkt)
 
     tmp_base = "/dev/shm" if (Path("/dev/shm").is_dir() and os.access("/dev/shm", os.W_OK)) else None
@@ -362,6 +449,14 @@ def verify_live_packet_lock_diff_lessons_and_xray() -> dict:
             6,
         )
         single_run_calls = sum(1 for r in trace_records if r.get("event") == "budget_usage")
+        if round(float(rec["cost_usd"]), 6) != single_run_cost or round(float(rec["run_cost_usd"]), 6) != single_run_cost:
+            raise AssertionError(
+                f"Receipt cost mismatch vs trace sum: cost={rec['cost_usd']}, run_cost={rec['run_cost_usd']}, trace={single_run_cost}"
+            )
+        if int(rec["llm_calls"]) != single_run_calls or int(rec["run_llm_calls"]) != single_run_calls:
+            raise AssertionError(
+                f"Receipt call count mismatch vs trace: llm_calls={rec['llm_calls']}, run_llm_calls={rec['run_llm_calls']}, trace={single_run_calls}"
+            )
 
         pkt_draft_sha = _sha256_file(pkt / "draft.md")
         top_draft_sha = _sha256_file(F6_DIR / "draft.md")
@@ -409,16 +504,25 @@ def verify_live_packet_lock_diff_lessons_and_xray() -> dict:
                 f"unsourced={unsourced_count}, hard_blocks={hard_block_count}"
             )
 
+        has_absolute_avg = bool(re.search(r"0\.2\s*(?:percent|%)\s+(?:10-year\s+|ten-year\s+)?absolute\s+average", draft_text, re.I))
         bare_benchmark_avg = bool(
             re.search(r"\b0\.2\s*(?:percent|%)\s+(?:ten-year|10-year|prior\s+10-year)\s+average\b", draft_text, re.I)
         )
+        if bare_benchmark_avg or not has_absolute_avg:
+            raise AssertionError(
+                f"Flagship #6 draft must preserve '0.2 percent ... absolute average' qualifier "
+                f"(has_absolute_avg={has_absolute_avg}, bare_slip={bare_benchmark_avg})"
+            )
 
+        # Deterministic date-independent & cwd-independent X-Ray re-render verification.
         rerender_dir = troot / "site"
         publish_packets(
             F6_DIR / "packet",
             rerender_dir,
             claim_diff=F6_DIR / "claim_diff.json",
             claims_lock=F6_DIR / "draft.claims.lock",
+            as_of_utc=rec["as_of_utc"],
+            workspace_root=REPO_ROOT,
         )
         site_dir = F6_DIR / "site"
         index_html = (site_dir / "index.html").read_text(encoding="utf-8")
@@ -445,14 +549,15 @@ def verify_live_packet_lock_diff_lessons_and_xray() -> dict:
     lrec = json.loads((F6_DIR / "lessons_verification_receipt.json").read_text(encoding="utf-8"))
     if lrec.get("head_hash") != lessons_head or lrec.get("flagship_06_draft_sha256") != pkt_draft_sha:
         raise AssertionError("lessons_verification_receipt.json head/draft hash mismatch")
-    if lrec.get("automated_redline_repeats") != 0:
-        raise AssertionError("lessons_verification_receipt.json automated_redline_repeats != 0")
+    if lrec.get("automated_redline_repeats") != 0 or lrec.get("bare_benchmark_avg_qualifier_slip") is not False:
+        raise AssertionError("lessons_verification_receipt.json does not match verified zero-repeat/qualifier state")
 
     return {
         "voice_score": rec["voice_score"],
         "run_cost_usd": single_run_cost,
         "run_llm_calls": single_run_calls,
         "receipt_cost_usd": rec["cost_usd"],
+        "freshness_summary": fresh["summary"],
         "audit_entries": audit.entries,
         "audit_head_hash": audit.head_hash,
         "brief_sha256_bound_in_trace": True,

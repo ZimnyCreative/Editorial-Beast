@@ -40,7 +40,7 @@ from frontier.intent_before import (
     is_short_working_brief,
     validate_assignment_text,
 )
-from frontier.learning import format_revision_guardrails, verify_lessons_chain
+from frontier.learning import format_revision_guardrails, load_active_lessons, verify_lessons_chain
 from frontier.llm import EDITORIAL_PROTOCOL, GALLEY_RULE, LLMRequest, create_backend
 from frontier.redline import run_redline
 from frontier.memory import (
@@ -717,9 +717,9 @@ def _portable_path(raw_path: str | Path, workspace_root: Path | None) -> str:
         ws = workspace_root.resolve()
         if p.is_relative_to(ws):
             return p.relative_to(ws).as_posix()
+        return f"<external>/{p.name}"
     except OSError:
-        pass
-    return text
+        return f"<external>/{Path(text).name}"
 
 
 def _provenance(source, *, workspace_root: Path | None = None):
@@ -848,6 +848,8 @@ class FrontierPipeline:
         self._lessons_head_hash: str | None = None
         self._lessons_count: int = 0
         self._active_corpus_dir: Path | None = None
+        self._temporal_excluded: list[object] = []
+        self._temporal_excluded_ids: set[str] = set()
 
     def _verify_pinned_lessons(self) -> tuple[str, int]:
         """Fail-closed verification of preflighted lessons ledger & pinned head hash."""
@@ -1103,28 +1105,33 @@ class FrontierPipeline:
                 ingest_target, self._guard, self.killswitch, self.audit, self.monitor,
                 checkpoint=self._checkpoint, subscription_dir=cfg.subscription_dir,
             )
-            events, _, self._source_conflicts = review_sources(report.sources)
+            self._temporal_excluded = []
+            self._temporal_excluded_ids = set()
+            eligible_sources = list(report.sources)
+            if explicit_as_of_utc is not None:
+                kept_sources = []
+                for src in report.sources:
+                    if src.status in {"CLEAN", "SANITIZED"} and is_published_after_as_of(src.published_at, self._as_of_utc):
+                        self._temporal_excluded.append(src)
+                        self._temporal_excluded_ids.add(src.source_id)
+                        self._event("temporal_cutoff_excluded", {
+                            "source_id": src.source_id,
+                            "rel_path": src.rel_path,
+                            "published_at": src.published_at,
+                            "as_of_utc": self._as_of_utc,
+                        })
+                    else:
+                        kept_sources.append(src)
+                eligible_sources = kept_sources
+            events, _, self._source_conflicts = review_sources(eligible_sources)
             for name, payload in events:
                 self._event(name, payload)
-            available = {source.source_id: source for source in report.sources
+            available = {source.source_id: source for source in eligible_sources
                          if source.status in {"CLEAN", "SANITIZED"}}
-            if explicit_as_of_utc is not None:
-                future_ids = [
-                    sid for sid, src in available.items()
-                    if is_published_after_as_of(src.published_at, self._as_of_utc)
-                ]
-                for sid in future_ids:
-                    src = available.pop(sid)
-                    self._event("temporal_cutoff_excluded", {
-                        "source_id": sid,
-                        "rel_path": src.rel_path,
-                        "published_at": src.published_at,
-                        "as_of_utc": self._as_of_utc,
-                    })
-                if future_ids and not available:
-                    raise ValueError(
-                        f"All corpus sources postdate explicit --as-of cutoff {self._as_of_utc}"
-                    )
+            if self._temporal_excluded and not available:
+                raise ValueError(
+                    f"All corpus sources postdate explicit --as-of cutoff {self._as_of_utc}"
+                )
             self._has_sanitized_sources = any(
                 source.status == "SANITIZED" or "specimen_defanged" in source.guardrail_findings
                 for source in available.values()
@@ -1734,14 +1741,15 @@ class FrontierPipeline:
         learned_addendum = ""
         if self._lessons_path is not None:
             l_head, l_count = self._verify_pinned_lessons()
+            active_lessons = load_active_lessons(self._lessons_path)
             learned_block = format_revision_guardrails(self._lessons_path)
-            if not learned_block:
-                raise ValueError("Lessons ledger produced no active guardrails")
-            learned_addendum = f"\n\n{learned_block}"
+            if learned_block:
+                learned_addendum = f"\n\n{learned_block}"
             self._event("learned_guardrails_loaded", {
                 "lessons_path": self._lessons_path.name,
                 "head_hash": l_head,
                 "count": l_count,
+                "active_count": len(active_lessons),
             })
         # P1 #6: Shared safety + output-contract preamble preserved in BOTH strict draft and strict revision!
         galley_contract_preamble = (
@@ -1844,11 +1852,25 @@ class FrontierPipeline:
             if self._lessons_path is not None and self._active_corpus_dir is not None:
                 self._verify_pinned_lessons()
                 with tempfile.TemporaryDirectory(prefix="eb-lessons-check-") as ltmp:
-                    tmp_draft = Path(ltmp) / "draft.md"
+                    ltmp_path = Path(ltmp)
+                    tmp_draft = ltmp_path / "draft.md"
                     tmp_draft.write_text(full_text, encoding="utf-8")
+                    redline_receipts = self._active_corpus_dir
+                    if self._temporal_excluded:
+                        excluded_rels = {getattr(src, "rel_path", "") for src in self._temporal_excluded}
+                        staged_dir = ltmp_path / "eligible_corpus"
+                        staged_dir.mkdir(parents=True, exist_ok=True)
+                        for src_file in sorted(self._active_corpus_dir.rglob("*")):
+                            if src_file.is_file() and not src_file.is_symlink():
+                                rel_posix = src_file.relative_to(self._active_corpus_dir).as_posix()
+                                if rel_posix not in excluded_rels:
+                                    dst = staged_dir / rel_posix
+                                    dst.parent.mkdir(parents=True, exist_ok=True)
+                                    dst.write_bytes(src_file.read_bytes())
+                        redline_receipts = staged_dir
                     rl = run_redline(
                         tmp_draft,
-                        receipts_dir=self._active_corpus_dir,
+                        receipts_dir=redline_receipts,
                         lessons_path=self._lessons_path,
                         record_lessons=False,
                         killswitch=self.killswitch,
@@ -1989,8 +2011,9 @@ class FrontierPipeline:
         self._write_packet_file(output / "evidence_packet.json", {
             "run_id": run_id, "backend": self.config.backend, "model": self.config.model,
             "clean_sources": [_provenance(source, workspace_root=self.config.workspace_root) for source in report.sources
-                              if source.status != "QUARANTINED"],
+                              if source.status != "QUARANTINED" and source.source_id not in self._temporal_excluded_ids],
             "verified_quotes": [], "evidence": {}, **_quarantine_evidence(report, workspace_root=self.config.workspace_root),
+            **({"temporal_excluded_sources": [_provenance(s, workspace_root=self.config.workspace_root) for s in self._temporal_excluded]} if self._temporal_excluded else {}),
             **({"research_gather": gather_meta} if gather_meta is not None else {}),
         })
         self._event("run_quarantined" if status == "QUARANTINED" else "run_failed",
@@ -2022,7 +2045,10 @@ class FrontierPipeline:
     def _deliver(self, output, run_id, report, selected, quotes, inquiry, evidence, arguments,
                  draft, voice):
         cfg = self.config
-        usable = [source for source in report.sources if source.status != "QUARANTINED"]
+        usable = [
+            source for source in report.sources
+            if source.status != "QUARANTINED" and source.source_id not in self._temporal_excluded_ids
+        ]
         selected_ids = {source.source_id for source in selected}
 
         lines = [f"- [{s.source_id}] {_code_span(s.rel_path)} · SHA-256 `{s.sha256}`"
@@ -2040,6 +2066,7 @@ class FrontierPipeline:
             "verified_quotes": [{"quote_id": quote_id, **quote} for quote_id, quote in quotes.items()],
             **_quarantine_evidence(report, workspace_root=cfg.workspace_root),
             "evidence": evidence,
+            **({"temporal_excluded_sources": [_provenance(s, workspace_root=cfg.workspace_root) for s in self._temporal_excluded]} if self._temporal_excluded else {}),
             **({"research_gather": gather_meta} if gather_meta is not None else {}),
             **({"lineage": self._lineage} if self._lineage is not None else {}),
             **({"assignment_brief": self._assignment.as_dict()} if self._assignment is not None else {}),
@@ -2123,16 +2150,14 @@ class FrontierPipeline:
         external_queries = gather_meta["search_queries"] if gather_meta is not None else 0
         token_totals["search_queries"] = int(token_totals["search_queries"]) + external_queries
         self._alive("seal packet")
-        run_stage_cost = round(sum(
-            self.budget.estimate_cost(u) if hasattr(self.budget, "estimate_cost") else 0.0
-            for u in self._usage
-        ), 6) if cfg.backend == "gemini-api" else 0.0
+        gather_cost = float(gather_meta.get("estimated_cost_usd") or 0.0) if gather_meta is not None else 0.0
+        run_stage_cost = round(sum(float(u.cost_usd) for u in self._usage) + gather_cost, 6)
         receipt = self._packet_receipt(output, _PACKET_FILES, {
             "run_id": run_id, "status": "COMPLETED", "backend": cfg.backend,
             "model": self._usage[-1].model, "beat": self._beat, "mode": cfg.mode,
             "as_of_utc": self._as_of_utc,
             "cost_usd": budget["run_cost_usd"],
-            "run_cost_usd": run_stage_cost if run_stage_cost > 0.0 else budget["run_cost_usd"],
+            "run_cost_usd": run_stage_cost,
             "tokens": token_totals,
             "search_queries": token_totals["search_queries"],
             "llm_calls": budget["llm_calls"],

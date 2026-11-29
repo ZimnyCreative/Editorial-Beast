@@ -1406,6 +1406,8 @@ def publish_packets(
     *,
     claim_diff: dict | Path | None = None,
     claims_lock: dict | Path | None = None,
+    as_of_utc: str | None = None,
+    workspace_root: Path | None = None,
 ) -> dict:
     """Render completed editorial packets from output_dir into a confined static site_dir."""
     out_root = resolve_trusted_root(output_dir)
@@ -1468,8 +1470,15 @@ def publish_packets(
         counts = evidence_data.get("counts", {}) if isinstance(evidence_data.get("counts"), dict) else {}
         freshness_report = None
         if ev_path.is_file():
+            eff_as_of = as_of_utc or (
+                receipt.get("as_of_utc") if isinstance(receipt.get("as_of_utc"), str) and receipt.get("as_of_utc").strip() else None
+            )
             try:
-                freshness_report = check_packet_freshness(run_dir)
+                freshness_report = check_packet_freshness(
+                    run_dir,
+                    as_of_utc=eff_as_of,
+                    workspace_root=workspace_root,
+                )
             except (OSError, ValueError):
                 freshness_report = None
         socratic_challenges: list[dict] = []

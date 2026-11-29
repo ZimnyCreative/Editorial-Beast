@@ -788,7 +788,7 @@ class GeminiApiBackend(LLMBackend):
                     if watch_stop is not None:
                         watch_stop.set()
                     if watcher is not None:
-                        watcher.join(timeout=0.05)
+                        watcher.join(timeout=5.0)
                     watch_stop = None
                     watcher = None
                     worker = None
@@ -815,7 +815,7 @@ class GeminiApiBackend(LLMBackend):
                 if watch_stop is not None:
                     watch_stop.set()
                 if watcher is not None:
-                    watcher.join(timeout=0.05)
+                    watcher.join(timeout=5.0)
                 watch_stop = None
                 watcher = None
                 worker = None
@@ -1433,7 +1433,7 @@ class OpenAICompatibleBackend(LLMBackend):
                         if watch_stop is not None:
                             watch_stop.set()
                         if watcher is not None:
-                            watcher.join(timeout=0.05)
+                            watcher.join(timeout=5.0)
                         watch_stop = None
                         watcher = None
                         thread = None
@@ -1463,7 +1463,7 @@ class OpenAICompatibleBackend(LLMBackend):
                     if watch_stop is not None:
                         watch_stop.set()
                     if watcher is not None:
-                        watcher.join(timeout=0.05)
+                        watcher.join(timeout=5.0)
                     watch_stop = None
                     watcher = None
                     thread = None

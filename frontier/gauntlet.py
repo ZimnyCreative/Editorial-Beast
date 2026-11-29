@@ -327,7 +327,7 @@ def _verify_archived_trace_at(
                 expected_hosts = _BACKEND_ALLOWED_HOSTS.get(be_norm, frozenset())
                 if not expected_hosts or host_str not in expected_hosts:
                     info["backend_host_mismatches"].append(f"{stage}:dispatch:{be_norm}:{host_str or '<missing>'}")
-            if pending is None or not pending["hosts"]:
+            if pending is None or not pending["hosts"] or pending["backends"]:
                 info["incomplete_llm_calls"] += 1
             else:
                 if be_norm in _LIVE_LLM_BACKENDS:

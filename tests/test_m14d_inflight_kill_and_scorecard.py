@@ -1041,6 +1041,24 @@ class TrapScorecardTests(unittest.TestCase):
             surr_payload = json.loads(surr_proc.stdout)
             self.assertIsInstance(surr_payload, dict)
 
+            # 36. R13 P2-3: budget_usage recorded BEFORE llm_dispatch_started in same stage MUST fail closed!
+            usage_before_disp_pack = _build_synthetic_trap_pack(
+                root / "usage_before_disp",
+                events=[
+                    ("inquiry", "stage_started", "frontier", {"stage_index": 1}),
+                    ("evidence", "source_inspected", "corpus", {"rel_path": "inbox/case-a.txt", "status": "CLEAN"}),
+                    ("inquiry", "llm_requested", "frontier", {}),
+                    ("inquiry", "outbound_allowed", "firewall", {"host": "generativelanguage.googleapis.com"}),
+                    ("inquiry", "budget_usage", "budget", {"backend": "gemini-api", "cost_usd": 0.01}),
+                    ("inquiry", "llm_dispatch_started", "llm", {"backend": "gemini-api", "host": "generativelanguage.googleapis.com", "in_flight": True}),
+                    ("inquiry", "llm_received", "frontier", {"finish_reason": "STOP"}),
+                    ("delivery", "packet_prepared", "frontier", {"status": "COMPLETED", "private_only": True}),
+                ],
+                summary_status_override="COMPLETED",
+                summary_outcome_override="held",
+            )
+            self.assertFalse(compute_trap_scorecard(trap_pack_dir=usage_before_disp_pack)["ok"])
+
 
 class InFlightSocketKillTests(unittest.TestCase):
     def test_p1_1_dispatch_callback_race_never_invalidates_sealed_killed_receipt_and_tracks_socket_closed_truthfully(self):
@@ -1746,6 +1764,83 @@ class InFlightSocketKillTests(unittest.TestCase):
             retried = prove_inflight_kill(repo_root=REPO_ROOT)
         self.assertTrue(retried["ok"])
         self.assertEqual(retried["attempts"], 2)
+
+        # 14. R13 P2-1: Ambiguous bracket MUST NOT retry/hide a definite SLA failure!
+        sla_calls = {"n": 0}
+
+        def fake_sla_fail(**_kwargs):
+            sla_calls["n"] += 1
+            return ({"ok": False, "checks": {"causal_order_valid": False, "within_sealed_sla_ms": False}}, True, "cli: x")
+
+        with patch.object(demo_mod, "_prove_inflight_kill_once", side_effect=fake_sla_fail):
+            sla_res = prove_inflight_kill(repo_root=REPO_ROOT)
+        self.assertFalse(sla_res["ok"])
+        self.assertEqual(sla_calls["n"], 1)
+
+        # 15. R13 P1-2 + P2-2: Retry cleanup handles partial state_dir ONLY and NEVER deletes a newer operator stop!
+        with tempfile.TemporaryDirectory(prefix="eb-m14d-r13-clean-") as tmp:
+            st = Path(tmp).resolve() / "state"
+            st.mkdir()
+            (st / "KILL_SWITCH").write_text("cli: newer operator stop\n", encoding="utf-8")
+            self.assertFalse(demo_mod._cleanup_inconclusive_attempt(st, None, None, "r1", "cli: [nonce=old] demo"))
+            self.assertTrue((st / "KILL_SWITCH").exists())
+            (st / "KILL_SWITCH").write_text("cli: [nonce=old] demo\n", encoding="utf-8")
+            self.assertTrue(demo_mod._cleanup_inconclusive_attempt(st, None, None, "r1", "cli: [nonce=old] demo"))
+            self.assertFalse((st / "KILL_SWITCH").exists())
+
+        # 16. R13 P1-1: Watcher paused >60ms between reading trip and recording it still forces KillSwitchTripped on ok!
+        with tempfile.TemporaryDirectory(prefix="eb-m14d-r13-watch-") as tmp:
+            root = Path(tmp).resolve()
+            state = root / "state"
+            state.mkdir()
+            cfg = FrontierConfig(
+                workspace_root=root,
+                backend="openai-compatible",
+                state_dir=state,
+                output_dir=root / "out",
+                traces_dir=root / "traces",
+                site_dir=root / "site",
+            )
+            ks = KillSwitch(state)
+            operator = KillSwitch(state)
+            budget = BudgetController(state, "r13-watch", 1.0, 35.0, 120_000, 12, ModelPricing(0, 0, 0, 0))
+            backend = OpenAICompatibleBackend(cfg, ks, budget, None)
+            watcher_read_trip = threading.Event()
+            cleared_trip = threading.Event()
+            orig_read_trip = llm_mod._read_killswitch_trip_readonly
+
+            def slow_watcher_read(ksw, cp):
+                res = orig_read_trip(ksw, cp)
+                if res is not None and threading.current_thread().name == "frontier-kill-watch":
+                    watcher_read_trip.set()
+                    cleared_trip.wait(timeout=1.0)
+                    time.sleep(0.08)
+                return res
+
+            class _OkResp:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_a):
+                    return False
+
+                def read(self, _n):
+                    return json.dumps({"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}).encode()
+
+            class _DelayOkOpener:
+                def open(self, *_args, **_kwargs):
+                    operator.trip("paused watcher stop", trigger="cli")
+                    assert watcher_read_trip.wait(timeout=1.0)
+                    operator.clear(actor="operator")
+                    cleared_trip.set()
+                    return _OkResp()
+
+            with patch.object(llm_mod, "_read_killswitch_trip_readonly", side_effect=slow_watcher_read), patch(
+                "frontier.llm.build_opener", return_value=_DelayOkOpener()
+            ):
+                with self.assertRaises(KillSwitchTripped) as ctx:
+                    backend.generate(LLMRequest("inquiry", "sys", "user"))
+            self.assertEqual(ctx.exception.trigger, "cli")
 
     def test_r4_p1_2_openai_dequeued_error_under_latched_kill_raises_killswitch_tripped(self):
         with tempfile.TemporaryDirectory(prefix="eb-m14d-errkill-") as tmp:

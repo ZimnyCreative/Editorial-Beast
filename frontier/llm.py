@@ -39,7 +39,8 @@ GALLEY_RULE = (
 )
 _MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 _MAX_TRACE_BYTES = 64 * 1024 * 1024
-_POLL_SECONDS = 0.1
+_POLL_SECONDS = 0.05
+_OPENAI_POLL_SECONDS = 0.015
 _RETRY_DELAYS = (1.0, 3.0, 7.0)
 _TRANSIENT_STATUS = {429, 503}
 _UNBILLED_REJECT_STATUS = {400, 401, 403, 404, 429, 503}
@@ -165,12 +166,14 @@ class LLMBackend(ABC):
 
 
 class _Cancellation:
-    def __init__(self):
+    def __init__(self, *, on_dispatch=None):
         self._lock = threading.Lock()
         self._cancelled = threading.Event()
         self._sealed = False
         self._socket: socket.socket | None = None
+        self._on_dispatch = on_dispatch
         self.dispatched = False
+        self.dispatch_started_ns: int | None = None
 
     @property
     def cancelled(self) -> bool:
@@ -203,12 +206,21 @@ class _Cancellation:
                 sock.close()
         raise last_error or OSError("Destination resolved to no usable addresses")
 
-    def begin_dispatch(self) -> None:
+    def begin_dispatch(self) -> bool:
         with self._lock:
             if self._sealed or self.cancelled:
                 raise OSError("Request was cancelled")
             # sendall can fail after writing an unknown number of bytes.
-            self.dispatched = True
+            if not self.dispatched:
+                self.dispatched = True
+                self.dispatch_started_ns = time.monotonic_ns()
+                return True
+            return False
+
+    def notify_dispatched(self) -> None:
+        callback = self._on_dispatch
+        if callback is not None and not self.cancelled:
+            callback()
 
     def seal(self) -> bool:
         """Atomically seal cancellation, close any active socket, and return whether dispatch began."""
@@ -240,8 +252,10 @@ class _DispatchTracking:
     def send(self, data):
         if self.sock is None and self.auto_open:
             self.connect()
-        self.cancellation.begin_dispatch()
+        first = self.cancellation.begin_dispatch()
         super().send(data)
+        if first:
+            self.cancellation.notify_dispatched()
 
 
 class _HttpTransport(HTTPHandler):
@@ -415,6 +429,43 @@ class GeminiApiBackend(LLMBackend):
     def _redact(self, value: str) -> str:
         return redact_secrets(value, extra_secrets=(self._api_key,))
 
+    def _emit_dispatch_started(self, stage: str, target_url: str) -> None:
+        if self.audit is None:
+            return
+        host = (urlsplit(target_url).hostname or "").strip().lower()
+        try:
+            self.audit.append(
+                stage,
+                "llm_dispatch_started",
+                "llm",
+                {"backend": self.backend, "host": host, "in_flight": True},
+            )
+        except (OSError, RuntimeError, ValueError):
+            pass
+
+    def _emit_inflight_aborted(self, stage: str, cancellation: _Cancellation) -> None:
+        if self.audit is None:
+            return
+        in_flight_ms = (
+            round((time.monotonic_ns() - cancellation.dispatch_started_ns) / 1_000_000.0, 2)
+            if cancellation.dispatch_started_ns is not None
+            else 0.0
+        )
+        try:
+            self.audit.append(
+                stage,
+                "llm_inflight_aborted",
+                "llm",
+                {
+                    "backend": self.backend,
+                    "in_flight_aborted": True,
+                    "socket_closed": True,
+                    "in_flight_ms": in_flight_ms,
+                },
+            )
+        except (OSError, RuntimeError, ValueError):
+            pass
+
     def _call(
         self, request, payload, checkpoint, url, headers, cancellation,
         *, timeout_sec: float | None = None, deadline: float | None = None,
@@ -431,7 +482,8 @@ class GeminiApiBackend(LLMBackend):
         def request_worker():
             try:
                 if not self._tracks_dispatch:
-                    cancellation.begin_dispatch()
+                    if cancellation.begin_dispatch():
+                        cancellation.notify_dispatched()
                 body = self._transport(url, payload, headers, timeout, cancellation)
                 result.put((True, body))
             except Exception as error:
@@ -466,6 +518,11 @@ class GeminiApiBackend(LLMBackend):
                 if isinstance(value, GeminiApiError):
                     raise GeminiApiError(self._redact(str(value))) from None
                 raise GeminiApiError("Gemini transport failed") from None
+        except KillSwitchTripped:
+            dispatched = cancellation.seal()
+            if dispatched:
+                self._emit_inflight_aborted(request.stage, cancellation)
+            raise
         finally:
             cancellation.seal()
 
@@ -575,7 +632,9 @@ class GeminiApiBackend(LLMBackend):
             estimated_search_queries=int(grounded), shared_output_limit=True,
         )
         ticket = _Ticket(self.budget, raw_ticket, self.audit)
-        cancellation = _Cancellation()
+        cancellation = _Cancellation(
+            on_dispatch=lambda: self._emit_dispatch_started(request.stage, url),
+        )
         rejected = False
         reason = "Request failed before dispatch"
         try:
@@ -974,7 +1033,21 @@ class OpenAICompatibleBackend(LLMBackend):
                 raise FirewallBlocked(decision.reason)
             self.killswitch.assert_alive(request.stage, f"{self.backend} dispatch", since=checkpoint)
 
-            cancellation = _Cancellation()
+            def _emit_dispatch_started() -> None:
+                if self.audit is None:
+                    return
+                host = (urlsplit(self.url).hostname or "").strip().lower()
+                try:
+                    self.audit.append(
+                        request.stage,
+                        "llm_dispatch_started",
+                        "llm",
+                        {"backend": self.backend, "host": host, "in_flight": True},
+                    )
+                except (OSError, RuntimeError, ValueError):
+                    pass
+
+            cancellation = _Cancellation(on_dispatch=_emit_dispatch_started)
             opener = build_opener(
                 ProxyHandler({}), _NoRedirects(),
                 _HttpTransport(cancellation), _HttpsTransport(cancellation),
@@ -1003,22 +1076,45 @@ class OpenAICompatibleBackend(LLMBackend):
                     try:
                         self.killswitch.assert_alive(request.stage, f"{self.backend} response", since=checkpoint)
                     except KillSwitchTripped:
-                        cancellation.cancel()
-                        thread.join(timeout=0.5)
+                        dispatched = cancellation.seal()
+                        if thread.is_alive():
+                            thread.join(timeout=0.05)
+                        if dispatched and self.audit is not None:
+                            in_flight_ms = (
+                                round((time.monotonic_ns() - cancellation.dispatch_started_ns) / 1_000_000.0, 2)
+                                if cancellation.dispatch_started_ns is not None
+                                else 0.0
+                            )
+                            try:
+                                self.audit.append(
+                                    request.stage,
+                                    "llm_inflight_aborted",
+                                    "llm",
+                                    {
+                                        "backend": self.backend,
+                                        "in_flight_aborted": True,
+                                        "socket_closed": True,
+                                        "in_flight_ms": in_flight_ms,
+                                    },
+                                )
+                            except (OSError, RuntimeError, ValueError):
+                                pass
                         raise
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         cancellation.cancel()
-                        thread.join(timeout=0.5)
+                        if thread.is_alive():
+                            thread.join(timeout=0.05)
                         raise TimeoutError(f"{self.backend} request timed out")
                     try:
-                        kind, value = result_q.get(timeout=min(0.05, remaining))
+                        kind, value = result_q.get(timeout=min(_OPENAI_POLL_SECONDS, remaining))
                         break
                     except Empty:
                         continue
             finally:
                 cancellation.cancel()
-                thread.join(timeout=0.5)
+                if thread.is_alive():
+                    thread.join(timeout=0.05)
 
             if kind == "error":
                 raise value

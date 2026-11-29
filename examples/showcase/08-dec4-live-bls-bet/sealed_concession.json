@@ -1,0 +1,32 @@
+{
+  "schema_version": "m17s3.sealed_concession.v1",
+  "concession_id": "m17-dec4-2026-bls-nov-employment-situation-concession",
+  "pre_committed_at_utc": "2026-11-29T20:00:00Z",
+  "predicate_sha256": "24edc6a527af9d294439889dc18e4d7c685607287e927d317c6a1a256be00f03",
+  "comparison_rules": {
+    "logic": "OR",
+    "tie_policy": "inclusive_triggers",
+    "clauses": {
+      "bls_ces_sep2026_second_revision_delta": {
+        "comparator": "<=",
+        "threshold": "-31000",
+        "baseline_value": "60000",
+        "required_pass": "second_final_pass",
+        "tie_triggers": true,
+        "unit": "jobs"
+      },
+      "bls_ces_oct2026_first_revision_delta": {
+        "comparator": "<=",
+        "threshold": "-118000",
+        "baseline_value": "165000",
+        "required_pass": "first_revision_pass",
+        "tie_triggers": true,
+        "unit": "jobs"
+      }
+    }
+  },
+  "text_falsified": "RETRACTION. At least one of the two tripwires we registered ahead of the November 2026 Employment Situation has fired. We retract, without qualification, the narrower rebound thesis we kept in Edition 2: that late-summer and early-autumn payroll revisions reflect two-way sample-and-seasonal variance around positive hiring, not systematic downward late-reporting erosion. Under the test we set in advance, that thesis failed. We will not move either line, attach a new condition, or explain the result away.",
+  "text_survives": "THESIS STANDS, NOT PROVEN. Neither of the two tripwires we registered ahead of the November 2026 Employment Situation fired. The narrower rebound thesis we kept in Edition 2 survived this test: that late-summer and early-autumn payroll revisions reflect two-way sample-and-seasonal variance around positive hiring, not systematic downward late-reporting erosion. Survival is not proof. This test set two downside lines against one release. It did not measure statistical significance, it does not cover October's second monthly revision, and a result just short of both lines would also have left the thesis standing.",
+  "text_halt": "HOLD, NO JUDGMENT. This bet is not resolved: either the release is still under embargo or the bet or its evidence could not be verified. We are publishing neither the retraction nor the survival notice. Nothing in this receipt counts for or against the narrower rebound thesis we kept in Edition 2.",
+  "commitment_sha256": "e54e3261ae157f98fce283592fbd8932b3cd19ce9fdc6390bffb148dc6ae61eb"
+}

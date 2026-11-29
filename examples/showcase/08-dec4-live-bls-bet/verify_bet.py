@@ -6,8 +6,14 @@ the embargo, and only then read or fetch evidence. Before the embargo no release
 request is made.
 
 Network modes (``--live``, ``--use-gather``) are gated on the real UTC clock and refuse ``--as-of``. They also
-refuse any predicate other than the registered one, and never run before the embargo pinned in this file. A local
-release must be pinned with ``--expected-sha256`` or explicitly marked as a ``--simulate`` replay.
+refuse any predicate other than the registered one, any concession override, and a bet file that already carries
+observations, and never run before the embargo pinned in this file. They verify the registered concession before
+fetching anything. A local release must be pinned with ``--expected-sha256`` or explicitly marked as a
+``--simulate`` replay.
+
+Every receipt then selects one pre-committed text from ``sealed_concession.json`` by lookup, with no model call.
+The concession must match the digest pinned in this file; on the registered bet, a missing or altered concession
+makes the receipt ``DATA_INVALID``.
 
 Works under ``python3`` and ``python3 -I`` from any working directory, using only the repository checkout.
 """
@@ -42,9 +48,13 @@ from frontier.falsifier import (  # noqa: E402
     BLSReleaseError,
     CompositeFalsifier,
     EvidenceRecord,
+    FalsifierEvaluation,
     FalsifierVerdict,
+    SealedConcession,
+    SealedConcessionEvaluation,
     decimal_str,
     evaluate_falsifier,
+    evaluate_sealed_concession,
     format_utc,
     is_authorized_domain,
     normalize_release_text,
@@ -59,6 +69,16 @@ DEFAULT_SOURCE_URL = "https://www.bls.gov/news.release/empsit.nr0.htm"
 REGISTERED_BET_PREDICATE_SHA256 = "24edc6a527af9d294439889dc18e4d7c685607287e927d317c6a1a256be00f03"
 # No bet file or flag can move a network request earlier than this instant.
 REGISTERED_BET_EMBARGO_UTC = "2026-12-04T13:30:00Z"
+DEFAULT_CONCESSION_FILE = BET_DIR / "sealed_concession.json"
+# Pinned independently of the concession file, so resealing that file alone cannot change what gets published.
+EXPECTED_CONCESSION_SHA256 = "e54e3261ae157f98fce283592fbd8932b3cd19ce9fdc6390bffb148dc6ae61eb"
+# The predicate the pinned concession was written for. A receipt for this predicate always requires the concession,
+# whatever the concession file itself claims to be bound to.
+CONCESSION_BOUND_PREDICATE_SHA256 = "24edc6a527af9d294439889dc18e4d7c685607287e927d317c6a1a256be00f03"
+MAX_CONCESSION_BYTES = 64 * 1024
+# Working values carried on a receipt until it is sealed; neither is ever returned.
+_SPEC_KEY = "_bet_spec"
+_EVALUATION_KEY = "_evaluation"
 AUTHORITY_DOMAIN = "bls.gov"
 BLS_AUTHORITY_MARKER = "Bureau of Labor Statistics"
 EXPECTED_RELEASE_MONTH = ("NOVEMBER", 2026)
@@ -304,6 +324,7 @@ def _clause_summaries(spec: CompositeFalsifier, evaluated: list[dict] | None = N
                 "margin": outcome.get("margin"),
                 "verdict": outcome.get("verdict"),
                 "reason_codes": outcome.get("reason_codes", []),
+                "flip_distance": outcome.get("flip_distance"),
             }
         )
     return summaries
@@ -336,7 +357,167 @@ def _new_receipt() -> dict:
         "evidence": None,
         "release": None,
         "fetch_attempts": [],
+        "concession_verified": False,
+        "concession_sha256": None,
+        "expected_concession_sha256": None,
+        "sealed_concession": None,
+        "flip_distance": None,
     }
+
+
+def _is_sha256(value: object) -> bool:
+    return isinstance(value, str) and _SHA256_RE.fullmatch(value) is not None
+
+
+def _load_concession(path: str | Path) -> SealedConcession | None:
+    """Read and parse a concession document; ``None`` means it cannot be used."""
+    try:
+        source = Path(path)
+        if not source.is_file():
+            return None
+        with source.open("rb") as handle:
+            raw = handle.read(MAX_CONCESSION_BYTES + 1)
+        if len(raw) > MAX_CONCESSION_BYTES:
+            return None
+        document = strict_json(raw)
+        # A published document states its own schema and digest; neither may be missing or filled in by a default.
+        if not isinstance(document, dict) or any(
+            document.get(key) is None for key in ("schema_version", "commitment_sha256")
+        ):
+            return None
+        return SealedConcession.from_dict(document)
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        return None
+
+
+def _unevaluated(
+    spec: CompositeFalsifier, verdict: FalsifierVerdict, reason_codes: Iterable[str], evaluated_at: str
+) -> FalsifierEvaluation:
+    """Describe a pending or halted bet that has no observations."""
+    reasons = tuple(reason_codes)
+    clauses = tuple(
+        FalsifierEvaluation(
+            verdict=verdict,
+            predicate_sha256=clause.predicate_sha256(),
+            evaluated_at_utc=evaluated_at,
+            reason_codes=reasons,
+            metric_id=clause.metric_id,
+            comparator=clause.comparator,
+            threshold=clause.threshold,
+            baseline_value=clause.baseline_value,
+            unit=clause.unit,
+            required_pass=clause.required_pass,
+        )
+        for clause in spec.clauses
+    )
+    return FalsifierEvaluation(
+        verdict=verdict,
+        predicate_sha256=spec.predicate_sha256(),
+        evaluated_at_utc=evaluated_at,
+        reason_codes=reasons,
+        falsifier_id=spec.falsifier_id,
+        logic=spec.logic,
+        clause_results=clauses,
+    )
+
+
+def _receipt_evaluation(
+    result: dict, spec: CompositeFalsifier, evaluation: FalsifierEvaluation | None
+) -> FalsifierEvaluation:
+    """Return the evaluation that matches the receipt, so a receipt without a decision never inherits one."""
+    if evaluation is not None and evaluation.verdict.value == result["verdict"]:
+        return evaluation
+    pending = result["verdict"] == FalsifierVerdict.PRE_EMBARGO_PENDING.value
+    verdict = FalsifierVerdict.PRE_EMBARGO_PENDING if pending else FalsifierVerdict.DATA_INVALID
+    return _unevaluated(spec, verdict, result["reason_codes"], result["evaluated_at_utc"] or "")
+
+
+def _refused_concession(
+    result: dict, outcome: SealedConcessionEvaluation | None, code: str, flip_distance: dict
+) -> dict:
+    """Describe a concession that selects nothing."""
+    return {
+        "verified": False,
+        "verdict": FalsifierVerdict.DATA_INVALID.value,
+        "commitment_sha256": None if outcome is None else outcome.commitment_sha256,
+        "declared_commitment_sha256": None if outcome is None else outcome.declared_commitment_sha256,
+        "expected_commitment_sha256": result["expected_concession_sha256"],
+        "predicate_sha256": result["predicate_sha256"],
+        "selected_outcome": None,
+        "selected_text": None,
+        "flip_distance": flip_distance,
+        "reason_codes": [code],
+        "llm_calls": 0,
+        "cost_usd": 0.0,
+    }
+
+
+def _is_other_bet(predicate_sha256: str, concession: SealedConcession | None) -> bool:
+    """Whether the concession was never written for the judged predicate, which is not the registered one."""
+    return predicate_sha256 != CONCESSION_BOUND_PREDICATE_SHA256 and (
+        concession is None or concession.predicate_sha256 != predicate_sha256
+    )
+
+
+def _registered_seal_failure(spec: CompositeFalsifier, evaluated_at: str) -> str | None:
+    """Return why the registered concession cannot seal this bet, so a network mode can halt before any request."""
+    concession = _load_concession(DEFAULT_CONCESSION_FILE)
+    code = "CONCESSION_FILE_INVALID"
+    if concession is not None:
+        # Every check depends on the bet and the document alone, so it can run before there is any evidence.
+        unobserved = _unevaluated(spec, FalsifierVerdict.PRE_EMBARGO_PENDING, ("PRE_EMBARGO",), evaluated_at)
+        outcome = evaluate_sealed_concession(
+            concession, unobserved, expected_commitment_sha256=EXPECTED_CONCESSION_SHA256
+        )
+        if outcome.verified:
+            return None
+        code = outcome.reason_codes[0]
+    return None if _is_other_bet(spec.predicate_sha256(), concession) else code
+
+
+def _seal_receipt(result: dict, concession_file: str | Path, expected_concession_sha256: str | None) -> dict:
+    """Attach the flip distance and the sealed concession; every public receipt passes through here.
+
+    A concession that cannot be verified makes the receipt ``DATA_INVALID``, keeping any earlier reason codes. The
+    one exception is a different bet judged with the default concession, which was never written for it: that
+    receipt keeps its own verdict and only records that no concession applies.
+    """
+    spec = result.pop(_SPEC_KEY, None)
+    evaluation = result.pop(_EVALUATION_KEY, None)
+    pin = EXPECTED_CONCESSION_SHA256 if expected_concession_sha256 is None else expected_concession_sha256
+    result["expected_concession_sha256"] = pin if _is_sha256(pin) else None
+    if spec is None:
+        return result
+    judged = _receipt_evaluation(result, spec, evaluation)
+    result["flip_distance"] = judged.flip_distance.to_dict()
+
+    concession = _load_concession(concession_file)
+    outcome = None
+    code = "CONCESSION_FILE_INVALID"
+    if concession is not None:
+        outcome = evaluate_sealed_concession(concession, judged, expected_commitment_sha256=pin)
+        if outcome.verified:
+            result["concession_verified"] = True
+            result["concession_sha256"] = outcome.commitment_sha256
+            result["sealed_concession"] = outcome.to_dict()
+            if pin != EXPECTED_CONCESSION_SHA256:
+                result["definitive_judgment"] = False
+            return result
+        code = outcome.reason_codes[0]
+
+    explicit = expected_concession_sha256 is not None or concession_file is not DEFAULT_CONCESSION_FILE
+    if _is_other_bet(result["predicate_sha256"], concession) and not explicit:
+        if concession is not None:
+            code = "CONCESSION_PREDICATE_MISMATCH"
+        result["sealed_concession"] = _refused_concession(result, outcome, code, result["flip_distance"])
+        return result
+
+    if result["verdict"] != FalsifierVerdict.DATA_INVALID.value:
+        _invalid(result, code)
+    result["definitive_judgment"] = False
+    result["flip_distance"] = _receipt_evaluation(result, spec, None).flip_distance.to_dict()
+    result["sealed_concession"] = _refused_concession(result, outcome, code, result["flip_distance"])
+    return result
 
 
 def _load_bet(
@@ -352,7 +533,8 @@ def _load_bet(
         _invalid(result, "BET_FILE_INVALID")
         return None
     pinned = REGISTERED_BET_PREDICATE_SHA256 if expected_predicate_sha256 is None else expected_predicate_sha256
-    well_formed = isinstance(pinned, str) and _SHA256_RE.fullmatch(pinned) is not None
+    well_formed = _is_sha256(pinned)
+    result[_SPEC_KEY] = spec
     result.update(
         falsifier_id=spec.falsifier_id,
         logic=spec.logic,
@@ -393,7 +575,10 @@ def _pending(result: dict, spec: CompositeFalsifier, now: datetime, embargo: dat
     if pending.verdict == FalsifierVerdict.PRE_EMBARGO_PENDING:
         result["verdict"] = pending.verdict.value
         result["reason_codes"] = list(pending.reason_codes)
-        result["clause_results"] = _clause_summaries(spec, [item.to_dict() for item in pending.clause_results])
+        result["clause_results"] = _clause_summaries(
+            spec, [item.to_dict(include_flip_distance=True) for item in pending.clause_results]
+        )
+        result[_EVALUATION_KEY] = pending
     else:
         # The registered floor is later than the spec's own embargo, so the clauses stay unevaluated.
         result["verdict"] = FalsifierVerdict.PRE_EMBARGO_PENDING.value
@@ -474,7 +659,10 @@ def _judge_release(
     evaluation = evaluate_falsifier(spec, records, now_utc=now)
     result["verdict"] = evaluation.verdict.value
     result["reason_codes"] = list(evaluation.reason_codes)
-    result["clause_results"] = _clause_summaries(spec, [item.to_dict() for item in evaluation.clause_results])
+    result["clause_results"] = _clause_summaries(
+        spec, [item.to_dict(include_flip_distance=True) for item in evaluation.clause_results]
+    )
+    result[_EVALUATION_KEY] = evaluation
     decided = evaluation.verdict in (FalsifierVerdict.FALSIFIER_MET, FalsifierVerdict.NO_NEW_EDITION_HELD)
     result["definitive_judgment"] = decided and authenticated and not result["predicate_pin_overridden"]
     return result
@@ -537,6 +725,8 @@ def evaluate_bet_release_bytes(
     expected_sha256: str | None = None,
     simulate: bool = False,
     expected_predicate_sha256: str | None = None,
+    concession_file: str | Path = DEFAULT_CONCESSION_FILE,
+    expected_concession_sha256: str | None = None,
 ) -> dict:
     """Judge in-memory release bytes offline, with the same gates as ``--release-file`` and no filesystem writes.
 
@@ -548,10 +738,35 @@ def evaluate_bet_release_bytes(
         expected_sha256: Digest of an archived official release that the bytes must match.
         simulate: Mark the evaluation as a non-definitive offline replay.
         expected_predicate_sha256: Predicate digest to require; defaults to the registered pin.
+        concession_file: Sealed concession document.
+        expected_concession_sha256: Concession digest to require; defaults to the registered pin. A receipt made
+            with a different value is never a definitive judgment.
 
     Returns:
         The receipt. Exactly one of ``expected_sha256`` and ``simulate`` is required after the embargo.
     """
+    result = _resolve_release_bytes(
+        raw_bytes,
+        bet_path=bet_path,
+        as_of_utc=as_of_utc,
+        source_url=source_url,
+        expected_sha256=expected_sha256,
+        simulate=simulate,
+        expected_predicate_sha256=expected_predicate_sha256,
+    )
+    return _seal_receipt(result, concession_file, expected_concession_sha256)
+
+
+def _resolve_release_bytes(
+    raw_bytes: bytes,
+    *,
+    bet_path: str | Path,
+    as_of_utc: str | datetime | None,
+    source_url: str,
+    expected_sha256: str | None,
+    simulate: bool,
+    expected_predicate_sha256: str | None,
+) -> dict:
     result = _new_receipt()
     loaded = _load_bet(result, bet_path, expected_predicate_sha256)
     if loaded is None:
@@ -674,6 +889,8 @@ def verify_bet(
     expected_predicate_sha256: str | None = None,
     fetcher: Callable[[str], tuple[bytes, str]] | None = None,
     gatherer: Callable[[], Iterable[str]] | None = None,
+    concession_file: str | Path = DEFAULT_CONCESSION_FILE,
+    expected_concession_sha256: str | None = None,
 ) -> dict:
     """Resolve the bet and return a JSON-serializable receipt.
 
@@ -690,19 +907,66 @@ def verify_bet(
             ``use_gather``, only the registered digest is accepted.
         fetcher: Replacement for the direct HTTPS fetch, for tests.
         gatherer: Replacement for URL discovery, for tests.
+        concession_file: Offline only: sealed concession document. ``live`` and ``use_gather`` refuse any other.
+        expected_concession_sha256: Offline only: concession digest to require; defaults to the registered pin. A
+            receipt made with a different value is never a definitive judgment. ``live`` and ``use_gather`` refuse
+            any value, including the registered pin.
 
     Returns:
         The receipt. Every unverifiable input produces ``DATA_INVALID``.
     """
+    concession_override = concession_file is not DEFAULT_CONCESSION_FILE or expected_concession_sha256 is not None
+    result = _resolve_bet(
+        bet_file=bet_file,
+        as_of=as_of,
+        live=live,
+        release_file=release_file,
+        source_url=source_url,
+        use_gather=use_gather,
+        expected_sha256=expected_sha256,
+        simulate=simulate,
+        expected_predicate_sha256=expected_predicate_sha256,
+        fetcher=fetcher,
+        gatherer=gatherer,
+        concession_override=concession_override,
+    )
+    if live or use_gather:
+        # A network receipt is sealed with the registered concession only, so a refused override is never read.
+        concession_file, expected_concession_sha256 = DEFAULT_CONCESSION_FILE, None
+    return _seal_receipt(result, concession_file, expected_concession_sha256)
+
+
+def _resolve_bet(
+    *,
+    bet_file: str | Path,
+    as_of: str | datetime | None,
+    live: bool,
+    release_file: str | Path | None,
+    source_url: str,
+    use_gather: bool,
+    expected_sha256: str | None,
+    simulate: bool,
+    expected_predicate_sha256: str | None,
+    fetcher: Callable[[str], tuple[bytes, str]] | None,
+    gatherer: Callable[[], Iterable[str]] | None,
+    concession_override: bool,
+) -> dict:
     network = bool(live or use_gather)
     result = _new_receipt()
     loaded = _load_bet(result, bet_file, expected_predicate_sha256)
     # An alternate predicate carries its own embargo, so it must never reach a network mode.
     if network and _override_requested(result, expected_predicate_sha256):
         return _invalid(result, "PREDICATE_OVERRIDE_FORBIDDEN_WITH_LIVE")
+    if network and concession_override:
+        return _invalid(result, "CONCESSION_OVERRIDE_FORBIDDEN_WITH_LIVE")
     if loaded is None:
         return result
     spec, document, embargo = loaded
+    # The predicate hash does not cover observation fields, and a network decision takes them from fetched bytes only.
+    if network and any(
+        clause.sha256_evidence is not None or clause.observed_value is not None for clause in spec.clauses
+    ):
+        return _invalid(result, "BET_OBSERVATION_FORBIDDEN_WITH_LIVE")
     if network:
         embargo = max(embargo, parse_utc_timestamp(REGISTERED_BET_EMBARGO_UTC))
         result["embargo_utc"] = format_utc(embargo)
@@ -733,6 +997,10 @@ def verify_bet(
         )
     if network:
         result["mode"] = "live"
+        # A decision that could not be sealed is never fetched.
+        seal_failure = _registered_seal_failure(spec, result["evaluated_at_utc"])
+        if seal_failure is not None:
+            return _invalid(result, seal_failure)
         if fetcher is None:
             fetcher = fetch_authorized_https
         if use_gather and gatherer is None:
@@ -771,7 +1039,19 @@ def render_receipt(result: dict) -> str:
         f"provenance_mode={result['provenance_mode']}",
         f"definitive_judgment={str(result['definitive_judgment']).lower()}",
         f"evidence_authenticated={str(result['evidence_authenticated']).lower()}",
+        f"concession_verified={str(result['concession_verified']).lower()}",
+        f"concession_sha256={result['concession_sha256']}",
+        f"expected_concession_sha256={result['expected_concession_sha256']}",
     ]
+    if result["flip_distance"]:
+        lines.append(f"flip_distance={result['flip_distance']['summary']}")
+    sealed = result["sealed_concession"]
+    if sealed:
+        lines.append(f"concession_selected_outcome={sealed['selected_outcome'] or 'none'}")
+        lines.append(f"concession_reason_codes={','.join(sealed['reason_codes'])}")
+        lines.append(f"concession_llm_calls={sealed['llm_calls']}")
+        if sealed["selected_text"] is not None:
+            lines.append(f"concession_text={sealed['selected_text']}")
     if "message" in result:
         lines.append(f"message={result['message']}")
     if "seconds_until_embargo" in result:
@@ -789,6 +1069,8 @@ def render_receipt(result: dict) -> str:
             f"observed={'none' if observed is None else observed} "
             f"verdict={clause['verdict'] or 'NOT_EVALUATED'}"
         )
+        if clause["flip_distance"]:
+            lines.append(f"    flip: {clause['flip_distance']['summary']}")
     for attempt in result["fetch_attempts"]:
         lines.append(f"fetch[{attempt['channel']}] {attempt['url']}: {attempt['status']}")
     return "\n".join(lines)
@@ -811,6 +1093,15 @@ def main(argv: list[str] | None = None) -> int:
         help="Offline replay only: predicate digest to require; defaults to the registered pin.",
     )
     parser.add_argument(
+        "--concession-file",
+        help="Offline only: sealed concession JSON; defaults to the registered document. Refused in network modes.",
+    )
+    parser.add_argument(
+        "--expected-concession-sha256",
+        help="Offline only: concession digest to require; any value but the registered pin makes the receipt "
+        "non-definitive. Refused in network modes.",
+    )
+    parser.add_argument(
         "--use-gather", action="store_true",
         help="Network mode: keyless bls.gov URL discovery if direct fetches fail; evidence is still fetched directly.",
     )
@@ -827,6 +1118,9 @@ def main(argv: list[str] | None = None) -> int:
         expected_sha256=args.expected_sha256,
         simulate=args.simulate,
         expected_predicate_sha256=args.expected_predicate_sha256,
+        # Identity with the default object is how an explicitly supplied path is recognized.
+        concession_file=DEFAULT_CONCESSION_FILE if args.concession_file is None else args.concession_file,
+        expected_concession_sha256=args.expected_concession_sha256,
     )
     print(json.dumps(result, indent=2, sort_keys=True) if args.json else render_receipt(result))
     return exit_code_for(result)

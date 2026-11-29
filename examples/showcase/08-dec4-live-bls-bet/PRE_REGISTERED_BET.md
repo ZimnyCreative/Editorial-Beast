@@ -91,9 +91,53 @@ The computed digest, the digest stored in the bet file, and the pin must all mat
 
 Network modes accept only the registered predicate. With `--live` or `--use-gather`, a different `--expected-predicate-sha256` value, or a bet file whose computed digest differs from the pin, returns `DATA_INVALID` with `PREDICATE_OVERRIDE_FORBIDDEN_WITH_LIVE` before any network request. `verify_bet.py` also pins the embargo, `2026-12-04T13:30:00Z`, and network modes never fetch before it.
 
+The hash also leaves out the `observed_value` and `sha256_evidence` fields that a clause may carry. If any clause in the bet file has either one, `--live` and `--use-gather` return `DATA_INVALID` with `BET_OBSERVATION_FORBIDDEN_WITH_LIVE` before any network request.
+
 A matching hash proves that the covered fields match the digest. It does not prove when they were written, and anyone who can edit both the bet file and the verifier can change both. Compare the digest with the earliest publicly observable copy of this commit that predates the release. The registration time in the file is self-declared.
 
 The evidence SHA-256 identifies the exact bytes that were judged. It does not prove who published them. With `--release-file`, the source URL is the operator's declaration.
+
+## The sealed concession
+
+`sealed_concession.json` holds the three statements to be published, one for each kind of outcome. It names the sealed predicate above and restates both comparison rules. `verify_bet.py` pins its digest separately:
+
+```text
+EXPECTED_CONCESSION_SHA256 = e54e3261ae157f98fce283592fbd8932b3cd19ce9fdc6390bffb148dc6ae61eb
+```
+
+The verdict picks the statement by lookup. No model is called, no text is written or edited at resolution time, and the step costs $0.00.
+
+| Verdict | Selected outcome | Pre-committed text |
+| --- | --- | --- |
+| `FALSIFIER_MET` | `falsified` | `text_falsified`: an unqualified retraction |
+| `NO_NEW_EDITION_HELD` | `survives` | `text_survives`: the thesis stands, which is not proof |
+| `PRE_EMBARGO_PENDING` or `DATA_INVALID` | `halt` | `text_halt`: no judgment either way |
+
+The concession digest covers its schema version, ID, predicate digest, comparison rules, all three texts, and declared commitment time. That time, `2026-11-29T20:00:00Z`, is self-declared, with the same limit as the bet's registration time. The concession digest is separate from `predicate_sha256`, so compare both with the earliest publicly observable copy that predates the release.
+
+On the registered bet, a missing or unreadable concession, a changed byte in any text or rule, a resealed file that no longer matches the pin, or rules that disagree with the predicate all fail closed. The receipt becomes `DATA_INVALID`, selects no text, and is never a definitive judgment. A receipt that was already `DATA_INVALID` keeps its original reason codes. When the concession itself verifies, such a receipt selects the `halt` text. A bet file that cannot be read at all selects nothing.
+
+`--concession-file` and `--expected-concession-sha256` are for offline checks only. With `--live` or `--use-gather`, supplying either flag, even with the registered path or digest, returns `DATA_INVALID` with `CONCESSION_OVERRIDE_FORBIDDEN_WITH_LIVE` before any network request. That receipt is sealed with the registered concession, and the supplied file is not read.
+
+After the embargo, network modes verify the registered concession before fetching. If it is missing, unreadable, or altered, or if it disagrees with the pin, the predicate, or the comparison rules, the receipt is `DATA_INVALID` with that concession reason code and nothing is requested.
+
+A concession file must include `schema_version` and `commitment_sha256`; without them it is unreadable (`CONCESSION_FILE_INVALID`). Its comparison rules must cover every clause with a comparator, threshold, and tie behavior, and state the logic. Any other rule it states must also agree with the bet, and unknown rule keys are rejected.
+
+Offline, a supplied file must still match the pin unless a different digest is also supplied. A receipt made with a different digest is never a definitive judgment. A different bet, judged offline without either flag, keeps its own verdict and records that this concession does not apply to it.
+
+### Flip distance
+
+Each evaluated receipt reports a signed, unrounded `Decimal` distance for both clauses. `signed_distance_to_threshold` is the observed delta minus the threshold. `signed_margin_to_flip` is positive while a clause holds with room, zero on the line, and negative past it. Both registered clauses use `<=`, so the two numbers are equal here.
+
+Ties are inclusive. A delta of exactly `-31,000` on Clause 1, or exactly `-118,000` on Clause 2, fires the clause with a margin of zero.
+
+| Case | Clause summary |
+| --- | --- |
+| Clause 1 observes `0` | `HELD · +31,000 jobs above <= -31,000 falsifier` |
+| Clause 1 observes `-31,000` | `FALSIFIED · 0 jobs at <= -31,000 threshold (inclusive tie triggers)` |
+| Clause 1 observes `-35,000` | `FALSIFIED · -4,000 jobs past <= -31,000 threshold` |
+
+Because the clauses are joined by `OR`, the receipt's top-level distance comes from one bottleneck clause. While the bet holds, that is the clause nearest to firing. Once it fires, that is the fired clause furthest past its line. A pending or invalid receipt reports no numeric distance at the top level.
 
 ## Judge commands
 

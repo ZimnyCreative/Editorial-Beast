@@ -11,6 +11,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
 DEMO_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/editorial-beast-demo.XXXXXX")"
+DEMO_ROOT="$(cd "$DEMO_ROOT" && pwd -P)"
 KEEP_DEMO="${KEEP_DEMO:-0}"
 cleanup_demo() {
   if [ "$KEEP_DEMO" = "1" ] || [ "$KEEP_DEMO" = "true" ]; then

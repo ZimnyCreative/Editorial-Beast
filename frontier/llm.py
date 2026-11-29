@@ -389,8 +389,26 @@ class _Cancellation:
         self._socket: socket.socket | None = None
         self._socket_closed = False
         self._watcher_trip: tuple[str, str, str] | None = None
+        self._kill_check: tuple[KillSwitch, int] | None = None
         self.dispatched = False
         self.dispatch_started_ns: int | None = None
+
+    def set_kill_check(self, killswitch: KillSwitch, checkpoint: int) -> None:
+        with self._lock:
+            self._kill_check = (killswitch, checkpoint)
+
+    def check_before_dispatch(self) -> None:
+        """Recheck killswitch immediately before sending bytes (after TCP/TLS connect)."""
+        with self._lock:
+            kill_check = self._kill_check
+        if kill_check is None:
+            return
+        killswitch, checkpoint = kill_check
+        trip = _read_killswitch_trip_readonly(killswitch, checkpoint)
+        if trip is not None:
+            self.record_watcher_trip(*trip)
+            self.seal()
+            raise OSError("Request cancelled before dispatch")
 
     def record_watcher_trip(self, reason: str, trigger: str, ts_utc: str) -> None:
         with self._lock:
@@ -487,6 +505,7 @@ class _DispatchTracking:
     def send(self, data):
         if self.sock is None and self.auto_open:
             self.connect()
+        self.cancellation.check_before_dispatch()
         first = self.cancellation.begin_dispatch()
         super().send(data)
         if first:
@@ -706,14 +725,11 @@ class GeminiApiBackend(LLMBackend):
             timeout = self.config.step_timeout_sec if timeout_sec is None else max(0.01, float(timeout_sec))
             end_deadline = start + timeout
 
+        cancellation.set_kill_check(self.killswitch, checkpoint)
+
         def request_worker():
             try:
-                trip = _read_killswitch_trip_readonly(self.killswitch, checkpoint)
-                if trip is not None:
-                    cancellation.record_watcher_trip(*trip)
-                    cancellation.seal()
-                    result.put((False, OSError("Request cancelled before dispatch")))
-                    return
+                cancellation.check_before_dispatch()
                 if not self._tracks_dispatch:
                     if cancellation.begin_dispatch():
                         cancellation.notify_dispatched()
@@ -753,9 +769,16 @@ class GeminiApiBackend(LLMBackend):
                     _assert_alive_settled(
                         self.killswitch, request.stage, "Gemini request", checkpoint, cancellation=cancellation,
                     )
+                    if watch_stop is not None:
+                        watch_stop.set()
                     dispatched = cancellation.seal()
+                    if watcher is not None:
+                        watcher.join(timeout=0.05)
                     if worker.is_alive():
                         worker.join(timeout=0.05)
+                    watch_stop = None
+                    watcher = None
+                    worker = None
                     _assert_alive_settled(
                         self.killswitch, request.stage, "Gemini request", checkpoint, cancellation=cancellation,
                     )
@@ -1325,6 +1348,7 @@ class OpenAICompatibleBackend(LLMBackend):
                 )
 
             cancellation = _Cancellation()
+            cancellation.set_kill_check(self.killswitch, checkpoint)
             opener = build_opener(
                 ProxyHandler({}), _NoRedirects(),
                 _HttpTransport(cancellation), _HttpsTransport(cancellation),
@@ -1335,12 +1359,7 @@ class OpenAICompatibleBackend(LLMBackend):
 
             def worker():
                 try:
-                    trip = _read_killswitch_trip_readonly(self.killswitch, checkpoint)
-                    if trip is not None:
-                        cancellation.record_watcher_trip(*trip)
-                        cancellation.seal()
-                        result_q.put(("error", OSError("Request cancelled before dispatch")))
-                        return
+                    cancellation.check_before_dispatch()
                     with opener.open(http_req, timeout=self.config.step_timeout_sec) as response:
                         raw = response.read(_MAX_RESPONSE_BYTES + 1)
                     if len(raw) > _MAX_RESPONSE_BYTES:
@@ -1382,9 +1401,16 @@ class OpenAICompatibleBackend(LLMBackend):
                             self.killswitch, request.stage, f"{self.backend} response", checkpoint,
                             cancellation=cancellation,
                         )
+                        if watch_stop is not None:
+                            watch_stop.set()
                         cancellation.seal()
+                        if watcher is not None:
+                            watcher.join(timeout=0.05)
                         if thread.is_alive():
                             thread.join(timeout=0.05)
+                        watch_stop = None
+                        watcher = None
+                        thread = None
                         _assert_alive_settled(
                             self.killswitch, request.stage, f"{self.backend} response", checkpoint,
                             cancellation=cancellation,

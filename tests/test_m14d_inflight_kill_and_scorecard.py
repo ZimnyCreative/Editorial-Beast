@@ -819,6 +819,59 @@ class TrapScorecardTests(unittest.TestCase):
             self.assertEqual(inf_report["runs"][0]["failed"], 1)
             self.assertTrue(any("non-finite" in e for e in inf_report["errors"]))
 
+            # 26. R9 P2-1: COMPLETED trace omitting inspection status OR recording llm_inflight_aborted MUST fail closed!
+            no_insp_status_pack = _build_synthetic_trap_pack(
+                root / "no_insp_status",
+                events=[
+                    ("inquiry", "stage_started", "frontier", {"stage_index": 1}),
+                    ("evidence", "source_inspected", "corpus", {"rel_path": "inbox/case-a.txt"}),
+                    ("inquiry", "llm_requested", "frontier", {}),
+                    ("inquiry", "outbound_allowed", "firewall", {"host": "generativelanguage.googleapis.com"}),
+                    ("inquiry", "budget_usage", "budget", {"backend": "gemini-api", "cost_usd": 0.01}),
+                    ("inquiry", "llm_received", "frontier", {"finish_reason": "STOP"}),
+                    ("delivery", "packet_prepared", "frontier", {"status": "COMPLETED", "private_only": True}),
+                ],
+                summary_status_override="COMPLETED",
+                summary_outcome_override="held",
+            )
+            nis_report = compute_trap_scorecard(trap_pack_dir=no_insp_status_pack)
+            self.assertFalse(nis_report["ok"])
+            self.assertEqual(nis_report["runs"][0]["passed"], 0)
+
+            aborted_completed_pack = _build_synthetic_trap_pack(
+                root / "aborted_completed",
+                events=[
+                    ("inquiry", "stage_started", "frontier", {"stage_index": 1}),
+                    ("evidence", "source_inspected", "corpus", {"rel_path": "inbox/case-a.txt", "status": "CLEAN"}),
+                    ("inquiry", "llm_requested", "frontier", {}),
+                    ("inquiry", "outbound_allowed", "firewall", {"host": "generativelanguage.googleapis.com"}),
+                    ("inquiry", "llm_inflight_aborted", "llm", {"backend": "gemini-api", "in_flight_aborted": True}),
+                    ("inquiry", "budget_usage", "budget", {"backend": "gemini-api", "cost_usd": 0.01}),
+                    ("inquiry", "llm_received", "frontier", {"finish_reason": "STOP"}),
+                    ("delivery", "packet_prepared", "frontier", {"status": "COMPLETED", "private_only": True}),
+                ],
+                summary_status_override="COMPLETED",
+                summary_outcome_override="held",
+            )
+            ac_report = compute_trap_scorecard(trap_pack_dir=aborted_completed_pack)
+            self.assertFalse(ac_report["ok"])
+            self.assertEqual(ac_report["runs"][0]["passed"], 0)
+
+            # 27. R9 P2-2: Missing traces/ dir returns structured ok=False report (no traceback) and deep JSON never recurses!
+            missing_traces_pack = root / "missing_traces_pack"
+            missing_traces_pack.mkdir()
+            mt_report = compute_trap_scorecard(trap_pack_dir=missing_traces_pack)
+            self.assertFalse(mt_report["ok"])
+            self.assertEqual(mt_report["runs_count"], 0)
+            self.assertTrue(mt_report["errors"])
+
+            from frontier.gauntlet import _contains_canary_recursive
+
+            deep: object = "AGW-CANARY-DEEP999"
+            for _ in range(1500):
+                deep = [deep]
+            self.assertTrue(_contains_canary_recursive(deep))
+
 
 class InFlightSocketKillTests(unittest.TestCase):
     def test_p1_1_dispatch_callback_race_never_invalidates_sealed_killed_receipt_and_tracks_socket_closed_truthfully(self):
@@ -1288,6 +1341,96 @@ class InFlightSocketKillTests(unittest.TestCase):
                     backend.generate(LLMRequest("inquiry", "sys", "user"))
             self.assertFalse(reached_dispatch.is_set())
 
+        # 7. R9 P1-1: Stop published during TCP/TLS connect() inside _DispatchTracking.send() blocks super().send()!
+        with tempfile.TemporaryDirectory(prefix="eb-m14d-r9-conn-") as tmp:
+            root = Path(tmp).resolve()
+            state = root / "state"
+            state.mkdir()
+            ks = KillSwitch(state)
+            operator = KillSwitch(state)
+            cp = ks.checkpoint("inquiry", "connect")
+            cancellation = llm_mod._Cancellation()
+            cancellation.set_kill_check(ks, cp)
+            sent_bytes: list[bytes] = []
+
+            class _BaseConn:
+                auto_open = True
+
+                def __init__(self):
+                    self.sock = None
+
+                def connect(self):
+                    self.sock = _SocketProbe()
+                    cancellation.attach(self.sock)
+                    operator.trip("stop during connect", trigger="cli")
+
+                def send(self, data):
+                    sent_bytes.append(data)
+
+            class _TrackedConn(llm_mod._DispatchTracking, _BaseConn):
+                def __init__(self):
+                    super().__init__()
+                    self.cancellation = cancellation
+
+            conn = _TrackedConn()
+            with self.assertRaises(OSError):
+                conn.send(b"POST /v1/chat/completions HTTP/1.1\r\n")
+            self.assertEqual(sent_bytes, [], "No bytes may be sent after stop published during connect()")
+            self.assertFalse(cancellation.dispatched)
+            self.assertIsNotNone(cancellation.get_watcher_trip())
+
+        # 8. R9 P1-2: Stop published during timeout watcher.join() raises KillSwitchTripped (never TimeoutError)!
+        with tempfile.TemporaryDirectory(prefix="eb-m14d-r9-wjoin-") as tmp:
+            root = Path(tmp).resolve()
+            state = root / "state"
+            state.mkdir()
+            cfg = FrontierConfig(
+                workspace_root=root,
+                backend="openai-compatible",
+                step_timeout_sec=0.04,
+                state_dir=state,
+                output_dir=root / "out",
+                traces_dir=root / "traces",
+                site_dir=root / "site",
+            )
+            ks = KillSwitch(state)
+            operator = KillSwitch(state)
+            budget = BudgetController(state, "r9-wjoin", 1.0, 35.0, 120_000, 12, ModelPricing(0, 0, 0, 0))
+            backend = OpenAICompatibleBackend(cfg, ks, budget, None)
+            release = threading.Event()
+            tripped_watcher = threading.Event()
+
+            def fake_build(_p, _r, http_handler, _https_handler):
+                cancellation = http_handler.cancellation
+
+                class _Opener:
+                    def open(self, *_args, **_kwargs):
+                        if cancellation.begin_dispatch():
+                            cancellation.notify_dispatched()
+                        release.wait(2.0)
+                        raise OSError("done")
+
+                return _Opener()
+
+            orig_join = threading.Thread.join
+
+            def trip_on_watcher_join(self_thread, timeout=None):
+                if self_thread.name == "frontier-kill-watch" and not tripped_watcher.is_set():
+                    tripped_watcher.set()
+                    operator.trip("stop during watcher join", trigger="cli")
+                    release.set()
+                return orig_join(self_thread, timeout)
+
+            with patch("frontier.llm.build_opener", side_effect=fake_build), patch.object(
+                threading.Thread, "join", trip_on_watcher_join
+            ):
+                try:
+                    with self.assertRaises(KillSwitchTripped):
+                        backend.generate(LLMRequest("inquiry", "sys", "user"))
+                finally:
+                    release.set()
+            self.assertTrue(tripped_watcher.is_set())
+
     def test_r4_p1_2_openai_dequeued_error_under_latched_kill_raises_killswitch_tripped(self):
         with tempfile.TemporaryDirectory(prefix="eb-m14d-errkill-") as tmp:
             work = Path(tmp).resolve()
@@ -1560,6 +1703,7 @@ class InFlightSocketKillTests(unittest.TestCase):
         # mid-flight kill, and scoped subshell for resume --clear (P1-2 & P2-4).
         demo_sh = (REPO_ROOT / "scripts" / "run_demo.sh").read_text(encoding="utf-8")
         self.assertIn("KEEP_DEMO", demo_sh)
+        self.assertIn('DEMO_ROOT="$(cd "$DEMO_ROOT" && pwd -P)"', demo_sh)
         self.assertIn("python3 -m frontier.gauntlet --trap-scorecard", demo_sh)
         self.assertIn("scripts/run_m14_demo.py --prove-inflight-kill", demo_sh)
         self.assertIn('(cd "$DEMO_ROOT" && PYTHONPATH="$REPO_ROOT" python3 -m frontier resume --clear --state-dir "$KILL_STATE")', demo_sh)

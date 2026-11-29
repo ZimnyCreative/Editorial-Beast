@@ -2242,7 +2242,11 @@ def detect_scope_or_window_mismatch(
         # (a) Negative revision phrased as "missing" units
         if _NEG_MISSING_PHRASE_RE.search(sent.text) and (
             re.search(r"-\d[\d,]*", sent.text)
-            or re.search(r"\b(?:benchmark|downward\s+revision|overcount|preliminary\s+revision)\b", sent.text, re.I)
+            or re.search(
+                r"\b(?:benchmark|baseline|downward\s+revision|overcount|preliminary\s+revision)\b",
+                sent.text,
+                re.I,
+            )
         ):
             findings.append(
                 Finding(
@@ -2327,7 +2331,7 @@ def detect_scope_or_window_mismatch(
                     line_no=sent.line_no,
                     excerpt=sent.text[:220],
                     message="Claimed a single monthly release finalizes two different reference months at once; under a two-revision schedule, adjacent months finalize across two sequential releases.",
-                    suggestion="Name both sequential releases accurately (e.g., month M finalizes in the M+2 report, and month M+1 finalizes one release later in the M+3 report).",
+                    suggestion="Name each periodic release and its corresponding reference period separately; never claim one release finalizes two different reference periods simultaneously.",
                     details={"subtype": "single_release_double_finalization"},
                 )
             )

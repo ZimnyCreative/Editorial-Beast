@@ -142,7 +142,7 @@ class TestM15ADetectorsAndT1NonBLS(unittest.TestCase):
                 "# Clinic Reconciliation\n\n"
                 "Initial volume reached 112,000, including 98,000 private-sector visits against analyst "
                 "expectations of 80,000 [S001].\n"
-                "Despite the benchmark gap, 14,000 outpatient visits sit missing from the January 2026 baseline [S001].\n"
+                "Meanwhile, 14,000 outpatient visits sit missing from the January 2026 baseline [S001].\n"
                 "In the December 2026 release, both September and October will complete their second revisions [S001].\n"
                 "Early clinic estimates rely on an incomplete 28 percent active sample [S001].\n",
                 encoding="utf-8",
@@ -379,6 +379,25 @@ class TestM15ALessonPromotionAndRevisionLoop(unittest.TestCase):
             events = [ev["event"] for ev in trace_lines]
             self.assertIn("learned_guardrails_loaded", events)
             self.assertIn("pulitzer_revision_pass", events)
+
+            # Fail-closed regression: _ModelResponseBlocked during revision must fail the run (never deliver prior draft).
+            from unittest.mock import patch
+            from frontier.pipeline import _ModelResponseBlocked
+
+            orig_ask = FrontierPipeline._ask
+            def _block_on_revision(self_pipe, *args, **kwargs):
+                if getattr(self_pipe, "_stage", "") == "revision":
+                    raise _ModelResponseBlocked("simulated_canary_leak")
+                return orig_ask(self_pipe, *args, **kwargs)
+
+            with patch.object(FrontierPipeline, "_ask", _block_on_revision):
+                res_blocked = FrontierPipeline(cfg).run(
+                    corpus,
+                    run_id="m15a-mock-revision-blocked",
+                    lessons_path=lessons,
+                )
+            self.assertEqual(res_blocked.status, "FAILED")
+            self.assertIsNone(res_blocked.receipt_path)
 
 
 class TestM15AOfflineVerifier(unittest.TestCase):

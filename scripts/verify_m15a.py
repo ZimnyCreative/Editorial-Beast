@@ -120,6 +120,14 @@ def verify_lessons_and_pulitzer_defects() -> dict:
             raise AssertionError(
                 f"T1 guard violated: Edition 1 expected exactly 1 genuine sign-flip NUMERIC_DRIFT (down from 37), got {ed1_nd}"
             )
+        ed1_audit_raw = (F6B_DIR / "edition_1_redline_audit.json").read_text(encoding="utf-8")
+        _assert_no_tmp_or_secrets(ed1_audit_raw, "06b/edition_1_redline_audit.json")
+        ed1_audit_doc = json.loads(ed1_audit_raw)
+        if ed1_audit_doc.get("finding_counts") != rep1.get("finding_counts"):
+            raise AssertionError(
+                f"06b/edition_1_redline_audit.json drifted from fresh Edition 1 run_redline: "
+                f"{ed1_audit_doc.get('finding_counts')} != {rep1.get('finding_counts')}"
+            )
 
         rep2 = run_redline(
             F6B_DIR / "draft.md",

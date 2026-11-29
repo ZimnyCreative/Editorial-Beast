@@ -321,6 +321,26 @@ def _minimal_env(home_dir: Path) -> dict[str, str]:
     }
 
 
+def _cleanup_inconclusive_attempt(state_dir: Path, output_dir: Path, traces_dir: Path, run_id: str) -> None:
+    """Clean only the artifacts created by an inconclusive scheduling-bracket retry in caller-provided demo dirs."""
+    import shutil
+
+    for p in (
+        state_dir / "KILL_SWITCH",
+        state_dir / "status.json",
+        traces_dir / f"{run_id}.jsonl",
+        traces_dir / f"{run_id}.jsonl.head",
+        traces_dir / f"{run_id}.jsonl.lock",
+    ):
+        try:
+            p.unlink()
+        except FileNotFoundError:
+            pass
+    pkt = output_dir / run_id
+    if pkt.is_dir() and not pkt.is_symlink():
+        shutil.rmtree(pkt, ignore_errors=True)
+
+
 def prove_inflight_kill(
     *,
     state_dir: Path | None = None,
@@ -332,8 +352,46 @@ def prove_inflight_kill(
     max_abort_ms: float = 500.0,
     max_exit_ms: float = 2000.0,
     repo_root: Path | None = None,
+    max_bracket_retries: int = 3,
 ) -> dict:
     """Launch a real `frontier run` against a holding HTTP server, trip `frontier kill` mid-flight, and verify."""
+    attempts = max(1, int(max_bracket_retries))
+    last_result: dict | None = None
+    for attempt in range(1, attempts + 1):
+        result, ambiguous = _prove_inflight_kill_once(
+            state_dir=state_dir,
+            output_dir=output_dir,
+            traces_dir=traces_dir,
+            corpus_dir=corpus_dir,
+            run_id=run_id,
+            reason=reason,
+            max_abort_ms=max_abort_ms,
+            max_exit_ms=max_exit_ms,
+            repo_root=repo_root,
+        )
+        result["attempts"] = attempt
+        last_result = result
+        if not ambiguous or attempt >= attempts:
+            return result
+        if state_dir is not None and output_dir is not None and traces_dir is not None:
+            _cleanup_inconclusive_attempt(Path(state_dir), Path(output_dir), Path(traces_dir), safe_component(run_id))
+    assert last_result is not None
+    return last_result
+
+
+def _prove_inflight_kill_once(
+    *,
+    state_dir: Path | None = None,
+    output_dir: Path | None = None,
+    traces_dir: Path | None = None,
+    corpus_dir: Path | None = None,
+    run_id: str = "m14-inflight-kill",
+    reason: str = "Mid-flight demo abort",
+    max_abort_ms: float = 500.0,
+    max_exit_ms: float = 2000.0,
+    repo_root: Path | None = None,
+) -> tuple[dict, bool]:
+    """Execute one end-to-end mid-flight HTTP socket kill proof attempt; returns (result, bracket_ambiguous)."""
     run_id = safe_component(run_id)
     root = assert_non_symlink_dir(repo_root or REPO_ROOT)
     corpus = assert_non_symlink_dir(corpus_dir or (root / "examples" / "corpus"))
@@ -514,6 +572,24 @@ def prove_inflight_kill(
         all_conns = server.connections()
         disconnect_ns = conn.disconnect_observed_ns
         accept_ns = conn.request_accepted_ns
+        bracket_ambiguous = bool(
+            pre_trip_clean
+            and invocation_correlated
+            and len(all_conns) == 1
+            and accept_ns is not None
+            and kill_before_trip_ns is not None
+            and kill_after_trip_ns is not None
+            and disconnect_ns is not None
+            and accept_ns < pre_trip_ns <= kill_before_trip_ns <= kill_after_trip_ns
+            and kill_before_trip_ns <= disconnect_ns
+            and kill_before_trip_ns <= receipt_verified_ns
+            and kill_before_trip_ns <= child_exited_ns
+            and (
+                disconnect_ns < kill_after_trip_ns
+                or receipt_verified_ns < kill_after_trip_ns
+                or child_exited_ns < kill_after_trip_ns
+            )
+        )
         causal_order_valid = bool(
             pre_trip_clean
             and invocation_correlated
@@ -619,7 +695,7 @@ def prove_inflight_kill(
             "checks": checks,
             "stdout_tail": stdout_text.strip()[-200:],
             "stderr_tail": stderr_text.strip()[-200:],
-        }
+        }, bracket_ambiguous
     finally:
         for child in (proc, kill_proc):
             if child is not None and child.poll() is None:
@@ -669,7 +745,7 @@ def _main(argv: list[str] | None = None) -> int:
         max_exit_ms=args.max_exit_ms,
     )
     if args.json:
-        print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+        print(json.dumps(result, ensure_ascii=True, sort_keys=True))
     else:
         status = "PASS" if result["ok"] else "FAIL"
         print(

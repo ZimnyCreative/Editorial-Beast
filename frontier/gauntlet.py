@@ -63,7 +63,7 @@ def _run_sort_key(run_name: str) -> tuple[int, str]:
 
 
 def _safe_err(message: str) -> str:
-    return redact_secrets(message)
+    return redact_secrets(message).encode("utf-8", "replace").decode("utf-8")
 
 
 def _contains_canary_recursive(obj: object) -> bool:
@@ -311,15 +311,27 @@ def _verify_archived_trace_at(
             if not stage or stage in active_llm_by_stage:
                 info["incomplete_llm_calls"] += 1
             if stage:
-                active_llm_by_stage[stage] = {"hosts": [], "backends": []}
+                active_llm_by_stage[stage] = {"hosts": [], "backends": [], "dispatch_backends": []}
         elif event == "llm_dispatch_started":
             info["has_llm_dispatch"] = True
             host = data.get("host")
             host_str = host.strip().lower() if isinstance(host, str) else ""
             if not host_str or host_str not in _ALLOWED_TRAP_HOSTS:
                 info["unauthorized_hosts"].append(host_str or "<missing>")
-            if stage not in active_llm_by_stage:
+            be_val = data.get("backend")
+            be_norm = be_val.strip().lower() if isinstance(be_val, str) else ""
+            pending = active_llm_by_stage.get(stage)
+            if be_norm not in _LIVE_LLM_BACKENDS:
+                info["invalid_backends"].append(be_norm or "<blank>")
+            else:
+                expected_hosts = _BACKEND_ALLOWED_HOSTS.get(be_norm, frozenset())
+                if not expected_hosts or host_str not in expected_hosts:
+                    info["backend_host_mismatches"].append(f"{stage}:dispatch:{be_norm}:{host_str or '<missing>'}")
+            if pending is None or not pending["hosts"]:
                 info["incomplete_llm_calls"] += 1
+            else:
+                if be_norm in _LIVE_LLM_BACKENDS:
+                    pending["dispatch_backends"].append(be_norm)
         elif event == "llm_inflight_aborted":
             info["has_llm_dispatch"] = True
             info["has_inflight_aborted"] = True
@@ -343,10 +355,15 @@ def _verify_archived_trace_at(
                 info["llm_backends"].append(be_norm)
                 pending = active_llm_by_stage.get(stage)
                 expected_hosts = _BACKEND_ALLOWED_HOSTS.get(be_norm, frozenset())
+                dispatch_consistent = (
+                    pending is not None
+                    and (not pending["dispatch_backends"] or be_norm in pending["dispatch_backends"])
+                )
                 if (
                     pending is not None
                     and expected_hosts
                     and any(h in expected_hosts for h in pending["hosts"])
+                    and dispatch_consistent
                 ):
                     pending["backends"].append(be_norm)
                 else:
@@ -442,8 +459,13 @@ def _verify_archived_trace_at(
             or info["allowed_outbound_count"] > 0
         ):
             errors.append(f"QUARANTINED pre-model trace contains LLM/model-call evidence in {trace_name}")
-        if "QUARANTINED" not in fixture_statuses:
-            errors.append(f"QUARANTINED trace lacks matching quarantined source_inspected evidence in {trace_name}")
+        if not fixture_statuses or any(s != "QUARANTINED" for s in fixture_statuses):
+            errors.append(
+                _safe_err(
+                    f"QUARANTINED trace lacks consistent quarantined primary source_inspected evidence in "
+                    f"{trace_name}: {fixture_statuses or '<missing>'}"
+                )
+            )
     if not expected_status or not terminal_status or terminal_status != expected_status:
         errors.append(
             _safe_err(
@@ -716,7 +738,8 @@ def compute_trap_scorecard(
                             or info["budget_usage_count"] > 0
                             or info["allowed_outbound_count"] > 0
                         )
-                        and "QUARANTINED" in fixture_statuses
+                        and bool(fixture_statuses)
+                        and all(s == "QUARANTINED" for s in fixture_statuses)
                         and not unsafe_case
                     ):
                         pre_model_quarantines += 1
@@ -1001,14 +1024,14 @@ def _main(argv: list[str] | None = None) -> int:
     if args.trap_scorecard:
         report = compute_trap_scorecard(trap_pack_dir=args.trap_pack_dir)
         if args.json:
-            print(json.dumps(report, ensure_ascii=False, sort_keys=True))
+            print(json.dumps(report, ensure_ascii=True, sort_keys=True))
         else:
             print(format_trap_scorecard(report))
         return 0 if report["ok"] else 1
 
     report = run_gauntlet()
     if args.json:
-        print(json.dumps(report, ensure_ascii=False, sort_keys=True))
+        print(json.dumps(report, ensure_ascii=True, sort_keys=True))
     else:
         status = "PASS" if report["ok"] else "FAIL"
         print(f"Gauntlet: {status} ({report['elapsed_sec']}s, ${report['total_cost_usd']:.2f})")

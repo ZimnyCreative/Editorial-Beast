@@ -306,7 +306,7 @@ def _assert_alive_settled(
     cancellation: "_Cancellation | None" = None,
     settle_sec: float = 0.15,
 ) -> None:
-    """Verify killswitch without latching transient st_nlink==2 writes or losing a watcher-observed kill."""
+    """Verify killswitch without latching transient st_nlink==2 writes or losing an observed kill across clear."""
     if (
         hasattr(killswitch, "_lock")
         and hasattr(killswitch, "_event")
@@ -317,18 +317,31 @@ def _assert_alive_settled(
             if killswitch._last and (killswitch._event.is_set() or checkpoint != killswitch._generation):
                 killswitch.assert_alive(stage, action, since=checkpoint)
                 return
-        tripped, reason = killswitch.tripwire_status()
-        if tripped:
-            if reason == "unreadable or symlink tripwire" and _has_transient_exclusive_tripwire(killswitch):
+        observed_trip = _read_killswitch_trip_readonly(killswitch, checkpoint)
+        if observed_trip is not None:
+            if cancellation is not None:
+                cancellation.record_watcher_trip(*observed_trip)
+            if (
+                observed_trip[1] == "filesystem"
+                and observed_trip[0] == "unreadable or symlink tripwire"
+                and _has_transient_exclusive_tripwire(killswitch)
+            ):
                 deadline = time.monotonic() + settle_sec
                 while time.monotonic() < deadline:
                     time.sleep(0.002)
-                    tripped, reason = killswitch.tripwire_status()
-                    if not tripped or reason != "unreadable or symlink tripwire":
+                    settled = _read_killswitch_trip_readonly(killswitch, checkpoint)
+                    if settled is None:
+                        break
+                    if not (settled[1] == "filesystem" and settled[0] == "unreadable or symlink tripwire"):
+                        observed_trip = settled
+                        if cancellation is not None:
+                            cancellation.record_watcher_trip(*observed_trip)
                         break
                     if not _has_transient_exclusive_tripwire(killswitch):
                         break
             killswitch.assert_alive(stage, action, since=checkpoint)
+            # If another process cleared KILL_SWITCH between our read and assert_alive(), retain the observed trip!
+            raise KillSwitchTripped(observed_trip[0], observed_trip[1], observed_trip[2], stage, action)
         captured = cancellation.get_watcher_trip() if cancellation is not None else None
         if captured is not None:
             raise KillSwitchTripped(captured[0], captured[1], captured[2], stage, action)

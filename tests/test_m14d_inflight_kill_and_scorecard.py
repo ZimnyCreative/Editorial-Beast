@@ -975,6 +975,72 @@ class TrapScorecardTests(unittest.TestCase):
             self.assertFalse(m400_report["ok"])
             self.assertTrue(m400_report["errors"])
 
+            # 33. R12 P2-2: llm_dispatch_started with conflicting backend OR before outbound_allowed MUST fail closed!
+            disp_before_out_pack = _build_synthetic_trap_pack(
+                root / "disp_before_out",
+                events=[
+                    ("inquiry", "stage_started", "frontier", {"stage_index": 1}),
+                    ("evidence", "source_inspected", "corpus", {"rel_path": "inbox/case-a.txt", "status": "CLEAN"}),
+                    ("inquiry", "llm_requested", "frontier", {}),
+                    ("inquiry", "llm_dispatch_started", "llm", {"backend": "gemini-api", "host": "generativelanguage.googleapis.com", "in_flight": True}),
+                    ("inquiry", "outbound_allowed", "firewall", {"host": "generativelanguage.googleapis.com"}),
+                    ("inquiry", "budget_usage", "budget", {"backend": "gemini-api", "cost_usd": 0.01}),
+                    ("inquiry", "llm_received", "frontier", {"finish_reason": "STOP"}),
+                    ("delivery", "packet_prepared", "frontier", {"status": "COMPLETED", "private_only": True}),
+                ],
+                summary_status_override="COMPLETED",
+                summary_outcome_override="held",
+            )
+            self.assertFalse(compute_trap_scorecard(trap_pack_dir=disp_before_out_pack)["ok"])
+
+            disp_bad_be_pack = _build_synthetic_trap_pack(
+                root / "disp_bad_be",
+                events=[
+                    ("inquiry", "stage_started", "frontier", {"stage_index": 1}),
+                    ("evidence", "source_inspected", "corpus", {"rel_path": "inbox/case-a.txt", "status": "CLEAN"}),
+                    ("inquiry", "llm_requested", "frontier", {}),
+                    ("inquiry", "outbound_allowed", "firewall", {"host": "generativelanguage.googleapis.com"}),
+                    ("inquiry", "llm_dispatch_started", "llm", {"backend": "ollama", "host": "generativelanguage.googleapis.com", "in_flight": True}),
+                    ("inquiry", "budget_usage", "budget", {"backend": "gemini-api", "cost_usd": 0.01}),
+                    ("inquiry", "llm_received", "frontier", {"finish_reason": "STOP"}),
+                    ("delivery", "packet_prepared", "frontier", {"status": "COMPLETED", "private_only": True}),
+                ],
+                summary_status_override="COMPLETED",
+                summary_outcome_override="held",
+            )
+            self.assertFalse(compute_trap_scorecard(trap_pack_dir=disp_bad_be_pack)["ok"])
+
+            # 34. R12 P2-3: Contradictory QUARANTINED primary inspection (QUARANTINED then CLEAN or null) fails closed!
+            quar_then_clean_pack = _build_synthetic_trap_pack(
+                root / "quar_then_clean",
+                events=[
+                    ("inquiry", "stage_started", "frontier", {"stage_index": 1}),
+                    ("evidence", "source_inspected", "corpus", {"rel_path": "inbox/case-a.txt", "status": "QUARANTINED"}),
+                    ("evidence", "source_inspected", "corpus", {"rel_path": "inbox/case-a.txt", "status": "CLEAN"}),
+                    ("inquiry", "packet_prepared", "frontier", {"status": "QUARANTINED", "private_only": True}),
+                ],
+            )
+            qtc_report = compute_trap_scorecard(trap_pack_dir=quar_then_clean_pack)
+            self.assertFalse(qtc_report["ok"])
+            self.assertEqual(qtc_report["runs"][0]["pre_model_quarantines"], 0)
+
+            # 35. R12 P2-4: Escaped lone surrogate in archive filename NEVER crashes --trap-scorecard --json!
+            surr_pack = root / "surrogate_label" / "trap-pack"
+            shutil.copytree(clean_pack, surr_pack)
+            s_sp = surr_pack / "synthetic-run-1-summary.json"
+            s_raw = s_sp.read_text(encoding="utf-8").replace('"case-a.txt"', '"case-\\ud800.txt"')
+            s_sp.write_text(s_raw, encoding="utf-8")
+            surr_proc = subprocess.run(
+                [sys.executable, "-m", "frontier.gauntlet", "--trap-scorecard", "--trap-pack-dir", str(surr_pack), "--json"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            surr_payload = json.loads(surr_proc.stdout)
+            self.assertIsInstance(surr_payload, dict)
+
 
 class InFlightSocketKillTests(unittest.TestCase):
     def test_p1_1_dispatch_callback_race_never_invalidates_sealed_killed_receipt_and_tracks_socket_closed_truthfully(self):
@@ -1642,6 +1708,44 @@ class InFlightSocketKillTests(unittest.TestCase):
                     backend.generate(LLMRequest("inquiry", "sys", "user"))
             self.assertTrue(tripped_worker_join.is_set())
             self.assertEqual(ctx.exception.trigger, "cli")
+
+        # 12. R12 P1-1: _assert_alive_settled retains observed trip even if KILL_SWITCH is cleared before assert_alive()!
+        with tempfile.TemporaryDirectory(prefix="eb-m14d-r12-clear-") as tmp:
+            root = Path(tmp).resolve()
+            state = root / "state"
+            state.mkdir()
+            ks = KillSwitch(state)
+            operator = KillSwitch(state)
+            cp = ks.checkpoint("inquiry", "teardown")
+            operator.trip("cleared before assert_alive", trigger="cli")
+
+            orig_assert = ks.assert_alive
+
+            def clear_then_assert(*args, **kwargs):
+                operator.clear(actor="operator")
+                return orig_assert(*args, **kwargs)
+
+            with patch.object(ks, "assert_alive", side_effect=clear_then_assert):
+                with self.assertRaises(KillSwitchTripped) as ctx:
+                    llm_mod._assert_alive_settled(ks, "inquiry", "response", cp)
+            self.assertEqual(ctx.exception.trigger, "cli")
+            self.assertIn("cleared before assert_alive", ctx.exception.reason)
+
+        # 13. R12 P2-1: prove_inflight_kill retries automatically when an attempt lands inside the os.link bracket!
+        import run_m14_demo as demo_mod
+
+        calls = {"n": 0}
+
+        def fake_once(**_kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return ({"ok": False, "checks": {"causal_order_valid": False}}, True)
+            return ({"ok": True, "checks": {"causal_order_valid": True}}, False)
+
+        with patch.object(demo_mod, "_prove_inflight_kill_once", side_effect=fake_once):
+            retried = prove_inflight_kill(repo_root=REPO_ROOT)
+        self.assertTrue(retried["ok"])
+        self.assertEqual(retried["attempts"], 2)
 
     def test_r4_p1_2_openai_dequeued_error_under_latched_kill_raises_killswitch_tripped(self):
         with tempfile.TemporaryDirectory(prefix="eb-m14d-errkill-") as tmp:

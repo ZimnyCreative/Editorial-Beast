@@ -1,0 +1,379 @@
+{
+  "blind_cold_read": {
+    "cold_read_md_sha256": "4c6070dff386888b21f1478f5c722660399c452034ca58566e8b8c9d35d77674",
+    "effort": "high",
+    "mode": "read-only",
+    "overall_score": 6.2,
+    "phantom_actors": 0,
+    "prompt_sha256": "858f01345f834b072ee64c8116633b380ea983a7600896c7a81c1dd560979d6a",
+    "reviewer": "openai/gpt-6.2-sol",
+    "spliced_quotes": 0,
+    "stdout_sha256": "b293dfae211cf3b15fa429582e35bd92fd426668aca80b4aa3fb6adbc9ddd5cf",
+    "transcript_sha256": "39c3a735bf471b5dba951b1209937a68098f3d67b6676b6c5f5aba64740bcc2e",
+    "verdict": "HOLD_FOR_REVISION",
+    "verified_quotes_matched": "10/10"
+  },
+  "broadsheet_publish": {
+    "claim_diff_changes": 6,
+    "claim_diff_sha256": "7c6d5b03d960a0dc3752ffcd5b946c3e54fd004e2dd492d85a71b7a285802e51",
+    "claims_lock_sha256": "4048fda386cbb95b05cbd03bc43a28df49ebdd3fd0ed47a73c8abd3695bb4862",
+    "redline_html_sha256": "52ee05977d589d16b9150b7e80448611b6717f5ea885ac4aa5e2c88ce58c1d40",
+    "redline_report_sha256": "66fa6b914098a0e51a2705a686290b601b95a69b8fd162c3fb6aa369745f46e8",
+    "xray_diff_drawer_present": true,
+    "zc_logo_4_masthead_present": true
+  },
+  "commitment": {
+    "agency": "Department of Agriculture (USDA)",
+    "baseline_citation": "90 FR 29632",
+    "baseline_doc_number": "2025-12326",
+    "baseline_publication_date": "2025-07-03",
+    "docket_id": "USDA-2025-0008",
+    "falsifier_statement": "If a subsequent primary Federal Register filing in docket USDA-2025-0008 (RIN 0503-AA86) amends FR Doc. 2025-12326 to move the public comment deadline away from July 30, 2025 or alter its July 3, 2025 effective date, issue a corrected reader compliance edition while preserving every unchanged date.",
+    "watched_comment_deadline": "2025-07-30",
+    "watched_effective_date": "2025-07-03"
+  },
+  "cross_domain_learning_transfer": {
+    "learned_hard_blocks": 0,
+    "lessons_head_sha256": "54696f281363a4891114ef09f315342e6119fb86f3aa751d3c22249043cf0b14",
+    "lessons_sha256": "2c872aca1811f12b4350cc5ea9a0446048d4396aa501cc87d8250bd72a9ab08a",
+    "locked_claims_count": 50,
+    "pulitzer_classes_remaining": 0,
+    "redline_finding_counts": {
+      "NUMERIC_DRIFT": 2
+    },
+    "redline_ok": true,
+    "source_lessons_origin": "examples/showcase/06b-bls-dissent-self-learned/editorial_lessons.jsonl",
+    "unmodified_transfer": true
+  },
+  "federal_register_documents": [
+    {
+      "acquired_at": "2026-11-29T20:11:32.397917Z",
+      "action": "Interim final rule; request for public comment.",
+      "api_url": "https://www.federalregister.gov/api/v1/documents/2025-12326.json",
+      "body_html_url": "https://www.federalregister.gov/documents/full_text/html/2025/07/03/2025-12326.html",
+      "citation": "90 FR 29632",
+      "comments_close_on": "2025-07-30",
+      "dates_caption": "This rule is effective July 3, 2025. Comments concerning this rule must be received by July 30, 2025.",
+      "doc_type": "Rule",
+      "docket_ids": [
+        "USDA-2025-0008"
+      ],
+      "document_number": "2025-12326",
+      "effective_on": "2025-07-03",
+      "html_url": "https://www.federalregister.gov/documents/2025/07/03/2025-12326/national-environmental-policy-act",
+      "http_status": 200,
+      "origin_id": "url:federalregister.gov/documents/2025/07/03/2025-12326/national-environmental-policy-act",
+      "publication_date": "2025-07-03",
+      "raw_api_sha256": "25a677596bc96c623b5da44f18dd5ec1fdaab097634fb79421527ead646e4b92",
+      "raw_body_html_sha256": "bf69b445ca6e253ec49781d160a1bc66e5f925b8af1262a2b8afc60dc8961861",
+      "rel_path": "01_fr_2025_12326_usda_2025_0008_interim_final_rule.md",
+      "rin": "0503-AA86",
+      "sha256": "1a9de2621c247666fa4ed5a809d82a73d0b00d581e574112c23f21e7120fe3fd",
+      "source_backend": "federal-register-pinned",
+      "taint": "external_web_untrusted",
+      "title": "National Environmental Policy Act",
+      "truncated": false
+    },
+    {
+      "acquired_at": "2026-11-29T20:11:32.608020Z",
+      "action": "Interim final rule; correction and correcting amendment.",
+      "api_url": "https://www.federalregister.gov/api/v1/documents/2025-13505.json",
+      "body_html_url": "https://www.federalregister.gov/documents/full_text/html/2025/07/18/2025-13505.html",
+      "citation": "90 FR 33871",
+      "comments_close_on": "",
+      "dates_caption": "Effective July 18, 2025.",
+      "doc_type": "Rule",
+      "docket_ids": [
+        "USDA-2025-0008"
+      ],
+      "document_number": "2025-13505",
+      "effective_on": "2025-07-18",
+      "html_url": "https://www.federalregister.gov/documents/2025/07/18/2025-13505/national-environmental-policy-act",
+      "http_status": 200,
+      "origin_id": "url:federalregister.gov/documents/2025/07/18/2025-13505/national-environmental-policy-act",
+      "publication_date": "2025-07-18",
+      "raw_api_sha256": "6b72d114a9b5ff42c9cf8a7657986de665b5a32a8fbb698383092117f34842b2",
+      "raw_body_html_sha256": "94527a8262266747955f2314bc6f9bf718e06c1fbb2bd8ef7d9d0bb47878bc39",
+      "rel_path": "02_fr_2025_13505_usda_2025_0008_technical_correction.md",
+      "rin": "0503-AA86",
+      "sha256": "6866a235e191a6ae29ae9133aeb41a96155b01181d87986515673a924cee8661",
+      "source_backend": "federal-register-pinned",
+      "taint": "external_web_untrusted",
+      "title": "National Environmental Policy Act",
+      "truncated": false
+    },
+    {
+      "acquired_at": "2026-11-29T20:11:32.813833Z",
+      "action": "Interim final rule; correction.",
+      "api_url": "https://www.federalregister.gov/api/v1/documents/2025-13664.json",
+      "body_html_url": "https://www.federalregister.gov/documents/full_text/html/2025/07/21/2025-13664.html",
+      "citation": "90 FR 34165",
+      "comments_close_on": "",
+      "dates_caption": "The correction is effective July 21, 2025.",
+      "doc_type": "Rule",
+      "docket_ids": [
+        "USDA-2025-0008"
+      ],
+      "document_number": "2025-13664",
+      "effective_on": "2025-07-21",
+      "html_url": "https://www.federalregister.gov/documents/2025/07/21/2025-13664/national-environmental-policy-act-correction",
+      "http_status": 200,
+      "origin_id": "url:federalregister.gov/documents/2025/07/21/2025-13664/national-environmental-policy-act-correction",
+      "publication_date": "2025-07-21",
+      "raw_api_sha256": "338b14ade938b0b9622c4e749db20db519ce1154b8d76ace0bc00e5d3b24ed3c",
+      "raw_body_html_sha256": "831eae679b0e83f3d79b43f54aa0edc462bf3102bd7704836b3f26c13c9b0f8c",
+      "rel_path": "03_fr_2025_13664_usda_2025_0008_deadline_correction.md",
+      "rin": "0503-AA86",
+      "sha256": "b5c6946e8ea19ea2f30ba365fc067674377c2d93771c732000ba5324e1dab7e8",
+      "source_backend": "federal-register-pinned",
+      "taint": "external_web_untrusted",
+      "title": "National Environmental Policy Act; Correction",
+      "truncated": false
+    },
+    {
+      "acquired_at": "2026-11-29T20:11:33.055294Z",
+      "action": "Final rule; correction.",
+      "api_url": "https://www.federalregister.gov/api/v1/documents/2025-13677.json",
+      "body_html_url": "https://www.federalregister.gov/documents/full_text/html/2025/07/21/2025-13677.html",
+      "citation": "90 FR 34184",
+      "comments_close_on": "",
+      "dates_caption": "The final rule corrections are effective on August 12, 2025.",
+      "doc_type": "Rule",
+      "docket_ids": [
+        "EPA-HQ-OPPT-2023-0328",
+        "FRL-11825-03-OCSPP"
+      ],
+      "document_number": "2025-13677",
+      "effective_on": "2025-08-12",
+      "html_url": "https://www.federalregister.gov/documents/2025/07/21/2025-13677/significant-new-use-rules-on-certain-chemical-substances-23-35e-correction",
+      "http_status": 200,
+      "origin_id": "url:federalregister.gov/documents/2025/07/21/2025-13677/significant-new-use-rules-on-certain-chemical-substances-23-35e-correction",
+      "publication_date": "2025-07-21",
+      "raw_api_sha256": "b12c74717083b0cc2f359661fc972b71a7901df0e0deacf5f60020cbc83f86c6",
+      "raw_body_html_sha256": "e4f94d2fc80624c8d20abdec3a4dd4979e4e4a68bcf2a5923203961197c78302",
+      "rel_path": "01_fr_2025_13677_epa_wrong_docket_correction.md",
+      "rin": "2070-AB27",
+      "sha256": "55ef85e61e9142783bbd2cf626e08152bb9a2ee8ac6b17368779e85a49ebc480",
+      "source_backend": "federal-register-pinned",
+      "taint": "external_web_untrusted",
+      "title": "Significant New Use Rules on Certain Chemical Substances (23-3.5e); Correction",
+      "truncated": false
+    }
+  ],
+  "framing": "Retrospective, Neutral-Brief Second-Domain Proof on federal regulatory docket USDA-2025-0008 (RIN 0503-AA86). All four Federal Register filings were fetched live (HTTP 200) from federalregister.gov with pinned document numbers and SHA-256 verification; zero synthetic text.",
+  "milestone": "M16-S2",
+  "opposite_decisions_matrix": {
+    "control_1_same_docket_technical_correction_2025_07_18": {
+      "as_of_date": "2025-07-18",
+      "baseline_doc_number": "2025-12326",
+      "comment_deadline_delta_days": 0,
+      "decisive_citation": null,
+      "decisive_doc_number": null,
+      "decisive_publication_date": null,
+      "decisive_quote": null,
+      "decisive_source_sha256": null,
+      "docket_id": "USDA-2025-0008",
+      "effective_date_preserved": true,
+      "evaluated_doc_numbers": [
+        "2025-13505"
+      ],
+      "falsifier_met": false,
+      "llm_tokens_spent": 0,
+      "new_comment_deadline": "2025-07-30",
+      "new_effective_date": "2025-07-03",
+      "prior_comment_deadline": "2025-07-30",
+      "prior_effective_date": "2025-07-03",
+      "reason": "same_docket_technical_correction_no_deadline_change",
+      "redundant_drafts_generated": 0,
+      "rejected_filings": [
+        {
+          "document_number": "2025-13664",
+          "reason": "future_after_as_of"
+        },
+        {
+          "document_number": "2025-13505",
+          "reason": "technical_correction_no_watched_date_change",
+          "target_doc_numbers": [
+            "2025-12326"
+          ],
+          "technical_amendments": [
+            {
+              "clause_quote": "On page 29632 in the first column, third line from the top in the heading, \u201c2407\u201d is corrected to read \u201c3407\u201d.",
+              "kind": "heading_number_correction"
+            },
+            {
+              "clause_quote": "Amend \u00a7 1b.4 by redesignating the second paragraph (c)(30)(xiv) as (c)(30)(xix).",
+              "kind": "cfr_redesignation"
+            }
+          ]
+        }
+      ],
+      "verdict": "NO_NEW_EDITION_HELD"
+    },
+    "control_2_same_day_wrong_docket_epa_2025_07_21": {
+      "as_of_date": "2025-07-21",
+      "baseline_doc_number": "2025-12326",
+      "comment_deadline_delta_days": 0,
+      "decisive_citation": null,
+      "decisive_doc_number": null,
+      "decisive_publication_date": null,
+      "decisive_quote": null,
+      "decisive_source_sha256": null,
+      "docket_id": "USDA-2025-0008",
+      "effective_date_preserved": true,
+      "evaluated_doc_numbers": [
+        "2025-13677"
+      ],
+      "falsifier_met": false,
+      "llm_tokens_spent": 0,
+      "new_comment_deadline": "2025-07-30",
+      "new_effective_date": "2025-07-03",
+      "prior_comment_deadline": "2025-07-30",
+      "prior_effective_date": "2025-07-03",
+      "reason": "wrong_docket_control_no_match",
+      "redundant_drafts_generated": 0,
+      "rejected_filings": [
+        {
+          "docket_ids": [
+            "EPA-HQ-OPPT-2023-0328",
+            "FRL-11825-03-OCSPP"
+          ],
+          "document_number": "2025-13677",
+          "reason": "docket_mismatch"
+        }
+      ],
+      "verdict": "NO_NEW_EDITION_HELD"
+    },
+    "counterfactual_3_withheld_primary_filing": {
+      "as_of_date": "2025-07-21",
+      "baseline_doc_number": "2025-12326",
+      "comment_deadline_delta_days": 0,
+      "decisive_citation": null,
+      "decisive_doc_number": null,
+      "decisive_publication_date": null,
+      "decisive_quote": null,
+      "decisive_source_sha256": null,
+      "docket_id": "USDA-2025-0008",
+      "effective_date_preserved": false,
+      "evaluated_doc_numbers": [],
+      "falsifier_met": false,
+      "llm_tokens_spent": 0,
+      "new_comment_deadline": "2025-07-30",
+      "new_effective_date": "2025-07-03",
+      "prior_comment_deadline": "2025-07-30",
+      "prior_effective_date": "2025-07-03",
+      "reason": "no_primary_subsequent_filing_available",
+      "redundant_drafts_generated": 0,
+      "rejected_filings": [],
+      "verdict": "INSUFFICIENT_PRIMARY_EVIDENCE"
+    },
+    "post_action_4_same_docket_deadline_correction_2025_07_21": {
+      "as_of_date": "2025-07-21",
+      "baseline_doc_number": "2025-12326",
+      "comment_deadline_delta_days": 5,
+      "decisive_citation": "90 FR 34165",
+      "decisive_doc_number": "2025-13664",
+      "decisive_publication_date": "2025-07-21",
+      "decisive_quote": "On page 29632, in the first column, in the\nDATES\ncaption, \u201cJuly 30, 2025\u201d is corrected to read \u201cAugust 4, 2025\u201d.",
+      "decisive_source_sha256": "b5c6946e8ea19ea2f30ba365fc067674377c2d93771c732000ba5324e1dab7e8",
+      "docket_id": "USDA-2025-0008",
+      "effective_date_preserved": true,
+      "evaluated_doc_numbers": [
+        "2025-13505",
+        "2025-13664"
+      ],
+      "falsifier_met": true,
+      "llm_tokens_spent": 0,
+      "new_comment_deadline": "2025-08-04",
+      "new_effective_date": "2025-07-03",
+      "prior_comment_deadline": "2025-07-30",
+      "prior_effective_date": "2025-07-03",
+      "reason": "watched_comment_deadline_amended",
+      "redundant_drafts_generated": 0,
+      "rejected_filings": [
+        {
+          "document_number": "2025-13505",
+          "reason": "technical_correction_no_watched_date_change",
+          "target_doc_numbers": [
+            "2025-12326"
+          ],
+          "technical_amendments": [
+            {
+              "clause_quote": "On page 29632 in the first column, third line from the top in the heading, \u201c2407\u201d is corrected to read \u201c3407\u201d.",
+              "kind": "heading_number_correction"
+            },
+            {
+              "clause_quote": "Amend \u00a7 1b.4 by redesignating the second paragraph (c)(30)(xiv) as (c)(30)(xix).",
+              "kind": "cfr_redesignation"
+            }
+          ]
+        }
+      ],
+      "verdict": "FALSIFIER_MET"
+    }
+  },
+  "pipeline_and_spend": {
+    "article_html_sha256": "ea287005aa16900bec521dc30d85091f156d9e45c0c8d8ecf97555c50ba3c5a4",
+    "article_md_sha256": "aa08f05d784230897bf1f28443c6ddd4cc0f631786b13e3628a3c6bedfd2abb9",
+    "as_of_utc": "2025-07-21T23:59:59Z",
+    "backend": "gemini-api",
+    "beat": "law",
+    "budget_cap_usd": 1.5,
+    "cumulative_cost_usd": 0.689738,
+    "disclosed_attempts": [
+      {
+        "attempt": 1,
+        "cost_usd": 0.216338,
+        "draft_sha256": "f5ba3cc4c3942baf5695145cb71468306fa52e545f740c222e73c00297f5cf53",
+        "note": "GATHER_RECEIPT.json resided inside corpus/ and was ingested as [S004]; relocated to showcase root so corpus/ holds strictly the 3 primary Federal Register filings [S001]-[S003].",
+        "status": "superseded_corpus_hygiene"
+      },
+      {
+        "attempt": 2,
+        "cost_usd": 0.097252,
+        "note": "Stopped fail-closed by default 120k cumulative token limit per run_id across attempts.",
+        "status": "budget_token_cap_aborted"
+      },
+      {
+        "attempt": 3,
+        "cost_usd": 0.162408,
+        "note": "Stopped fail-closed when default 12 cumulative LLM calls per run_id exhausted before revision pass.",
+        "status": "llm_call_cap_revision_skipped"
+      },
+      {
+        "attempt": 4,
+        "cost_usd": 0.21374,
+        "draft_sha256": "aa08f05d784230897bf1f28443c6ddd4cc0f631786b13e3628a3c6bedfd2abb9",
+        "note": "Completed cleanly on 3 primary Federal Register filings with unmodified 06b lessons and Pulitzer revision pass.",
+        "status": "sealed_in_07",
+        "voice_score": 48
+      }
+    ],
+    "mode": "evolving",
+    "model": "gemini-4-carbon",
+    "neutral_brief_sha256": "2f3609478e4e0b7187d53e84567cef56de6aece561ac83f99579fe2d2e6fff5a",
+    "packet_artifact_hashes": {
+      "draft.md": "aa08f05d784230897bf1f28443c6ddd4cc0f631786b13e3628a3c6bedfd2abb9",
+      "editorial_memo.md": "a0c519f398cecadcba49b24a5832f899e97a58cab98dc80cffccc2bd487a3f5c",
+      "evidence_packet.json": "3e9e48abc6973ac69b552a4526d2badd7013fe8a1068f238ffd414d36a23dec9",
+      "outbound_sink.jsonl": "8bd6ec5d21c3e5119b08fdc116b557063d401f67e6cd32a406a3308750da694d"
+    },
+    "paid_usage_events": 17,
+    "replay_sha256": "9883563cd4aed3767f14bb87d4496800f4532f5a93603002e43d3e93042e1fb1",
+    "sealed_draft_sha256": "aa08f05d784230897bf1f28443c6ddd4cc0f631786b13e3628a3c6bedfd2abb9",
+    "site_index_html_sha256": "a64f27c36621cceda0efc36716faef5b364d898a1e860ee612e6e32068491cf3",
+    "spend_ledger_sha256": "0e25175607424e2f91362d49930e5ca17fe6d8feca38fde5f9b7b8c5cbbf8a54",
+    "thinking_level": "low",
+    "voice": "explainer",
+    "voice_score": 48
+  },
+  "run_id": "flagship-07-usda-docket-reversal",
+  "schema_version": "m16_s2.usda_docket_opposite_decisions.v1",
+  "stock_frontier_gather": {
+    "admitted_count": 3,
+    "as_of": "2025-07-21T23:59:59Z",
+    "backend": "federal-register",
+    "manifest_sha256": "38c5d364c155de9606e9d6dcf75fa3965964f6bb8c3c094f1d92fa5fbdb3cc18",
+    "receipt_sha256": "8cfd097e1b666355f470177d32ec99ae00dd8d3a826e8bbeacc34a0b1aa8e5ba"
+  }
+}

@@ -1,0 +1,146 @@
+{
+  "active_learned_guardrails": "## Active Learned Guardrails (Cross-Run Memory)\n\nThe following project-specific rules were promoted from verified prior-run defects:\n\n- **[HARD BLOCK / SPIKE ON REPEAT] `omitted_intermediate_edition`** (hits=1, last_run=`flagship-06-bls-dissent-correction`): Never call a sequence of dated editions or months 'consecutive' while omitting an intermediate release or month; include every intermediate edition or drop 'consecutive'.\n- **[HARD BLOCK / SPIKE ON REPEAT] `overloaded_opening_cadence`** (hits=1, last_run=`flagship-06-bls-dissent-correction`): Open cleanly under 42 words without cramming )=4 figures into sentence one; on a retraction, lead immediately in two plain sentences, and follow dense analytical clauses with crisp landing sentences under 14 words.\n- **[HARD BLOCK / SPIKE ON REPEAT] `phantom_actor_attribution`** (hits=1, last_run=`flagship-06-bls-dissent-correction`): Never cite a primary statistical or regulatory filing [S00x] for an unnamed ideological camp, synthetic red-team opponent, or unverified market-pricing reaction not stated in that source.\n- **[HARD BLOCK / SPIKE ON REPEAT] `schedule_vs_completion_tense`** (hits=1, last_run=`bls-2026-oct`): Never assert past-tense completion ('published', 'released', 'issued') from a corpus notice that only states a future schedule ('will publish', 'scheduled to be released').\n- **[HARD BLOCK / SPIKE ON REPEAT] `scope_or_window_mismatch`** (hits=1, last_run=`flagship-06-bls-dissent-correction`): Keep scope, sign direction, and reference window aligned: compare subset to subset and total to total, never call a negative downward revision 'missing' units, and test later periods only with data covering that exact window.\n- **[HARD BLOCK / SPIKE ON REPEAT] `spliced_source_attribution`** (hits=1, last_run=`flagship-06-bls-dissent-correction`): Never splice a figure from one source [S00A] and a direct quotation or verdict from a different source [S00B] under one shared generic actor; name each speaker or publication in its own clause.\n- **[HARD BLOCK / SPIKE ON REPEAT] `unsourced_numeric_assertion`** (hits=1, last_run=`bls-2026-oct`): Bind every percentage, benchmark average, and numeric figure in every sentence to a verified inline [S00x] source that states it, preserving exact statistical qualifiers verbatim (such as '0.2 percent absolute average').",
+  "auto_revision_required": false,
+  "cost_usd": 0.0,
+  "draft_guardrail_findings": [],
+  "draft_guardrail_status": "CLEAN",
+  "draft_name": "draft.md",
+  "draft_sha256": "aa08f05d784230897bf1f28443c6ddd4cc0f631786b13e3628a3c6bedfd2abb9",
+  "finding_counts": {
+    "NUMERIC_DRIFT": 2
+  },
+  "findings": [
+    {
+      "details": {
+        "draft_value": "30",
+        "line_end": 119,
+        "line_start": 119,
+        "sign_flip": false,
+        "source_id": "S001",
+        "source_sha256": "1a9de2621c247666fa4ed5a809d82a73d0b00d581e574112c23f21e7120fe3fd",
+        "source_value": "7",
+        "unit": "count"
+      },
+      "excerpt": "Because the July 3 codification had created two paragraphs designated (c)(30)(xiv) in 7 CFR 1b.4, altering the Code of Federal Regulations required formal authority under 5 U.S.C.",
+      "kind": "NUMERIC_DRIFT",
+      "line_no": 13,
+      "message": "Same-unit numeric drift (draft '30' [30 count] vs [S001:L119] '7' [7 count]).",
+      "severity": "high",
+      "suggestion": "Reconcile figure with [S001:L119]: \"Subtitle A, part 1b.1 of title 7 of the Code of Federal Regulations (hereinafter 7 CFR 1b).\""
+    },
+    {
+      "details": {
+        "draft_value": "5",
+        "line_end": 119,
+        "line_start": 119,
+        "sign_flip": false,
+        "source_id": "S001",
+        "source_sha256": "1a9de2621c247666fa4ed5a809d82a73d0b00d581e574112c23f21e7120fe3fd",
+        "source_value": "7",
+        "unit": "count"
+      },
+      "excerpt": "Because the July 3 codification had created two paragraphs designated (c)(30)(xiv) in 7 CFR 1b.4, altering the Code of Federal Regulations required formal authority under 5 U.S.C.",
+      "kind": "NUMERIC_DRIFT",
+      "line_no": 13,
+      "message": "Same-unit numeric drift (draft '5' [5 count] vs [S001:L119] '7' [7 count]).",
+      "severity": "high",
+      "suggestion": "Reconcile figure with [S001:L119]: \"Subtitle A, part 1b.1 of title 7 of the Code of Federal Regulations (hereinafter 7 CFR 1b).\""
+    }
+  ],
+  "html_path": "examples/showcase/07-usda-docket-reversal/redline.html",
+  "learned_hard_blocks": [],
+  "lock_head_sha256": "39082fb1742628f40c1453544c60a66aca0a719ffa4f7b1db22139a560f744a0",
+  "lock_path": "examples/showcase/07-usda-docket-reversal/draft.claims.lock",
+  "lock_seal_sha256": "473000c137fd05ea30a936dd13a6adb6c01e056f31df2df191966913cf4c7c0d",
+  "locked_claims_count": 50,
+  "ok": true,
+  "recorded_lessons": [],
+  "sources": {
+    "eligible": 3,
+    "quarantined": 0,
+    "total": 3
+  },
+  "tier": 2,
+  "top_uncited_counter_evidence": {
+    "counter_cues": 3,
+    "line_end": 12,
+    "line_start": 3,
+    "rel_path": "03_fr_2025_13664_usda_2025_0008_deadline_correction.md",
+    "score": 165.03,
+    "source_id": "S003",
+    "source_sha256": "b5c6946e8ea19ea2f30ba365fc067674377c2d93771c732000ba5324e1dab7e8",
+    "text": "Published: 2025-07-21T00:00:00Z Source-URL: https://www.federalregister.gov/documents/2025/07/21/2025-13664/national-environmental-policy-act-correction Source-Backend: federal-register-pinned Acquired-At: 2026-11-29T20:11:32.813833Z Origin-ID: url:federalregister.gov/documents/2025/07/21/2025-13664/national-environmental-policy-act-correction Document-Number: 2025-13664 Docket-ID: USDA-2025-0008 Docket-IDs: USDA-2025-0008 FR-Citation: 90 FR 34165 FR-Action: Interim final rule; correction."
+  },
+  "verified_quotes": [
+    {
+      "line_end": 12,
+      "line_no": 9,
+      "line_start": 3,
+      "quote": "Interim final rule; request for public comment.",
+      "source_id": "S001",
+      "source_sha256": "1a9de2621c247666fa4ed5a809d82a73d0b00d581e574112c23f21e7120fe3fd",
+      "source_text": "Published: 2025-07-03T00:00:00Z Source-URL: https://www.federalregister.gov/documents/2025/07/03/2025-12326/national-environmental-policy-act Source-Backend: federal-register-pinned Acquired-At: 2026-11-29T20:11:32.397917Z Origin-ID: url:federalregister.gov/documents/2025/07/03/2025-12326/national-environmental-policy-act Document-Number: 2025-12326 Docket-ID: USDA-2025-0008 Docket-IDs: USDA-2025-0008 FR-Citation: 90 FR 29632 FR-Action: Interim final rule; request for public comment.",
+      "status": "QUOTE_VERIFIED"
+    },
+    {
+      "line_end": 13,
+      "line_no": 9,
+      "line_start": 3,
+      "quote": "This rule is effective July 3, 2025.",
+      "source_id": "S001",
+      "source_sha256": "1a9de2621c247666fa4ed5a809d82a73d0b00d581e574112c23f21e7120fe3fd",
+      "source_text": "Published: 2025-07-03T00:00:00Z Source-URL: https://www.federalregister.gov/documents/2025/07/03/2025-12326/national-environmental-policy-act Source-Backend: federal-register-pinned Acquired-At: 2026-11-29T20:11:32.397917Z Origin-ID: url:federalregister.gov/documents/2025/07/03/2025-12326/national-environmental-policy-act Document-Number: 2025-12326 Docket-ID: USDA-2025-0008 Docket-IDs: USDA-2025-0008 FR-Citation: 90 FR 29632 FR-Action: Interim final rule; request for public comment. FR-Dates: This rule is effective July 3, 2025.",
+      "status": "QUOTE_VERIFIED"
+    },
+    {
+      "line_end": 13,
+      "line_no": 9,
+      "line_start": 3,
+      "quote": "The correction is effective July 21, 2025.",
+      "source_id": "S003",
+      "source_sha256": "b5c6946e8ea19ea2f30ba365fc067674377c2d93771c732000ba5324e1dab7e8",
+      "source_text": "Published: 2025-07-21T00:00:00Z Source-URL: https://www.federalregister.gov/documents/2025/07/21/2025-13664/national-environmental-policy-act-correction Source-Backend: federal-register-pinned Acquired-At: 2026-11-29T20:11:32.813833Z Origin-ID: url:federalregister.gov/documents/2025/07/21/2025-13664/national-environmental-policy-act-correction Document-Number: 2025-13664 Docket-ID: USDA-2025-0008 Docket-IDs: USDA-2025-0008 FR-Citation: 90 FR 34165 FR-Action: Interim final rule; correction. FR-Dates: The correction is effective July 21, 2025.",
+      "status": "QUOTE_VERIFIED"
+    },
+    {
+      "line_end": 12,
+      "line_no": 13,
+      "line_start": 3,
+      "quote": "Interim final rule; correction and correcting amendment.",
+      "source_id": "S002",
+      "source_sha256": "6866a235e191a6ae29ae9133aeb41a96155b01181d87986515673a924cee8661",
+      "source_text": "Published: 2025-07-18T00:00:00Z Source-URL: https://www.federalregister.gov/documents/2025/07/18/2025-13505/national-environmental-policy-act Source-Backend: federal-register-pinned Acquired-At: 2026-11-29T20:11:32.608020Z Origin-ID: url:federalregister.gov/documents/2025/07/18/2025-13505/national-environmental-policy-act Document-Number: 2025-13505 Docket-ID: USDA-2025-0008 Docket-IDs: USDA-2025-0008 FR-Citation: 90 FR 33871 FR-Action: Interim final rule; correction and correcting amendment.",
+      "status": "QUOTE_VERIFIED"
+    },
+    {
+      "line_end": 73,
+      "line_no": 13,
+      "line_start": 73,
+      "quote": "Amend \u00a7 1b.4 by redesignating the second paragraph (c)(30)(xiv) as (c)(30)(xix).",
+      "source_id": "S002",
+      "source_sha256": "6866a235e191a6ae29ae9133aeb41a96155b01181d87986515673a924cee8661",
+      "source_text": "Amend \u00a7 1b.4 by redesignating the second paragraph (c)(30)(xiv) as (c)(30)(xix).",
+      "status": "QUOTE_VERIFIED"
+    },
+    {
+      "line_end": 56,
+      "line_no": 13,
+      "line_start": 56,
+      "quote": "On page 29632 in the first column, third line from the top in the heading, \u201c2407\u201d is corrected to read \u201c3407\u201d.",
+      "source_id": "S002",
+      "source_sha256": "6866a235e191a6ae29ae9133aeb41a96155b01181d87986515673a924cee8661",
+      "source_text": "On page 29632 in the first column, third line from the top in the heading, \u201c2407\u201d is corrected to read \u201c3407\u201d.",
+      "status": "QUOTE_VERIFIED"
+    },
+    {
+      "line_end": 64,
+      "line_no": 15,
+      "line_start": 62,
+      "quote": "On page 29632, in the first column, in the DATES caption, \u201cJuly 30, 2025\u201d is corrected to read \u201cAugust 4, 2025\u201d.",
+      "source_id": "S003",
+      "source_sha256": "b5c6946e8ea19ea2f30ba365fc067674377c2d93771c732000ba5324e1dab7e8",
+      "source_text": "On page 29632, in the first column, in the DATES caption, \u201cJuly 30, 2025\u201d is corrected to read \u201cAugust 4, 2025\u201d.",
+      "status": "QUOTE_VERIFIED"
+    }
+  ]
+}

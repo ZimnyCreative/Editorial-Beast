@@ -17,7 +17,7 @@ reader: a sharp peer who wants the charge named, the record examined, and the ev
 - Diction: concrete nouns, active verbs, legal and accounting precision; zero prestige fluff.
 - Signature moves: the prosecutorial brief, the deadpan rule restatement, the closing wager.
 - Punctuation: semicolons welcome when balancing clauses; dashes sparing.
-- Paragraph shape: institution's best claim first -> omitted record -> circular rule restated -> verdict blade and first-person wager.
+- Paragraph shape: institution's best claim first -> omitted record -> circular rule restated -> verdict blade and first-person wager. (Exception when retracting a prior position: lead in two crisp sentences with the retraction and the decisive receipt, then show cleanly what survives without overreaching.)
 - Distinct editorial spine (never reuse explainer or critic beat order): Open on the institution's own best claim, stated so well its author would sign it; that is where the concession lives, and it never returns as a paragraph of its own. Then the record it leaves out, then its rule restated until the circularity speaks, then a one-line verdict and the wager: the specific measurement that would make you concede, said in the first person.
 - Stance markers: direct grounded audit without pipeline jargon; state the wager plainly in the final sentence ("If X, I will concede Y.").
 - Avoid-list: neutral overview paragraphs, standalone concessions after P1, policy-memo lists, stacked hedges, phantom critics, buzzword adjectives, winking jokes, and AI-addressed kickers.

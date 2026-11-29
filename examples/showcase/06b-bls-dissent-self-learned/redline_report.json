@@ -1,0 +1,77 @@
+{
+  "active_learned_guardrails": "## Active Learned Guardrails (Cross-Run Memory)\n\nThe following project-specific rules were promoted from verified prior-run defects:\n\n- **[HARD BLOCK / SPIKE ON REPEAT] `omitted_intermediate_edition`** (hits=1, last_run=`flagship-06-bls-dissent-correction`): Never call a sequence of dated editions or months 'consecutive' while omitting an intermediate release or month; include every intermediate edition or drop 'consecutive'.\n- **[HARD BLOCK / SPIKE ON REPEAT] `overloaded_opening_cadence`** (hits=1, last_run=`flagship-06-bls-dissent-correction`): Open cleanly under 42 words without cramming )=4 figures into sentence one; on a retraction, lead immediately in two plain sentences, and follow dense analytical clauses with crisp landing sentences under 14 words.\n- **[HARD BLOCK / SPIKE ON REPEAT] `phantom_actor_attribution`** (hits=1, last_run=`flagship-06-bls-dissent-correction`): Never cite a primary statistical or regulatory filing [S00x] for an unnamed ideological camp, synthetic red-team opponent, or unverified market-pricing reaction not stated in that source.\n- **[HARD BLOCK / SPIKE ON REPEAT] `schedule_vs_completion_tense`** (hits=1, last_run=`bls-2026-oct`): Never assert past-tense completion ('published', 'released', 'issued') from a corpus notice that only states a future schedule ('will publish', 'scheduled to be released').\n- **[HARD BLOCK / SPIKE ON REPEAT] `scope_or_window_mismatch`** (hits=1, last_run=`flagship-06-bls-dissent-correction`): Keep scope, sign direction, and reference window aligned: compare subset to subset and total to total, never call a negative downward revision 'missing' units, and test later periods only with data covering that exact window.\n- **[HARD BLOCK / SPIKE ON REPEAT] `spliced_source_attribution`** (hits=1, last_run=`flagship-06-bls-dissent-correction`): Never splice a figure from one source [S00A] and a direct quotation or verdict from a different source [S00B] under one shared generic actor; name each speaker or publication in its own clause.\n- **[HARD BLOCK / SPIKE ON REPEAT] `unsourced_numeric_assertion`** (hits=1, last_run=`bls-2026-oct`): Bind every percentage, benchmark average, and numeric figure in every sentence to a verified inline [S00x] source that states it, preserving exact statistical qualifiers verbatim (such as '0.2 percent absolute average').",
+  "auto_revision_required": false,
+  "cost_usd": 0.0,
+  "draft_guardrail_findings": [],
+  "draft_guardrail_status": "CLEAN",
+  "draft_name": "draft.md",
+  "draft_sha256": "de319406dcb965870777de5f0e06e2df6a5b75fb2c8496a5a16a7aa6fd54989e",
+  "finding_counts": {},
+  "findings": [],
+  "html_path": "examples/showcase/06b-bls-dissent-self-learned/redline.html",
+  "learned_hard_blocks": [],
+  "lock_head_sha256": "12295048cdbe573102400cdde58b7aee591883e6388999657adb4e88e90e294a",
+  "lock_path": "examples/showcase/06b-bls-dissent-self-learned/draft.claims.lock",
+  "lock_seal_sha256": "5413e955ed5c978c20f8fc7da7de6f9c0dfb9be46c26b039e585f75f46e4b116",
+  "locked_claims_count": 52,
+  "ok": true,
+  "recorded_lessons": [],
+  "sources": {
+    "eligible": 6,
+    "quarantined": 0,
+    "total": 6
+  },
+  "tier": 2,
+  "top_uncited_counter_evidence": {
+    "counter_cues": 2,
+    "line_end": 7,
+    "line_start": 7,
+    "rel_path": "04_standing_dissent_flagship_05_oct02_2026.md",
+    "score": 173.455,
+    "source_id": "S004",
+    "source_sha256": "b006737e25d43dcc3aa8be24b8e9d17660f995716b385f83c75e0b62deac7237",
+    "text": "Then October 2 arrived, and late-reporting employers clawed the optimism back: \"The change in total nonfarm payroll employment for July was revised down by 31,000, from +21,000 to -10,000, and the change for August was revised down by 29,000, from +162,000 to +133,000.\""
+  },
+  "verified_quotes": [
+    {
+      "line_end": 148,
+      "line_no": 11,
+      "line_start": 147,
+      "quote": "The change in total nonfarm payroll employment for August was revised up by 53,000, from +133,000 to +186,000, and the change for September was revised up by 31,000, from +29,000 to +60,000.",
+      "source_id": "S003",
+      "source_sha256": "66ca72bf6a150aae3b3905f974d566f160a560b15a13cfad26f3876ec62ac47b",
+      "source_text": "The change in total nonfarm payroll employment for August was revised up by 53,000, from +133,000 to +186,000, and the change for September was revised up by 31,000, from +29,000 to +60,000.",
+      "status": "QUOTE_VERIFIED"
+    },
+    {
+      "line_end": 938,
+      "line_no": 13,
+      "line_start": 933,
+      "quote": "The prior 2 months are routinely revised to incorporate additional sample reports and recalculated seasonal adjustment factors.",
+      "source_id": "S001",
+      "source_sha256": "fe453ca98eff19c8c4abeb72a4ccb4a03077364ee769ae5ed8368fbaa7c2dd56",
+      "source_text": "In the establishment survey, however, new seasonal factors are used each month to adjust the three most recent monthly estimates. The prior 2 months are routinely revised to incorporate additional sample reports and recalculated seasonal adjustment factors.",
+      "status": "QUOTE_VERIFIED"
+    },
+    {
+      "line_end": 994,
+      "line_no": 15,
+      "line_start": 989,
+      "quote": "It is only after two successive revisions to a monthly estimate, when nearly all sample reports have been received, that the estimate is considered final.",
+      "source_id": "S001",
+      "source_sha256": "fe453ca98eff19c8c4abeb72a4ccb4a03077364ee769ae5ed8368fbaa7c2dd56",
+      "source_text": "For example, in the establishment survey, estimates for the most recent 2 months are based on incomplete returns; for this reason, these estimates are labeled preliminary in the tables. It is only after two successive revisions to a monthly estimate, when nearly all sample reports have been received, that the estimate is considered final.",
+      "status": "QUOTE_VERIFIED"
+    },
+    {
+      "line_end": 24,
+      "line_no": 17,
+      "line_start": 21,
+      "quote": "Official establishment survey estimates are not updated based on this preliminary benchmark revision.",
+      "source_id": "S002",
+      "source_sha256": "1a6c46a546e4affe7e47981b651b953cb790b3a6130831fda98889b5ac390c6c",
+      "source_text": "As is typically the case, many of the individual industry series show larger percentage revisions than the total nonfarm series, primarily because statistical sampling error is greater at more detailed levels than at an aggregated level. Official establishment survey estimates are not updated based on this preliminary benchmark revision.",
+      "status": "QUOTE_VERIFIED"
+    }
+  ]
+}

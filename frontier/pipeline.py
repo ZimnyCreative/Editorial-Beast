@@ -40,7 +40,12 @@ from frontier.intent_before import (
     is_short_working_brief,
     validate_assignment_text,
 )
-from frontier.learning import format_revision_guardrails, load_active_lessons, verify_lessons_chain
+from frontier.learning import (
+    PULITZER_DEFECT_CLASSES,
+    format_revision_guardrails,
+    load_active_lessons,
+    verify_lessons_chain,
+)
 from frontier.llm import EDITORIAL_PROTOCOL, GALLEY_RULE, LLMRequest, create_backend
 from frontier.redline import run_redline
 from frontier.memory import (
@@ -1573,14 +1578,31 @@ class FrontierPipeline:
             "and crux), premise_check (the major premises), and falsifier (an observable result). "
             "Each premise is an object with text, basis (evidence, inference, or standpoint), "
             "and quote_ids (0–16 distinct locked IDs, at least one for evidence). Use 2–16 "
-            "opposing_positions. Treat each objection as an argument and include its empirical "
-            "assumptions in premise_check. Attribute claims to the supplied records. "
-            "Distinguish conventional-wisdom consensus from what the locked primary records "
-            "actually establish, and surface at least one non-obvious structural mechanism or "
+            "opposing_positions. Treat each objection as an argument grounded in named filings or rules "
+            "(never invent unnamed ideological camps or generic market groups absent from the corpus) and "
+            "include its empirical assumptions in premise_check. Ensure falsifier tests ONLY the exact "
+            "reference window and metric of your surviving claim using data that cover that period "
+            "(never bundling an earlier-period benchmark into a test of later months). Attribute claims to "
+            "the supplied records. Distinguish conventional-wisdom consensus from what the locked primary "
+            "records actually establish, and surface at least one non-obvious structural mechanism or "
             "documentary detail grounded in the sources."
         )
         if self._has_sanitized_sources:
             instructions += _SANITIZED_POINTER_DISCIPLINE
+        if self._lessons_path is not None:
+            self._verify_pinned_lessons()
+            active_lessons = load_active_lessons(self._lessons_path)
+            if set(active_lessons.keys()) & PULITZER_DEFECT_CLASSES:
+                learned_block = format_revision_guardrails(self._lessons_path)
+                if learned_block:
+                    instructions += (
+                        f"\n\n{learned_block}\n\n"
+                        "Calendar & falsifier discipline: distinguish reference months from publication dates, "
+                        "never claim a single monthly release finalizes two different months under a two-revision "
+                        "schedule, never omit an intermediate dated edition when summarizing revision sequences, "
+                        "acknowledge bundled causes (late responses plus recalculated seasonal factors), and set "
+                        "a realistic, cleanly motivated falsifier threshold covering the exact reference months."
+                    )
         payload = self._wrap_stage_payload({"inquiry": inquiry, "evidence": evidence}, quotes)
         if not self._memory_context:
             if self.config.mode == "evolving":
@@ -1715,12 +1737,15 @@ class FrontierPipeline:
                 verdicts = {r.verdict for r in self._prior_reviews}
                 if verdicts & {"reversed", "refined"}:
                     memory_addendum += (
-                        " You are the same columnist returning to this subject. Early, in "
-                        "first-person past tense and with the month, say what you argued and "
-                        "which document changed it. Separate what survives from what doesn't. "
-                        "Apply each verdict in reviewed_positions strictly to its matching prior "
-                        "position (never retract a held position). Refer to the earlier essay the "
-                        "way a columnist does: by month and argument, never by any record, log or identifier."
+                        " You are the same columnist returning to this subject. When reversing an earlier "
+                        "position, lead immediately in the opening two plain sentences (under 30 words each) "
+                        "with what you argued, which dated document broke the test, and the unqualified "
+                        "retraction—never bury a retraction behind a 50-word throat-clearing setup. "
+                        "Separate cleanly what survives from what does not, narrowing the surviving thesis "
+                        "strictly to what the record proves. Apply each verdict in reviewed_positions "
+                        "strictly to its matching prior position (never retract a held position). Refer to "
+                        "the earlier essay the way a columnist does: by month and argument, never by any "
+                        "record, log or identifier."
                     )
                 else:
                     memory_addendum += (
@@ -1738,10 +1763,12 @@ class FrontierPipeline:
             if len(draft_quotes) < len(quotes) else ""
         )
         pointer_addendum = _SANITIZED_POINTER_DISCIPLINE if self._has_sanitized_sources else ""
+        active_lesson_classes: set[str] = set()
         learned_addendum = ""
         if self._lessons_path is not None:
             l_head, l_count = self._verify_pinned_lessons()
             active_lessons = load_active_lessons(self._lessons_path)
+            active_lesson_classes = set(active_lessons.keys())
             learned_block = format_revision_guardrails(self._lessons_path)
             if learned_block:
                 learned_addendum = f"\n\n{learned_block}"
@@ -1751,6 +1778,7 @@ class FrontierPipeline:
                 "count": l_count,
                 "active_count": len(active_lessons),
             })
+        pulitzer_learning_active = bool(active_lesson_classes & PULITZER_DEFECT_CLASSES)
         # P1 #6: Shared safety + output-contract preamble preserved in BOTH strict draft and strict revision!
         galley_contract_preamble = (
             f"Write the private editorial for the '{self._beat}' beat using the evidence and mapped arguments supplied. "
@@ -1860,6 +1888,7 @@ class FrontierPipeline:
                 issues.append("Remove headings from the essay body.")
             if set(_CITATION.findall("\n".join(draft.values()))) - source_ids:
                 issues.append("Cite only the selected source IDs.")
+            advisories: list[str] = []
             if self._lessons_path is not None and self._active_corpus_dir is not None:
                 self._verify_pinned_lessons()
                 with tempfile.TemporaryDirectory(prefix="eb-lessons-check-") as ltmp:
@@ -1874,12 +1903,30 @@ class FrontierPipeline:
                         killswitch=self.killswitch,
                     )
                     for item in rl.get("findings") or []:
+                        excerpt = " ".join(str(item.get("excerpt", "")).split())
+                        excerpt_note = f' [sentence: "{excerpt[:180]}"]' if excerpt else ""
                         if item.get("severity") == "hard_block":
                             issues.append(
-                                f"HARD: {item.get('message', '')} — {item.get('suggestion', '')}".strip()
+                                f"HARD: {item.get('message', '')}{excerpt_note} — {item.get('suggestion', '')}".strip()
                             )
-            self._event("voice_audited", {**asdict(result), "format_issues": issues})
-            return result, issues
+                        elif pulitzer_learning_active and item.get("kind") in {
+                            "PHANTOM_ACTOR_ATTRIBUTION",
+                            "SPLICED_SOURCE_ATTRIBUTION",
+                            "OMITTED_INTERMEDIATE_EDITION",
+                            "SCOPE_OR_WINDOW_MISMATCH",
+                            "OVERLOADED_OPENING_CADENCE",
+                            "SCHEDULE_VS_COMPLETION_TENSE",
+                            "UNSOURCED_NUMERIC_ASSERTION",
+                            "SELF_CITATION_NUMERIC_EVIDENCE",
+                        }:
+                            advisories.append(
+                                f"ADVISORY [{item.get('kind')}]: {item.get('message', '')}{excerpt_note} — {item.get('suggestion', '')}".strip()
+                            )
+            self._event(
+                "voice_audited",
+                {**asdict(result), "format_issues": issues, **({"redline_advisories": advisories} if advisories else {})},
+            )
+            return result, issues, advisories
 
         def _apply_disclosure(candidate):
             if self._galley_strict:
@@ -1907,7 +1954,7 @@ class FrontierPipeline:
                 _draft,
             )
         )
-        result, issues = assess(draft)
+        result, issues, advisories = assess(draft)
         scope_notes: list[str] = []
         if self._galley_strict and self._assignment is not None:
             if not has_scope_signal(self._assignment.plan, draft["title"], draft["deck"], draft["body"]):
@@ -1922,7 +1969,13 @@ class FrontierPipeline:
                 f"Intent score {intent_score}/100 is below {INTENT_FLOOR}. "
                 "Answer the desk's stated intent briefly before expanding it into an essay."
             )
-        if not result.passed or issues or low_intent or scope_notes:
+        max_rev_passes = 3 if pulitzer_learning_active else 1
+        rev_pass = 0
+        while rev_pass < max_rev_passes and (
+            not result.passed or issues or advisories or low_intent or scope_notes
+            or (pulitzer_learning_active and rev_pass == 0)
+        ):
+            rev_pass += 1
             self._stage = "revision"
             self._alive("consider revision")
             budget = self.budget.snapshot()
@@ -1931,7 +1984,7 @@ class FrontierPipeline:
                 try:
                     rev_context = {
                         **context, "prior_draft": draft,
-                        "violations": result.violations + issues + intent_notes + scope_notes,
+                        "violations": result.violations + issues + advisories + intent_notes + scope_notes,
                         "warnings": result.warnings,
                     }
                     if self._galley_strict:
@@ -1964,21 +2017,48 @@ class FrontierPipeline:
                     if self.budget.snapshot()["llm_calls"] != budget["llm_calls"]:
                         raise
                     self._event("revision_skipped", {"reason": str(error)})
+                    break
                 else:
-                    rev_result, rev_issues = assess(revised)
+                    rev_result, rev_issues, rev_advisories = assess(revised)
                     orig_hard = bool(issues or any(i.startswith("HARD:") for i in result.violations))
                     rev_hard = bool(rev_issues or any(i.startswith("HARD:") for i in rev_result.violations))
-                    # Best-draft retention: never regress from a hard-clean draft or lose voice score.
-                    if (not rev_hard and orig_hard) or (rev_hard == orig_hard and rev_result.score >= result.score):
-                        draft, result, issues = revised, rev_result, rev_issues
+                    self._event("pulitzer_revision_pass", {
+                        "pass": rev_pass,
+                        "orig_hard": orig_hard,
+                        "rev_hard": rev_hard,
+                        "orig_advisories": len(advisories),
+                        "rev_advisories": len(rev_advisories),
+                        "orig_score": result.score,
+                        "rev_score": rev_result.score,
+                    })
+                    # Best-draft retention: prioritize (hard-clean, passed, fewer issues/advisories, higher score).
+                    orig_rank = (not orig_hard, result.passed, -len(issues), -len(advisories), result.score)
+                    rev_rank = (not rev_hard, rev_result.passed, -len(rev_issues), -len(rev_advisories), rev_result.score)
+                    improved = rev_rank >= orig_rank
+                    if improved:
+                        draft, result, issues, advisories = revised, rev_result, rev_issues, rev_advisories
                     else:
                         self._event("best_draft_retained", {
                             "retained_score": result.score, "discarded_score": rev_result.score,
                         })
                     intent_score = self._note_intent("after_revision", draft)
                     low_intent = intent_score is not None and intent_score < INTENT_FLOOR
+                    intent_notes = (
+                        [
+                            f"Intent score {intent_score}/100 is below {INTENT_FLOOR}. "
+                            "Answer the desk's stated intent briefly before expanding it into an essay."
+                        ]
+                        if low_intent else []
+                    )
+                    scope_notes = (
+                        ["Name the chosen reading or topic scope cleanly in the title, deck, or opening paragraph."]
+                        if (self._galley_strict and self._assignment is not None
+                            and not has_scope_signal(self._assignment.plan, draft["title"], draft["deck"], draft["body"]))
+                        else []
+                    )
             else:
                 self._event("revision_skipped", {"reason": "No remaining model calls"})
+                break
         if self._galley_strict and self._assignment is not None:
             self._scope_signal_missing = not has_scope_signal(
                 self._assignment.plan, draft["title"], draft["deck"], draft["body"],

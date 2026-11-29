@@ -55,6 +55,21 @@ DEFECT_CLASSES: frozenset[str] = frozenset(
         "falsifier_tripped",
         "quote_drift",
         "numeric_drift",
+        "phantom_actor_attribution",
+        "spliced_source_attribution",
+        "omitted_intermediate_edition",
+        "scope_or_window_mismatch",
+        "overloaded_opening_cadence",
+    }
+)
+
+PULITZER_DEFECT_CLASSES: frozenset[str] = frozenset(
+    {
+        "phantom_actor_attribution",
+        "spliced_source_attribution",
+        "omitted_intermediate_edition",
+        "scope_or_window_mismatch",
+        "overloaded_opening_cadence",
     }
 )
 
@@ -66,6 +81,11 @@ REDLINE_KIND_TO_DEFECT: dict[str, str] = {
     "QUOTE_DRIFTED": "quote_drift",
     "QUOTE_UNSOURCED": "quote_drift",
     "NUMERIC_DRIFT": "numeric_drift",
+    "PHANTOM_ACTOR_ATTRIBUTION": "phantom_actor_attribution",
+    "SPLICED_SOURCE_ATTRIBUTION": "spliced_source_attribution",
+    "OMITTED_INTERMEDIATE_EDITION": "omitted_intermediate_edition",
+    "SCOPE_OR_WINDOW_MISMATCH": "scope_or_window_mismatch",
+    "OVERLOADED_OPENING_CADENCE": "overloaded_opening_cadence",
 }
 
 CLAIM_DIFF_CATEGORY_TO_DEFECT: dict[str, str] = {
@@ -98,6 +118,21 @@ DEFAULT_COUNTER_RULES: dict[str, str] = {
     ),
     "numeric_drift": (
         "Reconcile every draft figure and sign against the highest-ranked primary source line for the same unit before shipping."
+    ),
+    "phantom_actor_attribution": (
+        "Never cite a primary statistical or regulatory filing [S00x] for an unnamed ideological camp, synthetic red-team opponent, or unverified market-pricing reaction not stated in that source."
+    ),
+    "spliced_source_attribution": (
+        "Never splice a figure from one source [S00A] and a direct quotation or verdict from a different source [S00B] under one shared generic actor; name each speaker or publication in its own clause."
+    ),
+    "omitted_intermediate_edition": (
+        "Never call a sequence of dated editions or months 'consecutive' while omitting an intermediate release or month; include every intermediate edition or drop 'consecutive'."
+    ),
+    "scope_or_window_mismatch": (
+        "Keep scope, sign direction, and reference window aligned: compare subset to subset and total to total, never call a negative downward revision 'missing' units, and test later periods only with data covering that exact window."
+    ),
+    "overloaded_opening_cadence": (
+        "Open cleanly under 42 words without cramming >=4 figures into sentence one; on a retraction, lead immediately in two plain sentences, and follow dense analytical clauses with crisp landing sentences under 14 words."
     ),
 }
 
@@ -537,6 +572,7 @@ def record_lessons_from_redline(
     *,
     source_run_id: str = "",
     escalation_threshold: int = DEFAULT_ESCALATION_THRESHOLD,
+    include_classes: frozenset[str] | set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Record deduplicated lessons for all verified defect classes in a redline report."""
     findings = redline_report.get("findings") or []
@@ -552,6 +588,8 @@ def record_lessons_from_redline(
         kind = str(item.get("kind") or "")
         dclass = REDLINE_KIND_TO_DEFECT.get(kind)
         if not dclass or dclass in seen_classes:
+            continue
+        if include_classes is not None and dclass not in include_classes:
             continue
         seen_classes.add(dclass)
         raw_msg = _HARD_BLOCK_PREFIX_RE.sub("", str(item.get("message") or ""))

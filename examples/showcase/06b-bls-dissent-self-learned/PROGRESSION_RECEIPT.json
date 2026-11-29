@@ -1,0 +1,122 @@
+{
+  "counterbalanced_ab_mapping_take2": {
+    "claude_opus_5_5_high": {
+      "Draft A": "edition_2_06b_take2",
+      "Draft B": "edition_1_06",
+      "prompt_sha256": "d2cc8ef0a6f13874d7abfd8712ca3715028db717ba4a6cdd70aa4d0758b0e8df"
+    },
+    "gpt_6_2_sol_high": {
+      "Draft A": "edition_1_06",
+      "Draft B": "edition_2_06b_take2",
+      "prompt_sha256": "55e9bd8bd635fc2df5a424bbd36f5b252a1eb58bc76bb5e8f2b68168f165b5af"
+    }
+  },
+  "deterministic_redline_progression": {
+    "edition_1_false_numeric_drift": 0,
+    "edition_1_finding_counts": {
+      "OMITTED_INTERMEDIATE_EDITION": 1,
+      "OVERLOADED_OPENING_CADENCE": 4,
+      "PHANTOM_ACTOR_ATTRIBUTION": 3,
+      "RHYTHM_MONOTONY": 2,
+      "SCOPE_OR_WINDOW_MISMATCH": 3,
+      "SELF_CITATION_NUMERIC_EVIDENCE": 1,
+      "SPLICED_SOURCE_ATTRIBUTION": 1
+    },
+    "edition_1_pulitzer_classes_caught": 5,
+    "edition_2_false_numeric_drift": 0,
+    "edition_2_finding_counts": {},
+    "edition_2_learned_hard_blocks": 0,
+    "edition_2_locked_claims_count": 52,
+    "edition_2_pulitzer_classes_remaining": 0
+  },
+  "disclosed_takes": [
+    {
+      "blind_cold_reads": {
+        "claude_opus_5_5_high": {
+          "edition_1_overall": 6.6,
+          "edition_2_overall": 7.6,
+          "order": {
+            "Draft A": "edition_2_take1",
+            "Draft B": "edition_1"
+          },
+          "transcript_sha256": "088d5a22653a1c3bbf4c382569a22f1e9c2c27a7b3528c48990312fa299d7a19",
+          "winner": "edition_2_take1"
+        },
+        "gpt_6_2_sol_high": {
+          "edition_1_overall": 5.2,
+          "edition_2_overall": 6.9,
+          "order": {
+            "Draft A": "edition_1",
+            "Draft B": "edition_2_take1"
+          },
+          "transcript_sha256": "8e0dd5318e6e1a9f08018dbdcba90763e24aa8cdd7c5e22f96a89993ffbfd4c9",
+          "winner": "edition_2_take1"
+        }
+      },
+      "cost_usd": 0.362416,
+      "draft_sha256": "3d8ba7bc6cbd7b6b08e5bae4b05ee6e257a9209f060c8d142d2edcc3e2a68687",
+      "model": "gemini-4-carbon",
+      "pulitzer_classes_remaining": 0,
+      "status": "disclosed_prior_take",
+      "take": 1,
+      "thinking_level": "low"
+    },
+    {
+      "blind_cold_reads": {
+        "claude_opus_5_5_high": {
+          "edition_1_opening": 6.2,
+          "edition_1_overall": 6.5,
+          "edition_1_retraction": 6.9,
+          "edition_1_rigor": 5.7,
+          "edition_2_opening": 8.0,
+          "edition_2_overall": 7.6,
+          "edition_2_retraction": 8.6,
+          "edition_2_rigor": 7.3,
+          "order": {
+            "Draft A": "edition_2_take2",
+            "Draft B": "edition_1"
+          },
+          "transcript_sha256": "9f80478893c4769512c79fa018d0499e40798caf70fb8c45b0f59673f3ac206d",
+          "winner": "edition_2_take2"
+        },
+        "gpt_6_2_sol_high": {
+          "edition_1_opening": 5.3,
+          "edition_1_overall": 5.4,
+          "edition_1_retraction": 6.0,
+          "edition_1_rigor": 4.0,
+          "edition_1_voice": 6.6,
+          "edition_2_opening": 8.8,
+          "edition_2_overall": 7.2,
+          "edition_2_retraction": 8.1,
+          "edition_2_rigor": 5.8,
+          "edition_2_voice": 7.3,
+          "order": {
+            "Draft A": "edition_1",
+            "Draft B": "edition_2_take2"
+          },
+          "transcript_sha256": "98ed76f0d59d36dbadbccac61ed9c4299dfd948f9d089327c4bd7ddc9dca5d96",
+          "winner": "edition_2_take2"
+        }
+      },
+      "cost_usd": 0.430858,
+      "draft_sha256": "de319406dcb965870777de5f0e06e2df6a5b75fb2c8496a5a16a7aa6fd54989e",
+      "model": "gemini-4-carbon",
+      "pulitzer_classes_remaining": 0,
+      "status": "sealed_in_06b",
+      "take": 2,
+      "thinking_level": "low",
+      "total_redline_findings": 0
+    }
+  ],
+  "edition_1_dir": "examples/showcase/06-bls-dissent-correction",
+  "edition_1_draft_sha256": "5eb8696a3e9c761ddada6608f6a9b32ac4ce720fd366b30659a4fb385c903326",
+  "edition_2_dir": "examples/showcase/06b-bls-dissent-self-learned",
+  "edition_2_draft_sha256": "de319406dcb965870777de5f0e06e2df6a5b75fb2c8496a5a16a7aa6fd54989e",
+  "edition_2_replay_path": "examples/replays/flagship_06b_self_learned_replay.jsonl",
+  "edition_2_replay_sha256": "63c0280ce87cc3d03247f58a56f4a8b7ca47d79467557fd1c5aa15ba307d80cc",
+  "edition_2_run_id": "flagship-06b-bls-dissent-self-learned",
+  "lessons_head_sha256": "54696f281363a4891114ef09f315342e6119fb86f3aa751d3c22249043cf0b14",
+  "rubric_path": "examples/showcase/06b-bls-dissent-self-learned/BLIND_COLD_READ_RUBRIC.md",
+  "rubric_sha256": "8a106715059f087d47f2c061bbd1e7475ce6ddcc351a84b82900f8df535e857e",
+  "schema_version": "m15a.self_learned_progression.v1"
+}

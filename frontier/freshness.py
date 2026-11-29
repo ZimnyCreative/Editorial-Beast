@@ -137,12 +137,32 @@ def classify_date_freshness(published_at: str | None, *, as_of_utc: str, stale_d
 _MAX_HASH_BYTES = 4 * 1024 * 1024
 
 
+def _infer_project_root(start_dir: Path) -> Path | None:
+    """Walk upward from start_dir for a repository/project anchor (.git or pyproject.toml)."""
+    for anc in (start_dir, *start_dir.parents):
+        if (anc / "pyproject.toml").is_file() or (anc / ".git").exists():
+            return anc
+    return None
+
+
+def _resolve_confined_candidate(base: Path, rel: Path) -> Path | None:
+    """Resolve base / rel strictly inside base without symlinks or parent traversal."""
+    if rel.is_absolute() or ".." in rel.parts:
+        return None
+    base_res = base.resolve()
+    cand = base_res / rel
+    if cand.is_file() and not cand.is_symlink() and cand.resolve() == cand and cand.resolve().is_relative_to(base_res):
+        return cand
+    return None
+
+
 def check_packet_freshness(
     output_run_dir: Path,
     *,
     stale_days: int = 30,
     as_of_utc: str | None = None,
     workspace_root: Path | None = None,
+    source_root: Path | None = None,
 ) -> dict:
     """Audit every cited/clean source in a delivered packet for age and on-disk hash drift."""
     if type(stale_days) is not int or stale_days < 0:
@@ -155,6 +175,8 @@ def check_packet_freshness(
         raise ValueError("Invalid evidence_packet.json")
 
     effective_as_of = normalize_as_of_utc(as_of_utc) if as_of_utc is not None else utc_now()
+    inferred_root = _infer_project_root(run_dir)
+    resolved_source_root = resolve_trusted_root(Path(source_root)) if source_root is not None else None
     sources_report: list[dict] = []
     counts = {"current": 0, "stale": 0, "missing": 0}
 
@@ -164,60 +186,78 @@ def check_packet_freshness(
         published_at = src.get("published_at")
         citation_sha = str(src.get("citation_sha256") or src.get("sha256") or "")
         source_path_str = str(src.get("source_path") or "")
+        rel_path_str = str(src.get("rel_path") or "")
         status, age_days = classify_date_freshness(published_at, as_of_utc=effective_as_of, stale_days=stale_days)
         hash_drifted = False
         source_missing = False
+        hash_unverifiable = False
 
         if source_path_str:
-            disk_path = Path(source_path_str)
-            if not disk_path.is_absolute():
-                if ".." in disk_path.parts:
-                    disk_path = Path("__invalid_traversal__")
-                else:
+            is_external_placeholder = source_path_str.startswith("<external>/")
+            disk_path: Path | None = None
+            if is_external_placeholder:
+                if resolved_source_root is not None:
+                    ext_name = source_path_str.removeprefix("<external>/")
+                    for cand_rel in (Path(rel_path_str) if rel_path_str else None, Path(ext_name) if ext_name else None):
+                        if cand_rel is not None:
+                            matched = _resolve_confined_candidate(resolved_source_root, cand_rel)
+                            if matched is not None:
+                                disk_path = matched
+                                break
+                if disk_path is None:
+                    # Privacy-redacted external path without a matching caller-supplied source_root:
+                    # report hash_unverifiable rather than falsely downgrading a Current date to Missing.
+                    hash_unverifiable = True
+            else:
+                raw_disk = Path(source_path_str)
+                if raw_disk.is_absolute():
+                    disk_path = raw_disk
+                elif ".." not in raw_disk.parts:
                     search_bases = [
                         *([] if workspace_root is None else [workspace_root]),
+                        *([] if inferred_root is None else [inferred_root]),
                         run_dir.parent.parent,
                         run_dir.parent,
                         run_dir,
                         Path.cwd(),
                     ]
-                    resolved_match: Path | None = None
                     for base in search_bases:
-                        base_res = base.resolve()
-                        cand = base_res / disk_path
-                        if cand.is_file() and not cand.is_symlink() and cand.resolve() == cand and cand.resolve().is_relative_to(base_res):
-                            resolved_match = cand
+                        matched = _resolve_confined_candidate(base, raw_disk)
+                        if matched is not None:
+                            disk_path = matched
                             break
-                    disk_path = resolved_match if resolved_match is not None else Path("__missing_relative__")
-            if disk_path.is_file() and not disk_path.is_symlink():
-                try:
-                    with read_file(disk_path) as fh:
-                        raw_bytes = fh.read(_MAX_HASH_BYTES + 1)
-                    if len(raw_bytes) > _MAX_HASH_BYTES:
-                        hash_drifted = True
-                        status = "Stale"
-                    else:
-                        current_sha = hashlib.sha256(raw_bytes).hexdigest()
-                        if citation_sha and current_sha != citation_sha:
+
+            if not hash_unverifiable:
+                if disk_path is not None and disk_path.is_file() and not disk_path.is_symlink():
+                    try:
+                        with read_file(disk_path) as fh:
+                            raw_bytes = fh.read(_MAX_HASH_BYTES + 1)
+                        if len(raw_bytes) > _MAX_HASH_BYTES:
                             hash_drifted = True
                             status = "Stale"
-                except OSError:
+                        else:
+                            current_sha = hashlib.sha256(raw_bytes).hexdigest()
+                            if citation_sha and current_sha != citation_sha:
+                                hash_drifted = True
+                                status = "Stale"
+                    except OSError:
+                        source_missing = True
+                        status = "Missing"
+                else:
                     source_missing = True
-                    status = "Missing"
-            else:
-                source_missing = True
-                if status == "Current":
-                    status = "Missing"
+                    if status == "Current":
+                        status = "Missing"
 
         counts[status.lower()] += 1
         sources_report.append({
             "source_id": str(src.get("source_id") or ""),
-            "rel_path": str(src.get("rel_path") or ""),
+            "rel_path": rel_path_str,
             "published_at": published_at,
             "captured_at_utc": src.get("captured_at_utc"),
             "citation_sha256": citation_sha,
             "age_days": age_days,
             "hash_drifted": hash_drifted,
+            "hash_unverifiable": hash_unverifiable,
             "source_missing": source_missing,
             "freshness_status": status,
         })

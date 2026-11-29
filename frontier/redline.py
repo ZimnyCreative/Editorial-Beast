@@ -2137,6 +2137,7 @@ def run_redline(
     draft_path: Path,
     *,
     receipts_dir: Path | None = None,
+    exclude_source_ids: frozenset[str] | set[str] | None = None,
     lock_path: Path | None = None,
     html_path: Path | None = None,
     focus_line: int | None = None,
@@ -2262,6 +2263,9 @@ def run_redline(
             exclude_norm_sha=draft_norm_sha,
             exclude_shingles=frozenset(draft_shingles),
         )
+        if exclude_source_ids:
+            excluded_set = set(exclude_source_ids)
+            eligible_sources = [s for s in eligible_sources if s.source_id not in excluded_set]
         sources_summary = {
             "total": len(eligible_sources) + len(quarantined_sources),
             "eligible": len(eligible_sources),

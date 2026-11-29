@@ -218,12 +218,38 @@ def verify_corpus_and_decimal_falsifier() -> dict:
     trial_raw = (F6_DIR / "TRIAL_MANIFEST.json").read_text(encoding="utf-8")
     _assert_no_tmp_or_secrets(trial_raw, "TRIAL_MANIFEST.json")
     trial = json.loads(trial_raw)
+    expected_top_keys = {
+        "schema_version",
+        "as_of_utc",
+        "framing",
+        "neutral_brief",
+        "neutral_brief_sha256",
+        "prior_dissent_path",
+        "prior_dissent_sha256",
+        "prior_dissent_json_sha256",
+        "temporal_disclosure",
+        "consensus_disclosure",
+        "falsifier_thresholds",
+        "controls_and_triggers",
+        "corpus_hashes",
+    }
+    if set(trial.keys()) != expected_top_keys:
+        raise AssertionError(f"TRIAL_MANIFEST.json key set mismatch: {sorted(trial.keys())}")
+    if trial.get("schema_version") != "m14b.retrospective_neutral_brief_trial.v1":
+        raise AssertionError("TRIAL_MANIFEST.json unexpected schema_version")
+
     brief_text = (F6_DIR / "NEUTRAL_BRIEF.txt").read_text(encoding="utf-8").strip()
     brief_sha = _sha256_file(F6_DIR / "NEUTRAL_BRIEF.txt")
     pkt_receipt = json.loads((F6_DIR / "packet" / "flagship-06-bls-dissent-correction" / "receipt.json").read_text(encoding="utf-8"))
 
     if trial.get("neutral_brief") != brief_text or trial.get("neutral_brief_sha256") != brief_sha:
         raise AssertionError("TRIAL_MANIFEST.json neutral_brief text or SHA-256 mismatch")
+    prior_dissent_rel = str(trial.get("prior_dissent_path") or "")
+    if prior_dissent_rel != "examples/showcase/05_bls_july2026_dissent_polemicist.md":
+        raise AssertionError(f"TRIAL_MANIFEST.json unexpected prior_dissent_path: {prior_dissent_rel}")
+    prior_dissent_file = REPO_ROOT / prior_dissent_rel
+    if not prior_dissent_file.is_file() or _sha256_file(prior_dissent_file) != trial.get("prior_dissent_sha256"):
+        raise AssertionError("TRIAL_MANIFEST.json prior_dissent_path does not match prior_dissent_sha256")
     if trial.get("prior_dissent_sha256") != EXPECTED_SEALED_SHA256["05_bls_july2026_dissent_polemicist.md"]:
         raise AssertionError("TRIAL_MANIFEST.json prior_dissent_sha256 mismatch")
     if trial.get("prior_dissent_json_sha256") != _sha256_file(SHOWCASE_DIR / "05_bls_july2026_dissent_polemicist.json"):
@@ -232,23 +258,52 @@ def verify_corpus_and_decimal_falsifier() -> dict:
         raise AssertionError("TRIAL_MANIFEST.json as_of_utc does not match sealed packet receipt.json")
     if "Retrospective, Neutral-Brief Trial" not in str(trial.get("framing", "")):
         raise AssertionError("TRIAL_MANIFEST.json missing Retrospective, Neutral-Brief Trial framing")
-    if not str(trial.get("temporal_disclosure", "")).strip() or "S005" not in str(trial.get("temporal_disclosure", "")):
-        raise AssertionError("TRIAL_MANIFEST.json missing temporal_disclosure for S005/S006")
-    if "60,000" not in str(trial.get("consensus_disclosure", "")) or "70,000" not in str(trial.get("consensus_disclosure", "")):
-        raise AssertionError("TRIAL_MANIFEST.json missing consensus_disclosure (S005 60,000 vs S006 70,000)")
+    temp_disc = str(trial.get("temporal_disclosure", ""))
+    for required_tok in (pkt_receipt["as_of_utc"], nov_release_id, "S006", "S005", "Published: unknown", "2026-11-29"):
+        if required_tok not in temp_disc:
+            raise AssertionError(f"TRIAL_MANIFEST.json temporal_disclosure missing {required_tok!r}")
+    cons_disc = str(trial.get("consensus_disclosure", ""))
+    for required_tok in ("S005", "60,000", "S006", "70,000", "Bloomberg"):
+        if required_tok not in cons_disc:
+            raise AssertionError(f"TRIAL_MANIFEST.json consensus_disclosure missing {required_tok!r}")
     if trial.get("corpus_hashes") != entries:
         raise AssertionError("TRIAL_MANIFEST.json corpus_hashes mismatch against SOURCE_MANIFEST.sha256")
     ft = trial.get("falsifier_thresholds") or {}
+    if set(ft.keys()) != {"august_final_min", "september_upward_revision_min", "verbatim_quote"}:
+        raise AssertionError("TRIAL_MANIFEST.json falsifier_thresholds key set mismatch")
     if ft.get("verbatim_quote") != verbatim_falsifier:
         raise AssertionError("TRIAL_MANIFEST.json verbatim_quote does not match sealed Flagship #5 Dissent")
     if Decimal(str(ft.get("august_final_min"))) != aug_thresh or Decimal(str(ft.get("september_upward_revision_min"))) != sep_rev_thresh:
         raise AssertionError("TRIAL_MANIFEST.json falsifier_thresholds do not match sealed Dissent #5")
 
+    oct_date_m = re.search(r"Friday,\s+October\s+2,\s+2026", oct_text)
+    nov_date_m = re.search(r"Friday,\s+November\s+6,\s+2026", nov_text)
+    if not (oct_date_m and nov_date_m):
+        raise AssertionError("Failed to parse authentic BLS edition dates from Oct 2 / Nov 6 releases")
+    oct_edition_date = "2026-10-02"
+    nov_edition_date = "2026-11-06"
+
     ct = trial.get("controls_and_triggers") or {}
+    if set(ct.keys()) != {"oct_02_2026_control", "nov_06_2026_trigger"}:
+        raise AssertionError("TRIAL_MANIFEST.json controls_and_triggers key set mismatch")
     oct_rec = ct.get("oct_02_2026_control") or {}
     nov_rec = ct.get("nov_06_2026_trigger") or {}
+    if set(oct_rec.keys()) != {
+        "august_pass", "august_value", "edition_date", "falsifier_met",
+        "release_id", "september_revision", "september_value", "source_sha256", "verdict",
+    }:
+        raise AssertionError("TRIAL_MANIFEST.json oct_02_2026_control key set mismatch")
+    if set(nov_rec.keys()) != {
+        "august_final", "august_margin_over_threshold", "august_prior", "august_revision",
+        "combined_aug_sep_revision", "edition_date", "falsifier_met", "october_initial_payrolls",
+        "release_id", "september_margin_over_threshold", "september_prior", "september_revised",
+        "september_revision", "source_sha256", "verdict",
+    }:
+        raise AssertionError("TRIAL_MANIFEST.json nov_06_2026_trigger key set mismatch")
     if (
         oct_rec.get("release_id") != oct_release_id
+        or oct_rec.get("edition_date") != oct_edition_date
+        or oct_rec.get("august_pass") != "first_revision_not_final"
         or oct_rec.get("source_sha256") != entries["01_employment_situation_september_2026_usdl_26_1549.txt"]
         or Decimal(str(oct_rec.get("august_value"))) != oct_aug_val
         or Decimal(str(oct_rec.get("september_value"))) != oct_sep_init
@@ -259,6 +314,7 @@ def verify_corpus_and_decimal_falsifier() -> dict:
         raise AssertionError("TRIAL_MANIFEST.json Oct 2 control fields do not match computed BLS values")
     if (
         nov_rec.get("release_id") != nov_release_id
+        or nov_rec.get("edition_date") != nov_edition_date
         or nov_rec.get("source_sha256") != entries["03_employment_situation_october_2026_usdl_26_1632.txt"]
         or Decimal(str(nov_rec.get("october_initial_payrolls"))) != nov_oct_init
         or Decimal(str(nov_rec.get("august_prior"))) != nov_aug_from

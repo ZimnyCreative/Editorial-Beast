@@ -1761,7 +1761,12 @@ class FrontierPipeline:
             "headings, HTML, links, or source footer. Include at least one exact locked whole "
             "sentence as a quotation. Give every quotation adjacent [S001]-style "
             "source IDs. Cite real document titles, actors, and dates in prose with bracketed "
-            "[S001] attribution. Where a sentence goes past the record, let its verbs say so. "
+            "[S001] attribution. Attribute every specific figure, group reaction, or market/pricing "
+            "claim strictly to a source that states it—never invent unsupported reactions or rates, "
+            "never combine a single period's headline with prior-period revisions as a multi-period "
+            "total, match comparison scopes (total vs total, subset vs subset), and keep "
+            "reference-period vs publication-date naming consistent throughout including in closing "
+            "falsifiers. Where a sentence goes past the record, let its verbs say so. "
             "Give the other side its best evidence and show what would change your mind, in this "
             f"voice's own way.{assignment_addendum}{memory_addendum}{private_quote_warning}{pointer_addendum}{learned_addendum}"
         )
@@ -1852,25 +1857,12 @@ class FrontierPipeline:
             if self._lessons_path is not None and self._active_corpus_dir is not None:
                 self._verify_pinned_lessons()
                 with tempfile.TemporaryDirectory(prefix="eb-lessons-check-") as ltmp:
-                    ltmp_path = Path(ltmp)
-                    tmp_draft = ltmp_path / "draft.md"
+                    tmp_draft = Path(ltmp) / "draft.md"
                     tmp_draft.write_text(full_text, encoding="utf-8")
-                    redline_receipts = self._active_corpus_dir
-                    if self._temporal_excluded:
-                        excluded_rels = {getattr(src, "rel_path", "") for src in self._temporal_excluded}
-                        staged_dir = ltmp_path / "eligible_corpus"
-                        staged_dir.mkdir(parents=True, exist_ok=True)
-                        for src_file in sorted(self._active_corpus_dir.rglob("*")):
-                            if src_file.is_file() and not src_file.is_symlink():
-                                rel_posix = src_file.relative_to(self._active_corpus_dir).as_posix()
-                                if rel_posix not in excluded_rels:
-                                    dst = staged_dir / rel_posix
-                                    dst.parent.mkdir(parents=True, exist_ok=True)
-                                    dst.write_bytes(src_file.read_bytes())
-                        redline_receipts = staged_dir
                     rl = run_redline(
                         tmp_draft,
-                        receipts_dir=redline_receipts,
+                        receipts_dir=self._active_corpus_dir,
+                        exclude_source_ids=self._temporal_excluded_ids or None,
                         lessons_path=self._lessons_path,
                         record_lessons=False,
                         killswitch=self.killswitch,

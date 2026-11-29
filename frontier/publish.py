@@ -433,6 +433,11 @@ def _locked_claim_matches_sentence(sentence: str, locked_claims: list[dict]) -> 
     if sent_nums and not has_full_quote_claim:
         if not all((str(n.value), n.unit) in covered_values for n in sent_nums):
             return None
+    cited_ids = set(_INLINE_CITE_RE.findall(sentence))
+    if cited_ids:
+        for ref in matched_refs:
+            if ref.split(":", 1)[0] in cited_ids:
+                return ref
     return matched_refs[0]
 
 
@@ -442,7 +447,16 @@ def _find_exact_quote_span(sentence: str, quotes: list[dict]) -> tuple[int, int,
     if not s_toks:
         return None
     s_words = [t for t, _, _ in s_toks]
-    for q in quotes:
+    cited_ids = set(_INLINE_CITE_RE.findall(sentence))
+    ordered_quotes = (
+        sorted(
+            quotes,
+            key=lambda q: 0 if (isinstance(q, dict) and str(q.get("source_id") or "").strip() in cited_ids) else 1,
+        )
+        if cited_ids
+        else quotes
+    )
+    for q in ordered_quotes:
         if not isinstance(q, dict) or _is_private_non_quotable(q):
             continue
         q_raw = str(q.get("text", "")).strip()
@@ -781,8 +795,17 @@ def _classify_paragraph_epistemic(
         if qid:
             locked_public_quotes[qid] = q
 
-    # 1) Exact normalized locked-quote containment -> Evidence [S00x:Lyy]
-    for q in quotes:
+    # 1) Exact normalized locked-quote containment -> Evidence [S00x:Lyy] (prefer inline-cited source)
+    p_cited_ids = set(_INLINE_CITE_RE.findall(paragraph))
+    ordered_p_quotes = (
+        sorted(
+            quotes,
+            key=lambda q: 0 if (isinstance(q, dict) and str(q.get("source_id") or "").strip() in p_cited_ids) else 1,
+        )
+        if p_cited_ids
+        else quotes
+    )
+    for q in ordered_p_quotes:
         if not isinstance(q, dict) or _is_private_non_quotable(q):
             continue
         q_text = str(q.get("text", "")).strip()

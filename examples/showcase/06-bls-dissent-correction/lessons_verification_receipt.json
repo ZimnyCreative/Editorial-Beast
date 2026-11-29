@@ -1,19 +1,11 @@
 {
   "automated_redline_repeats": 0,
   "bare_benchmark_avg_qualifier_slip": false,
-  "final_draft_learned_hard_blocks": 0,
-  "final_draft_schedule_vs_completion_tense": 0,
-  "final_draft_unsourced_numeric_assertion": 0,
-  "flagship_06_draft_sha256": "7d72f92f340105913047129fcc2cbadfbab6c13639f7086efe4e8f97f513f3ed",
-  "flagship_06_run_id": "flagship-06-bls-dissent-correction",
-  "head_hash": "d71f7d65e94b3d640635864067905421fd3fd4df37b5b28e6feded7c01d6e3f3",
+  "flagship_06_draft_sha256": "ba59b6707134088a76395df876f10e3d86ba05a330af20e76efb4bccb6320c61",
+  "head_hash": "d3bf89bbfd38a51e1d97751b67428d739684613ffca9758b612532a4130c4c7a",
   "lessons_count": 2,
   "lessons_path": "examples/showcase/06-bls-dissent-correction/editorial_lessons.jsonl",
-  "live_stage4_hard_blocks_triggered": 0,
-  "note": "automated_redline_repeats measures deterministic redline checks on the final delivered draft; bare_benchmark_avg_qualifier_slip separately audits the 'absolute average' qualifier.",
-  "schema_version": "m14b.lessons_verification_receipt.v2",
-  "seeded_defect_classes": [
-    "schedule_vs_completion_tense",
-    "unsourced_numeric_assertion"
-  ]
+  "redline_hard_blocks": 0,
+  "schedule_vs_completion_repeats": 0,
+  "unsourced_numeric_repeats": 0
 }

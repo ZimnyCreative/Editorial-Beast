@@ -264,7 +264,13 @@ def _paragraphs(lines, markdown):
             else:
                 text = _clean_md_inline(text)
         if text:
-            paragraph.append(VisibleLine(text, line.line_start, line.line_end))
+            if re.search(r"\.{4,}\s+[+-]?\d", text):
+                if paragraph:
+                    yield paragraph
+                    paragraph = []
+                yield [VisibleLine(text, line.line_start, line.line_end)]
+            else:
+                paragraph.append(VisibleLine(text, line.line_start, line.line_end))
         elif paragraph:
             yield paragraph
             paragraph = []
@@ -327,6 +333,8 @@ def _quotes(source_id: str, digest: str, raw: str, clean: str, extension: str, l
         for stop in _SENTENCE_END.finditer(text):
             end = stop.end()
             if stop[0] == "." and end < len(text):
+                if end >= 2 and text[end - 2] == ".":
+                    continue
                 tail = text[max(start, end - 32):end]
                 if (_NONTERMINAL_ABBREVIATION.search(tail)
                         or (_CONTEXTUAL_ABBREVIATION.search(tail)
@@ -355,6 +363,8 @@ def _real_sentence_ends(text: str) -> list[int]:
     for stop in _SENTENCE_END.finditer(text):
         end = stop.end()
         if stop[0] == "." and end < len(text):
+            if end >= 2 and text[end - 2] == ".":
+                continue
             tail = text[max(start, end - 32):end]
             if (
                 _NONTERMINAL_ABBREVIATION.search(tail)

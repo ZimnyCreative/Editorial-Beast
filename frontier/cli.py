@@ -789,6 +789,7 @@ def main(argv=None) -> int:
                     args.output_run_dir.absolute(),
                     stale_days=args.stale_days,
                     as_of_utc=args.as_of_utc,
+                    workspace_root=Path.cwd().resolve(),
                 )
             if args.json:
                 payload = {"verified": True, "output_run_dir": str(args.output_run_dir.absolute())}
@@ -810,7 +811,7 @@ def main(argv=None) -> int:
             print(f"Settled {count} orphaned paid reservation(s)")
             return 0
         if args.command == "publish":
-            summary = publish_packets(args.output_dir, args.site_dir)
+            summary = publish_packets(args.output_dir, args.site_dir, workspace_root=Path.cwd().resolve())
             if args.json:
                 _print_json(summary)
             else:

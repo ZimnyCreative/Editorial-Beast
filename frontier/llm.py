@@ -1616,7 +1616,7 @@ class OpenAICompatibleBackend(LLMBackend):
                 try:
                     cancellation.check_before_dispatch()
                     rem = cancellation.remaining_timeout(self.config.step_timeout_sec)
-                    with _open_with_deadline(opener, http_req, rem, cancellation) as response:
+                    with opener.open(http_req, timeout=rem) as response:
                         cancellation.apply_deadline()
                         raw = _read_response_bounded(
                             response,

@@ -1796,15 +1796,30 @@ def _extract_reconcile_predicate_sha(report: dict | None) -> str:
     return ""
 
 
+def _safe_str_set(raw: object) -> set[str]:
+    """Extract stripped non-empty strings from a list/tuple, safely returning empty set for malformed types."""
+    if not isinstance(raw, (list, tuple)):
+        return set()
+    return {item.strip() for item in raw if isinstance(item, str) and item.strip()}
+
+
 def _validate_reconcile_report_for_render(
     report: dict | None,
     packet_draft_sha: str,
     *,
     bound_lock: dict | None = None,
+    require_draft_binding: bool = False,
 ) -> dict | None:
-    """Reject canonical reconcile reports whose seal, lock seal, claim IDs, or draft hash fail verification."""
+    """Reject canonical or malformed reconcile reports whose seal, warrant, claim IDs, or draft hash fail."""
     if not isinstance(report, dict):
         return None
+    warrant = report.get("warrant")
+    if warrant is not None:
+        if not isinstance(warrant, dict):
+            return None
+        b_ids = warrant.get("blocking_claim_ids")
+        if b_ids is not None and (not isinstance(b_ids, list) or not all(isinstance(x, str) for x in b_ids)):
+            return None
     expect_lock_seal = ""
     valid_claim_ids: frozenset[str] | None = None
     if isinstance(bound_lock, dict):
@@ -1815,8 +1830,8 @@ def _validate_reconcile_report_for_render(
             for c in (bound_lock.get("claims") or [])
             if isinstance(c, dict) and c.get("claim_id")
         )
-    # Verify seal whenever canonical schema or seal field is present.
-    if "reconcile_seal_sha256" in report or report.get("schema_version") == "frontier-reconcile-v1":
+    is_canonical = "reconcile_seal_sha256" in report or report.get("schema_version") == "frontier-reconcile-v1"
+    if is_canonical:
         from frontier.reconcile import verify_reconcile_decision
 
         ok, _errors = verify_reconcile_decision(
@@ -1829,10 +1844,17 @@ def _validate_reconcile_report_for_render(
     if packet_draft_sha:
         pkt_sha = packet_draft_sha.strip().lower()
         lock_obj = report.get("lock") if isinstance(report.get("lock"), dict) else {}
-        for cand in (report.get("draft_sha256"), report.get("lock_draft_sha256"), lock_obj.get("draft_sha256")):
-            c = str(cand or "").strip().lower()
-            if c and c != pkt_sha:
-                return None
+        supplied = [
+            str(cand).strip().lower()
+            for cand in (report.get("draft_sha256"), report.get("lock_draft_sha256"), lock_obj.get("draft_sha256"))
+            if str(cand or "").strip()
+        ]
+        if any(c != pkt_sha for c in supplied):
+            return None
+        if (is_canonical or require_draft_binding) and not supplied:
+            return None
+    elif require_draft_binding:
+        return None
     return report
 
 
@@ -1842,6 +1864,8 @@ def _render_xray_status_strip(
     epistemic_counts: dict[str, int],
     locked_claims: list[dict],
     bound_lock: dict | None = None,
+    first_evidence_ref: tuple[str, int | None] | None = None,
+    require_sidecar_binding: bool = False,
     claim_diff: dict | None,
     superseded_by: dict | None,
     reconcile_report: dict | None,
@@ -1859,6 +1883,7 @@ def _render_xray_status_strip(
         reconcile_report if isinstance(reconcile_report, dict) else None,
         pkt_draft_sha,
         bound_lock=bound_lock,
+        require_draft_binding=require_sidecar_binding,
     )
     report_pred_sha = _extract_reconcile_predicate_sha(report)
     report_fd = _extract_reconcile_flip_distance(report)
@@ -1876,7 +1901,16 @@ def _render_xray_status_strip(
         draft_conflict = bool(fd_draft and pkt_draft_sha and fd_draft != pkt_draft_sha)
         pred_conflict = bool(supplied_fd_pred and report_pred_sha and supplied_fd_pred != report_pred_sha)
         verdict_conflict = bool(report_fd_verdict and fd_verdict and fd_verdict != report_fd_verdict)
-        if not draft_conflict and not pred_conflict and not verdict_conflict:
+        has_positive_bind = bool(
+            (fd_draft and pkt_draft_sha and fd_draft == pkt_draft_sha)
+            or (supplied_fd_pred and report_pred_sha and supplied_fd_pred == report_pred_sha)
+        )
+        if (
+            not draft_conflict
+            and not pred_conflict
+            and not verdict_conflict
+            and (not require_sidecar_binding or has_positive_bind)
+        ):
             standalone_fd = flip_distance
 
     # Sealed reconcile evaluation ALWAYS takes precedence verbatim over standalone flip_distance
@@ -1899,7 +1933,11 @@ def _render_xray_status_strip(
             (sc_pred and independent_pred_sha and sc_pred != independent_pred_sha)
             or (sc_pred and supplied_fd_pred and sc_pred != supplied_fd_pred)
         )
-        if not draft_conflict and not pred_conflict:
+        has_positive_sc_bind = bool(
+            (sc_draft and pkt_draft_sha and sc_draft == pkt_draft_sha)
+            or (sc_pred and independent_pred_sha and sc_pred == independent_pred_sha)
+        )
+        if not draft_conflict and not pred_conflict and (not require_sidecar_binding or has_positive_sc_bind):
             effective_sc = raw_sc
 
     # 1) Determine top disposition banner (current adjudication & FlipDistance beat historical memory reviews).
@@ -1963,20 +2001,12 @@ def _render_xray_status_strip(
     )
     if report_claims:
         report_disp = str((report or {}).get("disposition") or "").strip().upper()
-        typed_affected = {
-            str(cid).strip() for cid in ((report or {}).get("typed_affected_claim_ids") or ()) if isinstance(cid, str)
-        }
-        carried_reversed = {
-            str(cid).strip() for cid in ((report or {}).get("carried_reversed_claim_ids") or ()) if isinstance(cid, str)
-        }
-        warrant_blocking = {
-            str(cid).strip() for cid in ((report or {}).get("warrant_blocking_claim_ids") or ()) if isinstance(cid, str)
-        }
+        typed_affected = _safe_str_set((report or {}).get("typed_affected_claim_ids"))
+        carried_reversed = _safe_str_set((report or {}).get("carried_reversed_claim_ids"))
+        warrant_blocking = _safe_str_set((report or {}).get("warrant_blocking_claim_ids"))
         warrant_obj = (report or {}).get("warrant")
         if isinstance(warrant_obj, dict) and str(warrant_obj.get("status") or "").strip().upper() != "LIFTED":
-            warrant_blocking |= {
-                str(cid).strip() for cid in (warrant_obj.get("blocking_claim_ids") or ()) if isinstance(cid, str)
-            }
+            warrant_blocking |= _safe_str_set(warrant_obj.get("blocking_claim_ids"))
         broad_block_active = bool({"*", "TYPED_PREDICATE", "WATCHDOG_TRIGGER"} & warrant_blocking)
         fe_verdict = str((effective_fd or {}).get("verdict") or "").strip().upper()
 
@@ -2074,20 +2104,33 @@ def _render_xray_status_strip(
                 if _HEX64_RE.fullmatch(sha_raw):
                     bits.append(f"sha256:{sha_raw[:10]}")
                 first_verified_anchor = " · ".join(bits)
-            elif packet.get("quotes"):
+            elif first_evidence_ref is not None and packet.get("quotes"):
+                ev_sid, ev_ln = first_evidence_ref
+                matched_quote: dict | None = None
                 for q in packet["quotes"]:
-                    if isinstance(q, dict) and not _is_private_non_quotable(q):
-                        safe_sid = _safe_label(q.get("source_id"), _SAFE_SOURCE_ID_RE)
-                        ln = _safe_line_no(q.get("line_start")) or _safe_line_no(q.get("line_no"))
-                        sha_raw = str(q.get("source_sha256") or "").strip().lower()
-                        bits = []
-                        if safe_sid:
-                            bits.append(f"{safe_sid}:L{ln}" if ln else safe_sid)
-                        if _HEX64_RE.fullmatch(sha_raw):
-                            bits.append(f"sha256:{sha_raw[:10]}")
-                        if bits:
-                            first_verified_anchor = " · ".join(bits)
+                    if not isinstance(q, dict) or _is_private_non_quotable(q):
+                        continue
+                    q_sid = str(q.get("source_id") or "").strip()
+                    q_ln = _safe_line_no(q.get("line_start")) or _safe_line_no(q.get("line_no"))
+                    if q_sid == ev_sid and (ev_ln is None or q_ln == ev_ln):
+                        matched_quote = q
+                        break
+                if matched_quote is None:
+                    for q in packet["quotes"]:
+                        if not isinstance(q, dict) or _is_private_non_quotable(q):
+                            continue
+                        if str(q.get("source_id") or "").strip() == ev_sid:
+                            matched_quote = q
                             break
+                safe_sid = _safe_label(ev_sid, _SAFE_SOURCE_ID_RE)
+                bits = []
+                if safe_sid:
+                    bits.append(f"{safe_sid}:L{ev_ln}" if ev_ln else safe_sid)
+                if matched_quote is not None:
+                    sha_raw = str(matched_quote.get("source_sha256") or "").strip().lower()
+                    if _HEX64_RE.fullmatch(sha_raw):
+                        bits.append(f"sha256:{sha_raw[:10]}")
+                first_verified_anchor = " · ".join(bits)
 
         fresh_sum = (packet.get("freshness") or {}).get("summary") if isinstance(packet.get("freshness"), dict) else None
         if isinstance(fresh_sum, dict):
@@ -2179,6 +2222,7 @@ def _render_packet_article_html(
     sealed_concession: dict | None = None,
     disposition: str | None = None,
     xray_chrome: bool | None = None,
+    require_sidecar_binding: bool = False,
     content_security_policy: bool = True,
 ) -> str:
     esc = html.escape
@@ -2203,6 +2247,7 @@ def _render_packet_article_html(
 
     para_blocks: list[str] = []
     epistemic_counts = {"evidence": 0, "inference": 0, "standpoint": 0, "unsourced-assertion": 0}
+    first_evidence_ref: tuple[str, int | None] | None = None
     for p in packet["paragraphs"]:
         sentences = _split_xray_sentences(p)
         sent_spans: list[str] = []
@@ -2217,6 +2262,10 @@ def _render_packet_article_html(
             )
             for skind, sbadge, seg_text in segs:
                 epistemic_counts[skind] += 1
+                if skind == "evidence" and first_evidence_ref is None:
+                    ev_m = re.search(r"\[([A-Za-z0-9_-]{1,32})(?::L(\d+))?\]", sbadge)
+                    if ev_m:
+                        first_evidence_ref = (ev_m.group(1), int(ev_m.group(2)) if ev_m.group(2) else None)
                 para_kinds.append(skind)
                 sent_spans.append(
                     f'<span class="xray-sent xray-sent-{skind}">'
@@ -2351,6 +2400,8 @@ def _render_packet_article_html(
             epistemic_counts=epistemic_counts,
             locked_claims=locked_claims,
             bound_lock=bound_lock,
+            first_evidence_ref=first_evidence_ref,
+            require_sidecar_binding=require_sidecar_binding,
             claim_diff=effective_diff if isinstance(effective_diff, dict) else None,
             superseded_by=superseded_by,
             reconcile_report=effective_reconcile if isinstance(effective_reconcile, dict) else None,
@@ -2521,6 +2572,7 @@ def render_broadsheet_html(
     sealed_concession: dict | None = None,
     disposition: str | None = None,
     xray_chrome: bool | None = None,
+    require_sidecar_binding: bool = False,
     content_security_policy: bool = True,
 ) -> str:
     """Public zero-JS broadsheet article renderer with fail-closed privacy check & sentence-span X-Ray.
@@ -2546,6 +2598,7 @@ def render_broadsheet_html(
         sealed_concession=sealed_concession,
         disposition=disposition,
         xray_chrome=xray_chrome,
+        require_sidecar_binding=require_sidecar_binding,
         content_security_policy=content_security_policy,
     )
 
@@ -3923,6 +3976,7 @@ def _render_surviving_pages(
                 reconcile_report=reconcile_report,
                 flip_distance=flip_distance,
                 sealed_concession=sealed_concession,
+                require_sidecar_binding=True,
                 # Explicit-sidecar / plain default publish preserves byte-exact parity with frozen M14 showcase HTML.
                 content_security_policy=(
                     require_audit

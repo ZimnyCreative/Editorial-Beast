@@ -845,6 +845,104 @@ class XRayTwoSecondVisualLegibilityTests(unittest.TestCase):
         self.assertNotIn("+10000", comp_html)
         self.assertNotIn("+300", comp_html)
 
+    def test_r5_hardening_positive_binding_malformed_warrant_and_evidence_span_anchor(self) -> None:
+        # 1) Multi-packet publish_packets rejects unbound flip_distance, unbound concession, and draftless report.
+        with tempfile.TemporaryDirectory(prefix="eb-ws4-r5-") as tmp:
+            root = Path(tmp).resolve()
+            for rid, body in (("run-a", "Alpha editorial prose."), ("run-b", "Beta editorial prose.")):
+                pdir = root / "out" / rid
+                pdir.mkdir(parents=True)
+                dtxt = f"# Title {rid}\n\nDeck.\n\n{body}\n"
+                ev = json.dumps({"verified_quotes": [], "counts": {"clean_sources": 0, "quarantined_sources": 0}}).encode("utf-8")
+                (pdir / "draft.md").write_text(dtxt, encoding="utf-8")
+                (pdir / "evidence_packet.json").write_bytes(ev)
+                (pdir / "receipt.json").write_text(
+                    json.dumps(
+                        {
+                            "run_id": rid,
+                            "status": "COMPLETED",
+                            "artifact_hashes": {
+                                "draft.md": hashlib.sha256(dtxt.encode("utf-8")).hexdigest(),
+                                "evidence_packet.json": hashlib.sha256(ev).hexdigest(),
+                            },
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+            pred_a = "1" * 64
+            unbound_sc = SealedConcession(
+                concession_id="c-r5",
+                predicate_sha256=pred_a,
+                comparison_rules={"logic": "AND", "tie_policy": "inclusive_triggers", "clauses": []},
+                text_falsified="Retracted.",
+                text_survives="Held.",
+                text_halt="Halted.",
+            ).with_commitment().to_dict()
+            draftless_report = {
+                "schema_version": "frontier-reconcile-v1",
+                "disposition": "REVISED",
+                "then_vs_now": "CHANGED_MIND",
+                "lock_seal_sha256": "a" * 64,
+                "audit_head": "b" * 64,
+                "claim_dispositions": [],
+            }
+            draftless_report["reconcile_seal_sha256"] = compute_reconcile_seal(draftless_report)
+            site_out = root / "site"
+            res = publish_packets(
+                root / "out",
+                site_out,
+                reconcile_report=draftless_report,
+                flip_distance={"verdict": "FALSIFIER_MET", "signed_margin_to_flip": "-5", "predicate_sha256": pred_a},
+                sealed_concession=unbound_sc,
+                workspace_root=root,
+            )
+            self.assertEqual(res["articles_published"], 2)
+            for art_path in sorted((site_out / "articles").glob("*.html")):
+                art = art_path.read_text(encoding="utf-8")
+                self.assertNotIn("DISPOSITION: REVISED", art)
+                self.assertNotIn("FALSIFIER_MET", art)
+                self.assertNotIn("SealedConcession", art)
+
+            # 2) Malformed warrant (int blocking_claim_ids) in sealed report must NOT crash or withdraw valid articles.
+            a_sha = hashlib.sha256((root / "out" / "run-a" / "draft.md").read_bytes()).hexdigest()
+            bad_warrant_report = {
+                "schema_version": "frontier-reconcile-v1",
+                "disposition": "UNDER_REVIEW",
+                "draft_sha256": a_sha,
+                "lock_seal_sha256": "a" * 64,
+                "audit_head": "b" * 64,
+                "claim_dispositions": [{"claim_id": "C001", "disposition": "HELD", "recheck_status": "HELD"}],
+                "warrant": {"status": "OPEN", "blocking_claim_ids": 42},
+            }
+            bad_warrant_report["reconcile_seal_sha256"] = compute_reconcile_seal(bad_warrant_report)
+            site_w = root / "site-warrant"
+            res_w = publish_packets(root / "out", site_w, reconcile_report=bad_warrant_report, workspace_root=root)
+            self.assertEqual(res_w["articles_published"], 2)
+            self.assertEqual(res_w["skipped_unverified"], [])
+
+        # 3) Two-quote packet cites the exact quote that backed the counted evidence span (S002:L7, not S001:L5).
+        pkt = _base_packet()
+        pkt["paragraphs"] = ["The regional index climbed by fourteen points during October."]
+        pkt["quotes"] = [
+            {
+                "quote_id": "Q001",
+                "source_id": "S001",
+                "line_start": 5,
+                "source_sha256": "1" * 64,
+                "text": "Completely unrelated first quote text from another filing.",
+            },
+            {
+                "quote_id": "Q002",
+                "source_id": "S002",
+                "line_start": 7,
+                "source_sha256": "2" * 64,
+                "text": "The regional index climbed by fourteen points during October.",
+            },
+        ]
+        ev_html = render_broadsheet_html(pkt)
+        self.assertIn("VERIFIED (1) · S002:L7 · sha256:2222222222", ev_html)
+        self.assertNotIn("VERIFIED (1) · S001:L5", ev_html)
+
     def test_legacy_csp_false_without_sidecars_omits_xray_v2_chrome(self) -> None:
         pkt = _base_packet()
         legacy = render_broadsheet_html(pkt, content_security_policy=False)

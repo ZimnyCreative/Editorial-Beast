@@ -1208,6 +1208,93 @@ class TestQuantG6Regressions(unittest.TestCase):
         self.assertEqual(cell_w.value, Decimal("250"))
         self.assertEqual(cell_w.unit, "W")
 
+    def test_r5_all_six_regressions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            # R5 P1 #1: Revision from 31 to em-dash '—' returns UNVERIFIABLE (not HELD)
+            r_d1 = t / "r_d1"
+            r_d2 = t / "r_d2"
+            r_d1.mkdir()
+            r_d2.mkdir()
+            (r_d1 / "e.md").write_text(
+                "# Employment (in thousands)\n\nAlpine County semiconductor employment was 31 in October 2026.\n",
+                encoding="utf-8",
+            )
+            (r_d2 / "e.md").write_text(
+                "# Employment (in thousands)\n\nAlpine County semiconductor employment was revised from 31 to — in October 2026.\n",
+                encoding="utf-8",
+            )
+            d_d = t / "d_d.md"
+            d_d.write_text("Alpine County semiconductor employment was 31,000 in October 2026 [S001].\n", encoding="utf-8")
+            l_d = t / "d.lock"
+            self.assertTrue(run_redline(d_d, receipts_dir=r_d1, lock_path=l_d, strict=True)["ok"])
+            rec_d = run_recheck(l_d, r_d2)
+            self.assertFalse(rec_d["ok"])
+            self.assertEqual(rec_d["claims"][0]["status"], "UNVERIFIABLE")
+
+            # R5 P1 #2: Currency header ($ in thousands) must NOT verify a job count (31,000 jobs)
+            r_c1 = t / "r_c1"
+            r_c2 = t / "r_c2"
+            r_c1.mkdir()
+            r_c2.mkdir()
+            (r_c1 / "p.md").write_text(
+                "# Payroll (in thousands)\n\nManufacturing payrolls gained 31 in October 2026.\n",
+                encoding="utf-8",
+            )
+            (r_c2 / "p.md").write_text(
+                "# Payroll ($ in thousands)\n\nManufacturing payrolls gained 31 in October 2026.\n",
+                encoding="utf-8",
+            )
+            d_c = t / "d_c.md"
+            d_c.write_text("Manufacturing payrolls gained 31,000 jobs in October 2026 [S001].\n", encoding="utf-8")
+            l_c = t / "c.lock"
+            self.assertTrue(run_redline(d_c, receipts_dir=r_c1, lock_path=l_c, strict=True)["ok"])
+            rec_c = run_recheck(l_c, r_c2)
+            self.assertFalse(rec_c["ok"])
+            self.assertNotEqual(rec_c["claims"][0]["status"], "HELD")
+
+            # R5 P1 #3: Shared-predicate scaled figures ('$31 for Cloud and $42 for Retail') isolate per series
+            r_sp = t / "r_sp"
+            r_sp.mkdir()
+            (r_sp / "inc.md").write_text(
+                "# Income ($ in millions)\n\nOperating income was $31 for Cloud and $42 for Retail in Q3 2026.\n",
+                encoding="utf-8",
+            )
+            d_sp = t / "d_sp.md"
+            d_sp.write_text("Retail division operating income was $31M in Q3 2026 [S001].\n", encoding="utf-8")
+            rep_sp = run_redline(d_sp, receipts_dir=r_sp, strict=True)
+            self.assertFalse(rep_sp["ok"])
+            self.assertIn("NUMERIC_DRIFT", [f["kind"] for f in rep_sp["findings"]])
+
+            # R5 P1 #4: Power conversion must NOT cross equipment (75 MW battery vs 250 kW solar)
+            r_pe = t / "r_pe"
+            r_pe.mkdir()
+            (r_pe / "grid.md").write_text(
+                "The battery is rated 75 MW, while the solar array is rated 250 kW.\n",
+                encoding="utf-8",
+            )
+            d_pe = t / "d_pe.md"
+            d_pe.write_text("The battery is rated 0.25 MW [S001].\n", encoding="utf-8")
+            rep_pe = run_redline(d_pe, receipts_dir=r_pe, strict=True)
+            self.assertFalse(rep_pe["ok"])
+            self.assertIn("NUMERIC_DRIFT", [f["kind"] for f in rep_pe["findings"]])
+
+            # R5 P2 #6: Noun-first rate phrasing ('an increase of 25%' / 'a relative increase of 25%') caught
+            for phrasing in ("an increase of 25%", "a relative increase of 25%"):
+                d_rt = t / f"rt_{len(phrasing)}.md"
+                d_rt.write_text(f"The default rate moved from 4.5% to 4.75%, {phrasing}.\n", encoding="utf-8")
+                rep_rt = run_redline(d_rt, strict=True, check_arithmetic=True)
+                self.assertFalse(rep_rt["ok"], phrasing)
+                self.assertIn("UNIT_MISMATCH", [f["kind"] for f in rep_rt["findings"]])
+
+        # R5 P2 #5: classify_cell_claim_against_receipt enforces units & does NOT double-scale explicit suffixes
+        self.assertEqual(classify_cell_claim_against_receipt("250 W", "250 Wh"), "UNIT_MISMATCH")
+        self.assertEqual(
+            classify_cell_claim_against_receipt("$42B", "$42k", scale_multiplier=Decimal("1000000")),
+            "MAGNITUDE_DRIFT",
+        )
+        self.assertEqual(classify_cell_claim_against_receipt("0.25 MW", "250 kW"), "HELD")
+
 
 if __name__ == "__main__":
     unittest.main()

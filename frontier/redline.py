@@ -1518,10 +1518,11 @@ _EXPLICIT_MAG_SUFFIX_RE = re.compile(
 )
 _INLINE_SUPPRESSION_RE = re.compile(
     r"(?:"
-    r"(?i:\((?:NA|N/A|N\.A\.|D|S)\))"
-    r"|(?i:(?<![A-Za-z0-9/])N/A(?![A-Za-z0-9/]))"
-    r"|(?<![A-Za-z0-9/])NA(?![A-Za-z0-9/])"
-    r"|(?:^|[|,:=\t])[ \t]{0,4}(?:—|–|-|\*)[ \t]{0,4}(?:$|[|,;\t.])"
+    r"(?P<tok_paren>(?i:\((?:NA|N/A|N\.A\.|D|S)\)))"
+    r"|(?P<tok_na>(?i:(?<![A-Za-z0-9/])N/A(?![A-Za-z0-9/]))|(?<![A-Za-z0-9/])NA(?![A-Za-z0-9/]))"
+    r"|(?:^|[|,:=\t])[ \t]{0,4}(?P<tok_cell>—|–|-|\*)[ \t]{0,4}(?:$|[|,;\t.])"
+    r"|(?:\b(?:to|with|as|was|were|is|are|at|of)[ \t]+)(?P<tok_prose>—|–|-|\*)"
+    r"(?:$|[|,;\t.]|[ \t]+(?:in|for|on|during|across|from|per|as|while|whereas|and|but|by)\b)"
     r")"
 )
 
@@ -1530,12 +1531,14 @@ def _find_suppression_matches(text: str) -> list[tuple[str, int]]:
     """Return all ``(token, start_offset)`` statistical suppression / missing-value hits in ``text``."""
     stripped = text.strip()
     if is_suppressed_value(stripped):
-        return [(stripped, 0)]
+        return [(stripped, len(text) - len(text.lstrip()))]
     hits: list[tuple[str, int]] = []
     for m in _INLINE_SUPPRESSION_RE.finditer(text):
-        tok = m.group(0).strip(" |,:=\t;.")
-        if is_suppressed_value(tok):
-            hits.append((tok, m.start()))
+        for g in ("tok_paren", "tok_na", "tok_cell", "tok_prose"):
+            tok = m.group(g)
+            if tok is not None and is_suppressed_value(tok):
+                hits.append((tok, m.start(g)))
+                break
     return hits
 
 
@@ -1629,9 +1632,8 @@ def _apply_governing_table_scale(
         return None
     if sn.unit not in ("count", "$") or target_unit not in ("count", "job", "$"):
         return None
-    if target_unit == "$" and sn.unit != "$" and header.currency != "$":
-        return None
-    if sn.unit == "$" and target_unit != "$":
+    eff_src_currency = sn.unit == "$" or header.currency == "$"
+    if (target_unit == "$") != eff_src_currency:
         return None
     base_val = sn.value
     if base_val > 0 and source_text and _is_bare_parenthesized_in_text(sn, source_text):
@@ -1663,6 +1665,54 @@ def _scaled_value_for_headers(
         if scaled_num is not None and scaled_num.value == target_value:
             return scaled_num.value
     return None
+
+
+_LOCAL_SEG_SEP_RE = re.compile(r"(?:,|;|\b(?:and|while|whereas|but|versus|vs\.?)\b)", re.I)
+
+
+def _local_number_segment(text: str, span: tuple[int, int], all_spans: list[tuple[int, int]]) -> str:
+    """Return the local item/clause slice owning ``span`` without bleeding into sibling numbered items."""
+    clause = _extract_claim_clause(text, span[0])
+    if len(all_spans) < 2:
+        return clause
+    s, e = span
+    prev_end = max((pe for ps, pe in all_spans if pe <= s), default=0)
+    next_start = min((ns for ns, ne in all_spans if ns >= e), default=len(text))
+    left_chunk = text[prev_end:s]
+    if prev_end > 0:
+        sep = _LOCAL_SEG_SEP_RE.search(left_chunk)
+        if sep is not None:
+            left_chunk = left_chunk[sep.end():]
+    right_chunk = text[e:next_start]
+    if next_start < len(text):
+        sep = _LOCAL_SEG_SEP_RE.search(right_chunk)
+        if sep is not None:
+            right_chunk = right_chunk[: sep.start()]
+    return f"{left_chunk} {right_chunk}".strip()
+
+
+def _source_num_matches_draft_subject(
+    sent_subject_words: set[str],
+    sent_series_tokens: set[str],
+    vq_norm: str,
+    sn: ExtractedNumber,
+    all_src_spans: list[tuple[int, int]],
+) -> bool:
+    """True when ``sn`` in a multi-item/multi-clause passage belongs to the draft claim's subject series."""
+    sn_clause = _extract_claim_clause(vq_norm, sn.span[0])
+    is_multi = len(all_src_spans) >= 2 or sn_clause.strip(" .") != vq_norm.strip(" .")
+    if not is_multi:
+        return True
+    seg = _local_number_segment(vq_norm, sn.span, all_src_spans)
+    seg_series = _series_tokens(seg)
+    seg_words = _all_normalized_words(seg)
+    if not seg_series:
+        return True
+    if seg_series.issubset(sent_subject_words):
+        return True
+    if sent_series_tokens and sent_series_tokens.issubset(seg_words):
+        return True
+    return False
 
 
 def _convert_power_energy_to_unit(sn: ExtractedNumber, target_unit: str) -> ExtractedNumber | None:
@@ -1835,6 +1885,7 @@ def _check_numeric_alignment(
                         continue
                     vq_norm_q = _normalize_quotes(vq.text)
                     all_src_nums = docs_filtered_nums[idx]
+                    all_src_spans = [s_num.span for s_num in all_src_nums]
                     shared = _non_digit_context_tokens(set(q_tokens) & set(docs_tokens[idx]))
                     sup_matches = _find_suppression_matches(vq_norm_q) if num.value == 0 and len(shared) >= 2 else []
                     subject_sup = [
@@ -1854,18 +1905,12 @@ def _check_numeric_alignment(
                             and not _has_explicit_magnitude_suffix(sn)
                             and sn.unit in ("count", "$")
                             and num.unit in ("count", "job", "$")
-                            and not (num.unit == "$" and sn.unit != "$" and governing_hdr.currency != "$")
-                            and not (sn.unit == "$" and num.unit != "$")
+                            and ((num.unit == "$") == (sn.unit == "$" or governing_hdr.currency == "$"))
                         )
-                        if is_scale_eligible:
-                            sn_clause = _extract_claim_clause(vq_norm_q, sn.span[0])
-                            if sn_clause.strip() != vq_norm_q.strip():
-                                sn_clause_words = _all_normalized_words(sn_clause)
-                                if not (
-                                    _same_subject_series(sent_subject_words, vq_norm_q, sn.span[0])
-                                    or (sent_series_tokens and sent_series_tokens.issubset(sn_clause_words))
-                                ):
-                                    continue
+                        if is_scale_eligible and not _source_num_matches_draft_subject(
+                            sent_subject_words, sent_series_tokens, vq_norm_q, sn, all_src_spans
+                        ):
+                            continue
                         scaled_sn = (
                             _apply_governing_table_scale(sn, num.unit, governing_hdr, source_text=vq_norm_q)
                             if (is_scale_eligible and len(shared) >= 2)
@@ -1885,6 +1930,10 @@ def _check_numeric_alignment(
                             if sn.unit == num.unit:
                                 continue
                             if num.value == 0 and not _same_subject_series(sent_subject_words, vq_norm_q, sn.span[0]):
+                                continue
+                            if not _source_num_matches_draft_subject(
+                                sent_subject_words, sent_series_tokens, vq_norm_q, sn, all_src_spans
+                            ):
                                 continue
                             rel = _power_energy_relation(num, sn)
                             if rel is None:

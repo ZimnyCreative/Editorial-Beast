@@ -993,6 +993,15 @@ _RATE_NOUN_CLAIM_RE = re.compile(
     rf"(?P<dir>{_RATE_UP_NOUNS}|{_RATE_DOWN_NOUNS})\b",
     re.I,
 )
+_RATE_NOUN_OF_CLAIM_RE = re.compile(
+    rf"(?:\ba\b|\ban\b|\bby\b|[,;(—-])\s*"
+    rf"(?:(?P<rel>relative)\s+)?"
+    rf"(?P<dir>{_RATE_UP_NOUNS}|{_RATE_DOWN_NOUNS})\s+"
+    rf"(?:of|by)\s+"
+    rf"(?P<val>[+\-−]?{_QUANT_DEC_RE})\s*(?P<unit>{_RATE_UNIT_EXPR})(?![A-Za-z0-9])"
+    r"(?P<rel_after>\s+relative(?:ly)?)?",
+    re.I,
+)
 _RATE_SIGNED_APPOSITIVE_RE = re.compile(
     rf"(?:(?:\bor\b|\bequal\s+to\b|\bi\.e\.?\b|[,;(—=]))\s*"
     rf"(?P<val>[+\-−]{_QUANT_DEC_RE})\s*(?P<unit>{_RATE_UNIT_EXPR})(?![A-Za-z0-9])"
@@ -1221,6 +1230,17 @@ def parse_quant_cell(value: object) -> QuantCell:
     return QuantCell(raw=str(value), status="NUMERIC", value=dec, unit=unit)
 
 
+def _cell_has_explicit_magnitude_suffix(raw: str, unit: str) -> bool:
+    clean = raw.strip().rstrip(")").strip()
+    return bool(
+        re.search(
+            r"(?:(?i:(?<![A-Za-z])(?:thousand|million|billion|trillion))|(?<=[\d\s])[kKMBT])$",
+            clean,
+        )
+        or (unit == "$" and re.search(r"(?<=[\d\s])m$", clean))
+    )
+
+
 def classify_cell_claim_against_receipt(
     claimed_value: Decimal | int | str,
     receipt_cell: object,
@@ -1231,12 +1251,33 @@ def classify_cell_claim_against_receipt(
     cell = parse_quant_cell(receipt_cell)
     if cell.status != "NUMERIC" or cell.value is None:
         return QUANT_UNVERIFIABLE
-    claimed, _ = parse_accounting_decimal(claimed_value, field="claimed_value")
-    with _exact_decimal_context(claimed, cell.value, scale_multiplier):
-        actual = cell.value * scale_multiplier
-    if claimed == actual:
+    claimed, claimed_unit = parse_accounting_decimal(claimed_value, field="claimed_value")
+    pa = normalize_power_energy_unit(claimed_unit)
+    pb = normalize_power_energy_unit(cell.unit)
+    if pa is not None or pb is not None:
+        if pa is None or pb is None or pa[0] != pb[0]:
+            return "UNIT_MISMATCH"
+        with _exact_decimal_context(claimed, pa[2], cell.value, pb[2]):
+            claimed_cmp = claimed * pa[2]
+            actual_cmp = cell.value * pb[2]
+    else:
+        if claimed_unit != cell.unit:
+            return "UNIT_MISMATCH"
+        eff_mult = (
+            scale_multiplier
+            if (
+                scale_multiplier != 1
+                and cell.unit in ("count", "$")
+                and not _cell_has_explicit_magnitude_suffix(cell.raw, cell.unit)
+            )
+            else Decimal("1")
+        )
+        with _exact_decimal_context(claimed, cell.value, eff_mult):
+            claimed_cmp = claimed
+            actual_cmp = cell.value * eff_mult
+    if claimed_cmp == actual_cmp:
         return "HELD"
-    if claimed != 0 and actual != 0 and (claimed > 0) != (actual > 0):
+    if claimed_cmp != 0 and actual_cmp != 0 and (claimed_cmp > 0) != (actual_cmp > 0):
         return "SIGN_FLIP"
     return "MAGNITUDE_DRIFT"
 
@@ -1298,22 +1339,12 @@ def reconcile_table_value(
         return False, None, QUANT_UNVERIFIABLE
     prose_dec, prose_unit = parse_accounting_decimal(prose_value, field="prose_value")
     headers = detect_table_scale_headers(scale_header_text) if scale_header_text else []
-    cell_raw_clean = cell.raw.strip().rstrip(")").strip()
-    cell_has_explicit_suffix = bool(
-        re.search(
-            r"(?:(?i:(?<![A-Za-z])(?:thousand|million|billion|trillion))|(?<=[\d\s])[kKMBT])$",
-            cell_raw_clean,
-        )
-        or (cell.unit == "$" and re.search(r"(?<=[\d\s])m$", cell_raw_clean))
-    )
+    cell_has_explicit_suffix = _cell_has_explicit_magnitude_suffix(cell.raw, cell.unit)
 
     if headers and not cell_has_explicit_suffix and cell.unit in ("count", "$"):
         governing = headers[-1]
-        unit_ok = (
-            prose_unit in ("count", "$")
-            and not (cell.unit == "$" and prose_unit != "$")
-            and not (prose_unit == "$" and cell.unit != "$" and governing.currency != "$")
-        )
+        eff_cell_currency = cell.unit == "$" or governing.currency == "$"
+        unit_ok = prose_unit in ("count", "$") and ((prose_unit == "$") == eff_cell_currency)
         if not unit_ok:
             return False, cell.value, "UNIT_MISMATCH"
         with _exact_decimal_context(prose_dec, cell.value, governing.multiplier):
@@ -1596,6 +1627,7 @@ def lint_rate_delta_units(draft_text: str) -> list[ArithmeticFinding]:
             for pat, mode in (
                 (_RATE_VERB_CLAIM_RE, "verb"),
                 (_RATE_NOUN_CLAIM_RE, "noun"),
+                (_RATE_NOUN_OF_CLAIM_RE, "noun"),
                 (_RATE_SIGNED_APPOSITIVE_RE, "appositive"),
             ):
                 for match in pat.finditer(clause):

@@ -1231,8 +1231,8 @@ def _git_object_query(repo_dir: Path, flag: str, rev: str, git_file: str, op_kil
     return proc.stdout.decode("utf-8", errors="replace").strip()
 
 
-def _git_blob(repo_dir: Path, rev: str, git_file: str, op_kill: KillSwitch) -> bytes:
-    """Return the bytes of one blob, checking its type and size before any content is read."""
+def _check_git_blob_bounds(repo_dir: Path, rev: str, git_file: str, op_kill: KillSwitch) -> None:
+    """Ensure ``rev:git_file`` names a blob within ``_MAX_GIT_BLOB_BYTES`` before reading its content."""
     object_type = _git_object_query(repo_dir, "-t", rev, git_file, op_kill)
     if object_type != "blob":
         raise ValueError(f"--git path must name a file (blob) at revision {rev!r}, not a {object_type[:16]!r}")
@@ -1241,6 +1241,11 @@ def _git_blob(repo_dir: Path, rev: str, git_file: str, op_kill: KillSwitch) -> b
         raise ValueError(f"git cat-file returned no usable size for revision {rev!r}")
     if int(size_text) > _MAX_GIT_BLOB_BYTES:
         raise ValueError(f"git blob exceeds {_MAX_GIT_BLOB_BYTES}-byte limit")
+
+
+def _git_blob(repo_dir: Path, rev: str, git_file: str, op_kill: KillSwitch) -> bytes:
+    """Return the bytes of one blob, checking its type and size before any content is read."""
+    _check_git_blob_bounds(repo_dir, rev, git_file, op_kill)
 
     op_kill.assert_alive("diff", "git_blob")
     deadline = time.monotonic() + _GIT_STREAM_TIMEOUT_SEC
@@ -1305,6 +1310,14 @@ def _run_git_diff(args, op_kill: KillSwitch) -> dict:
                 kwargs[name] = value
             elif requested:
                 raise ValueError(f"{name} is not supported by the git claim-diff engine")
+        param_names = list(inspect.signature(native).parameters)
+        if param_names and param_names[0] in ("repo_dir", "repo_path", "repo"):
+            repo_dir = assert_non_symlink_dir(args.repo if args.repo is not None else Path.cwd())
+            if not repo_dir.is_dir():
+                raise ValueError(f"--repo is not a directory: {repo_dir}")
+            _check_git_blob_bounds(repo_dir, old_rev, args.git_file, op_kill)
+            _check_git_blob_bounds(repo_dir, new_rev, args.git_file, op_kill)
+            return native(repo_dir, args.git_range, args.git_file, **kwargs)
         if args.repo is not None:
             repo_key = next((name for name in ("repo_dir", "repo_path", "repo") if name in params), None)
             if repo_key is None:

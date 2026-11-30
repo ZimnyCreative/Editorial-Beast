@@ -15,11 +15,12 @@ Implements the three-tier ``frontier redline`` / ``frontier spike`` workflow:
 
 from __future__ import annotations
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal, InvalidOperation
 from difflib import SequenceMatcher
+import functools
 import hashlib
 import html
 import json
@@ -99,7 +100,7 @@ _CLAIM_TYPES = frozenset({"numeric", "quote"})
 
 # Truth firewall: ONLY these recheck statuses are positive evidence of contradiction. Anything else
 # (UNVERIFIABLE, SOURCE_QUARANTINED, unknown) is "not re-confirmed" and must never be struck through.
-CONTRADICTED_STATUSES = frozenset({"SIGN_FLIP", "MAGNITUDE_DRIFT", "QUOTE_DRIFTED"})
+CONTRADICTED_STATUSES = frozenset({"SIGN_FLIP", "MAGNITUDE_DRIFT", "QUOTE_DRIFTED", "FALSIFIER_MET"})
 CORRECTION_FRAMES = frozenset({"editorial", "decision"})
 
 _STOPWORDS: frozenset[str] = frozenset(
@@ -2970,39 +2971,99 @@ def render_correction_box_html(recheck_report: dict[str, Any], *, frame: str = "
 
 # --- Optional arithmetic lint bridge ---
 
+_ARITH_EXCERPT_REWRITES = (
+    (re.compile(r"\[S\d+[^\]\n]*\]"), " "),
+    (re.compile(r"[*`]"), ""),
+    (re.compile(r"U\.S\."), "US"),
+    (re.compile(r"\b([ap])\.m\."), r"\1m"),
+)
+_ARITH_EXCERPT_WORD_RE = re.compile(r"[+-]?\d[\d,]*(?:\.\d+)?|[A-Za-z0-9_]+")
 
-def _arithmetic_match_tokens(text: str) -> list[str]:
-    """Tokenize the way the arithmetic linter normalizes prose (citations, emphasis, U.S., a.m.)."""
-    cleaned = re.sub(r"\[S\d+[^\]\n]{0,120}\]", " ", text).replace("*", "").replace("`", "")
-    cleaned = re.sub(r"\bU\.S\.", "US", cleaned)
-    cleaned = re.sub(r"\b([ap])\.m\.", r"\1m", cleaned)
-    return re.findall(r"\w+", cleaned)
+
+def _arith_excerpt_tokens(value: str) -> list[tuple[str, int, int]]:
+    """Return ``(token, start, end)`` preserving signs on numbers so opposite-sign sentences never collide."""
+    offsets = list(range(len(value)))
+    for pattern, replacement in _ARITH_EXCERPT_REWRITES:
+        pieces: list[str] = []
+        kept: list[int] = []
+        last = 0
+        for match in pattern.finditer(value):
+            new = match.expand(replacement)
+            pieces += (value[last:match.start()], new)
+            kept += offsets[last:match.start()] + offsets[match.start() : match.start() + len(new)]
+            last = match.end()
+        pieces.append(value[last:])
+        kept += offsets[last:]
+        value, offsets = "".join(pieces), kept
+    return [
+        (match.group(0).rstrip(","), offsets[match.start()], offsets[match.end() - 1] + 1)
+        for match in _ARITH_EXCERPT_WORD_RE.finditer(value.replace("−", "-"))
+    ]
 
 
-def _locate_excerpt_line(raw_text: str, excerpt: str) -> int:
-    """Map a whitespace-normalized linter excerpt back to its first 1-based draft line (fallback: 1)."""
-    needle = _arithmetic_match_tokens(excerpt)[:12]
-    if not needle:
-        return 1
-    tokens: list[str] = []
-    line_nos: list[int] = []
+@functools.lru_cache(maxsize=2)
+def _arith_excerpt_index(text: str) -> tuple[list[tuple[str, int, int]], list[int], list[int]]:
+    """Index words (skipping fenced code) and 1-based physical line starts in LF-normalized ``text``."""
+    stream: list[tuple[str, int, int]] = []
+    line_starts: list[int] = []
+    offset = 0
     fenced = False
-    for line_no, line in enumerate(raw_text.splitlines(), start=1):
+    for line in text.split("\n"):
+        line_starts.append(offset)
         if line.strip().startswith("```"):
             fenced = not fenced
-            continue
-        if fenced:
-            continue
-        for tok in _arithmetic_match_tokens(line):
-            tokens.append(tok)
-            line_nos.append(line_no)
-    for start in range(len(tokens) - len(needle) + 1):
-        if tokens[start : start + len(needle)] == needle:
-            return line_nos[start]
-    return 1
+        elif not fenced:
+            stream += [(word, offset + start, offset + end) for word, start, end in _arith_excerpt_tokens(line)]
+        offset += len(line) + 1
+    return stream, [start for _, start, _ in stream], line_starts
 
 
-def _arithmetic_finding(item: ArithmeticFinding, raw_text: str) -> Finding:
+def _find_arith_excerpt(text: str, excerpt: str, min_pos: int) -> tuple[int, int] | None:
+    """Return ``(start, end)`` of the first full occurrence of ``excerpt`` at or after ``min_pos``."""
+    wanted_text = excerpt.strip()
+    if not wanted_text:
+        return None
+    spans: list[tuple[int, int]] = []
+    position = text.find(wanted_text, min_pos)
+    if position >= 0:
+        spans.append((position, position + len(wanted_text)))
+    flexible = re.compile(r"\s+".join(re.escape(token) for token in wanted_text.split())).search(text, min_pos)
+    if flexible is not None:
+        spans.append(flexible.span())
+    wanted = [word for word, _, _ in _arith_excerpt_tokens(wanted_text)]
+    if wanted:
+        stream, word_starts, _ = _arith_excerpt_index(text)
+        clipped = len(excerpt) >= 600
+        last = len(wanted) - 1
+        for start in range(bisect_left(word_starts, min_pos), len(stream) - last):
+            if all(
+                stream[start + offset][0] == word
+                or (clipped and offset == last and stream[start + offset][0].startswith(word))
+                for offset, word in enumerate(wanted)
+            ):
+                spans.append((stream[start][1], stream[start + last][2]))
+                break
+    return min(spans, key=lambda span: (span[0], -span[1])) if spans else None
+
+
+def _locate_excerpt_lines(raw_text: str, excerpt: str) -> list[int]:
+    """Return every 1-based physical draft line where ``excerpt`` occurs (fallback: ``[1]``)."""
+    text = raw_text.replace("\r\n", "\n").replace("\r", "\n")
+    line_starts = _arith_excerpt_index(text)[2]
+    span = _find_arith_excerpt(text, excerpt, 0)
+    if span is None:
+        return [1]
+    lines = [bisect_right(line_starts, span[0])]
+    cursor = span[1]
+    while True:
+        nxt = _find_arith_excerpt(text, excerpt, cursor)
+        if nxt is None or nxt[1] <= cursor:
+            return list(dict.fromkeys(lines))
+        lines.append(bisect_right(line_starts, nxt[0]))
+        cursor = nxt[1]
+
+
+def _arithmetic_finding(item: ArithmeticFinding, raw_text: str, *, line_no: int | None = None) -> Finding:
     """Convert one ``ArithmeticFinding`` into a redline ``Finding``."""
     details = item.to_dict()
     # The linter reads the raw draft, so redact before anything reaches the report or HTML.
@@ -3015,7 +3076,7 @@ def _arithmetic_finding(item: ArithmeticFinding, raw_text: str) -> Finding:
     return Finding(
         kind="ARITHMETIC_DRIFT",
         severity=item.severity.lower(),
-        line_no=_locate_excerpt_line(raw_text, item.excerpt),
+        line_no=line_no if line_no is not None else _locate_excerpt_lines(raw_text, item.excerpt)[0],
         excerpt=details["excerpt"],
         message=f"[{item.code}] {details['message']}",
         suggestion=suggestion,
@@ -3194,9 +3255,10 @@ def run_redline(
         top_counter = find_top_uncited_counter_evidence(effective_text, sentences, eligible_sources)
 
     if check_arithmetic:
-        findings.extend(
-            _arithmetic_finding(item, raw_text) for item in lint_draft_arithmetic(raw_text)
-        )
+        norm_arith_text = raw_text.replace("\r\n", "\n").replace("\r", "\n")
+        for item in lint_draft_arithmetic(norm_arith_text):
+            for line_no in _locate_excerpt_lines(norm_arith_text, item.excerpt):
+                findings.append(_arithmetic_finding(item, norm_arith_text, line_no=line_no))
 
     ignore_set = set(ignore_lines)
     filtered: list[Finding] = []

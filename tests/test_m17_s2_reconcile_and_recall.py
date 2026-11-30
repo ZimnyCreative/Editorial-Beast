@@ -950,7 +950,12 @@ class RoundThreeRegressionTests(_BLSCase):
                     "redline", draft, "--check-arithmetic", "--strict", "--state-dir", self.state, "--json", *extra
                 )
                 self.assertTrue(out, err)
-                return code, [row["line_no"] for row in json.loads(out)["findings"] if row["kind"] == DELTA_CODE]
+                return code, [
+                    row["line_no"]
+                    for row in json.loads(out)["findings"]
+                    if row["kind"] == DELTA_CODE
+                    or (row["kind"] == "ARITHMETIC_DRIFT" and row.get("details", {}).get("code") == DELTA_CODE)
+                ]
 
             for extra in ((), ("--line", "7"), ("--ignore-line", "5")):
                 with self.subTest(draft=label, argv=extra):
@@ -1101,7 +1106,12 @@ class RoundFourRegressionTests(_BLSCase):
             def spike(*extra: str) -> tuple[int, list[int]]:
                 code, out, err = _cli("spike", draft, "--state-dir", self.state, "--json", *extra)
                 self.assertTrue(out, err)
-                return code, [row["line_no"] for row in json.loads(out)["findings"] if row["kind"] == DELTA_CODE]
+                return code, [
+                    row["line_no"]
+                    for row in json.loads(out)["findings"]
+                    if row["kind"] == DELTA_CODE
+                    or (row["kind"] == "ARITHMETIC_DRIFT" and row.get("details", {}).get("code") == DELTA_CODE)
+                ]
 
             for extra in ((), ("--line", "7"), ("--ignore-line", "5")):
                 with self.subTest(draft=label, argv=extra):
@@ -1366,7 +1376,13 @@ class RoundSixRegressionTests(_BLSCase):
                 code, out, err = _cli("spike", draft, "--line", "5", "--state-dir", self.state, "--json")
                 self.assertEqual(code, 1, err)
                 self.assertEqual(
-                    [row["line_no"] for row in json.loads(out)["findings"] if row["kind"] == DELTA_CODE], [5]
+                    [
+                        row["line_no"]
+                        for row in json.loads(out)["findings"]
+                        if row["kind"] == DELTA_CODE
+                        or (row["kind"] == "ARITHMETIC_DRIFT" and row.get("details", {}).get("code") == DELTA_CODE)
+                    ],
+                    [5],
                 )
 
     def test_a_disproved_claim_halts_while_an_unresolved_docket_only_holds_its_claim(self) -> None:
@@ -2030,7 +2046,7 @@ class CliWiringTests(_TempCase):
         self.assertEqual(code, 0, err)
         report = json.loads(out)
         self.assertGreaterEqual(report["silent_issue_count"], 1)
-        self.assertEqual(report["before_name"], "v1_terms.md")
+        self.assertEqual(report["before_name"], "terms.md")
         self.assertEqual(report["html_path"], str(page))
         self.assertEqual(report["recorded_lessons"][0]["defect_class"], "silent_walkback")
         markup = page.read_text(encoding="utf-8")

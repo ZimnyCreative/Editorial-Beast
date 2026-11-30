@@ -1874,8 +1874,9 @@ def lint_unicode_numeric_hazards(draft_text: str) -> list[ArithmeticFinding]:
 
     for raw_line in draft_text.splitlines():
         stripped = raw_line.strip()
-        if stripped.startswith(("```", "~~~")):
-            marker = stripped[:3]
+        lead = raw_line.lstrip(" \t")
+        if lead.startswith(("```", "~~~")):
+            marker = lead[:3]
             if not in_fence:
                 in_fence = True
                 fence_marker = marker

@@ -638,6 +638,14 @@ class TestUnicodeNumericHazardGuard(unittest.TestCase):
                     math_lines = {f["line_no"] for f in inner_rep["findings"] if f["kind"] == "MATH_INVERSION"}
                     self.assertEqual(math_lines, {4}, msg=inner_rep)
 
+            # G6-R8 P2: Unicode/control whitespace before fake fence must NOT hide same-line numeric hazard.
+            for ws_name, ws_char in (("nbsp", "\u00a0"), ("ideog", "\u3000"), ("emspace", "\u2003"), ("us", "\x1f")):
+                ws_dp = Path(tmp) / f"ws_fence_{ws_name}.md"
+                ws_dp.write_text(f"{ws_char}``` Throughput hit 10⁶ requests.\n", encoding="utf-8")
+                ws_rep = run_redline(ws_dp, strict=True, check_arithmetic=True)
+                ws_lines = {f["line_no"] for f in ws_rep["findings"] if f["kind"] == UNICODE_NUMERIC_HAZARD}
+                self.assertEqual(ws_lines, {1}, msg=ws_rep)
+
 
 if __name__ == "__main__":
     unittest.main()

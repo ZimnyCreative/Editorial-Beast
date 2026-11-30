@@ -49,7 +49,14 @@ def _extract_subparser_flags(parser):
 
 class NoDriftLockTests(unittest.TestCase):
     def test_all_documented_cli_subcommands_and_flags_exist_in_parser(self):
-        subcommands = _extract_subparser_flags(_parser())
+        parser = _parser()
+        top_flags = {
+            opt
+            for act in parser._actions
+            for opt in act.option_strings
+            if opt.startswith("--")
+        }
+        subcommands = _extract_subparser_flags(parser)
         docs = (
             REPO_ROOT / "README.md",
             REPO_ROOT / "AGENT.md",
@@ -71,13 +78,15 @@ class NoDriftLockTests(unittest.TestCase):
                     tokens = shlex.split(cleaned)
                 except ValueError:
                     tokens = cleaned.split()
+                while tokens and tokens[0] in top_flags:
+                    tokens.pop(0)
                 if not tokens:
                     continue
                 cmd = tokens[0]
                 self.assertIn(cmd, subcommands, f"{doc.name}: unknown frontier subcommand {cmd!r}")
                 flags, nested = subcommands[cmd]
                 checked_commands += 1
-                active_flags = set(flags)
+                active_flags = set(flags) | top_flags
                 start_idx = 1
                 if len(tokens) > 1 and tokens[1] in nested:
                     active_flags |= nested[tokens[1]]

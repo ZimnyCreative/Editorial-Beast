@@ -2066,16 +2066,61 @@ def detect_quant_unit_defects(sentences: list[DraftSentence]) -> list[Finding]:
     return findings
 
 
-def detect_unicode_numeric_hazards(raw_text: str) -> list[Finding]:
-    """Tier 1F: Physical-line scan for Unicode numeric hazards (includes headings & tables, skips fences)."""
-    findings: list[Finding] = []
-    text = raw_text.replace("\r\n", "\n").replace("\r", "\n")
+def _sanitize_preserving_raw_fences(raw_text: str, effective_text: str) -> str:
+    """Return LF-normalized sanitized text whose fenced blocks follow ``raw_text`` strictly.
+
+    Prevents an invisible character before a fake fence (e.g. U+200B before triple backticks)
+    from turning a non-fence raw line into a code fence after sanitization, while preserving
+    1:1 physical line numbers and stripping invisible characters from prose lines before linting.
+    """
+    raw_lines = raw_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    eff_lines = effective_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    if len(eff_lines) != len(raw_lines):
+        eff_lines = raw_lines
+    out: list[str] = []
     in_fence = False
     fence_marker = ""
-    for line_no, raw_line in enumerate(text.split("\n"), start=1):
-        stripped = raw_line.strip()
-        if stripped.startswith(("```", "~~~")):
-            marker = stripped[:3]
+    for idx, (raw_line, eff_line) in enumerate(zip(raw_lines, eff_lines)):
+        probe = raw_line[1:] if idx == 0 and raw_line.startswith("\ufeff") else raw_line
+        raw_stripped = probe.strip()
+        if raw_stripped.startswith(("```", "~~~")):
+            marker = raw_stripped[:3]
+            if not in_fence:
+                in_fence = True
+                fence_marker = marker
+            elif marker == fence_marker:
+                in_fence = False
+                fence_marker = ""
+            out.append(probe)
+            continue
+        if in_fence:
+            out.append(probe)
+            continue
+        if eff_line.strip().startswith(("```", "~~~")):
+            # Raw line was not a CommonMark fence; neutralize post-sanitization fence tokens.
+            out.append(eff_line.replace("```", "   ").replace("~~~", "   "))
+        else:
+            out.append(eff_line)
+    return "\n".join(out)
+
+
+def detect_unicode_numeric_hazards(raw_text: str, effective_text: str | None = None) -> list[Finding]:
+    """Tier 1F: Physical-line scan for Unicode numeric hazards (includes headings & tables, skips raw fences)."""
+    findings: list[Finding] = []
+    raw_lines = raw_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    if effective_text is None:
+        eff_lines = raw_lines
+    else:
+        eff_lines = effective_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        if len(eff_lines) != len(raw_lines):
+            eff_lines = raw_lines
+    in_fence = False
+    fence_marker = ""
+    for line_no, (raw_line, eff_line) in enumerate(zip(raw_lines, eff_lines), start=1):
+        probe = raw_line[1:] if line_no == 1 and raw_line.startswith("\ufeff") else raw_line
+        raw_stripped = probe.strip()
+        if raw_stripped.startswith(("```", "~~~")):
+            marker = raw_stripped[:3]
             if not in_fence:
                 in_fence = True
                 fence_marker = marker
@@ -2083,9 +2128,9 @@ def detect_unicode_numeric_hazards(raw_text: str) -> list[Finding]:
                 in_fence = False
                 fence_marker = ""
             continue
-        if in_fence or not stripped:
+        if in_fence or not eff_line.strip():
             continue
-        for item in lint_unicode_numeric_hazards(raw_line):
+        for item in lint_unicode_numeric_hazards(eff_line):
             details = item.to_dict()
             details["code"] = item.code
             findings.append(
@@ -4505,7 +4550,7 @@ def run_redline(
     findings: list[Finding] = []
     findings.extend(detect_math_inversions(sentences))
     findings.extend(detect_quant_unit_defects(sentences))
-    findings.extend(detect_unicode_numeric_hazards(effective_text))
+    findings.extend(detect_unicode_numeric_hazards(raw_text, effective_text))
     findings.extend(detect_scope_hinges(sentences))
     findings.extend(detect_meta_narration(effective_text))
     findings.extend(detect_prose_craft_tells(sentences))
@@ -4560,7 +4605,7 @@ def run_redline(
         top_counter = find_top_uncited_counter_evidence(effective_text, sentences, eligible_sources)
 
     if check_arithmetic:
-        norm_arith_text = raw_text.replace("\r\n", "\n").replace("\r", "\n")
+        norm_arith_text = _sanitize_preserving_raw_fences(raw_text, effective_text)
         for item in lint_draft_arithmetic(norm_arith_text):
             if item.code in (BPS_PP_RELATIVE_PCT_CONFLATION, POWER_ENERGY_UNIT_MISMATCH, UNICODE_NUMERIC_HAZARD):
                 continue

@@ -501,6 +501,29 @@ class TestUnicodeNumericHazardGuard(unittest.TestCase):
             self.assertFalse(inv_rep["ok"])
             self.assertEqual({f["line_no"] for f in inv_uni}, {1, 2}, msg=inv_uni)
 
+            # P2-A: invisible char before fake fence must NOT hide subsequent hazards (plain or invisible-split).
+            for name, text in (
+                ("fake_fence_plain.md", "\u200b```\nThroughput hit 10⁶ requests.\n"),
+                ("fake_fence_split.md", "\u200b```\nThroughput hit 10\u200b⁶ requests.\n"),
+            ):
+                ff_dp = Path(tmp) / name
+                ff_dp.write_text(text, encoding="utf-8")
+                ff_rep = run_redline(ff_dp, strict=True, check_arithmetic=True)
+                ff_uni = [f for f in ff_rep["findings"] if f["kind"] == UNICODE_NUMERIC_HAZARD]
+                self.assertFalse(ff_rep["ok"], msg=ff_rep)
+                self.assertEqual({f["line_no"] for f in ff_uni}, {2}, msg=ff_uni)
+
+            # P2-B: invisible char inside arithmetic verb must NOT hide ARITHMETIC_DRIFT.
+            arith_dp = Path(tmp) / "arith_inv.md"
+            arith_dp.write_text(
+                "The initial October 2026 estimate of +165,000 stands. If the next release subtra\u200bcts at least "
+                "85,000 jobs from October 2026, pulling October's revised print below +48,000, the thesis collapses.\n",
+                encoding="utf-8",
+            )
+            arith_rep = run_redline(arith_dp, strict=True, check_arithmetic=True)
+            arith_kinds = {f["kind"] for f in arith_rep["findings"]}
+            self.assertIn("ARITHMETIC_DRIFT", arith_kinds, msg=arith_rep)
+
 
 if __name__ == "__main__":
     unittest.main()

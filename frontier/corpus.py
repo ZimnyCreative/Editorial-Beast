@@ -13,7 +13,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import unquote
 
-from frontier._document import Channel, VisibleLine, document_view
+from frontier._document import (
+    BinaryDocumentError,
+    Channel,
+    VisibleLine,
+    document_view,
+    ensure_bounded_csv_limit,
+    sniff_binary_magic,
+)
 from frontier._files import (
     assert_non_symlink_dir, directory_fd, read_file, resolve_trusted_root, safe_component,
 )
@@ -51,14 +58,25 @@ SUPPORTED_EXTENSIONS = frozenset(_MEDIA_TYPES)
 
 def unsupported_extension_hints(unsupported_files: list[str]) -> list[str]:
     """Operator hints for skipped files; paths must already be redacted."""
+    hints: list[str] = []
     pdfs = [name for name in unsupported_files if Path(name).suffix.casefold() == ".pdf"]
-    if not pdfs:
-        return []
-    shown = ", ".join(pdfs[:5]) + (f", +{len(pdfs) - 5} more" if len(pdfs) > 5 else "")
-    return [
-        f"Skipped .pdf file(s) ({shown}): convert to plain text with "
-        "pdftotext <file.pdf> <file.txt> before ingesting."
+    if pdfs:
+        shown = ", ".join(pdfs[:5]) + (f", +{len(pdfs) - 5} more" if len(pdfs) > 5 else "")
+        hints.append(
+            f"Skipped .pdf file(s) ({shown}): convert to plain text/Markdown with "
+            "pdftotext <file.pdf> <file.txt>, uvx docling <file.pdf>, or uvx markitdown <file.pdf> before ingesting."
+        )
+    office = [
+        name for name in unsupported_files
+        if Path(name).suffix.casefold() in {".docx", ".xlsx", ".pptx", ".zip", ".odt", ".ods"}
     ]
+    if office:
+        shown = ", ".join(office[:5]) + (f", +{len(office) - 5} more" if len(office) > 5 else "")
+        hints.append(
+            f"Skipped binary Office/ZIP file(s) ({shown}): convert to plain text/Markdown with "
+            "uvx docling <file> or uvx markitdown <file> before ingesting."
+        )
+    return hints
 
 
 @dataclass(frozen=True)
@@ -298,6 +316,7 @@ def _paragraphs(lines, markdown):
 
 def _structured_paragraphs(raw, clean, extension):
     if extension in {".csv", ".tsv"}:
+        ensure_bounded_csv_limit()
         reader = csv.reader(raw.splitlines(keepends=True), strict=True,
                             delimiter="\t" if extension == ".tsv" else ",")
         next(reader, None)
@@ -947,6 +966,9 @@ def _read_source(path: Path, root: Path, source_id: str, guard: ExecutionGuard,
 
                 if not aux_blocked and not visible_blocked and visible_clean_parts:
                     clean = "\n".join(visible_clean_parts)
+            except BinaryDocumentError as error:
+                anomalies.append(f"corpus_binary_refusal: {error}")
+                integrity_blocked = True
             except Exception as error:
                 _inspect_channels(source_id, raw_channel + title_channel, findings)
                 anomalies.append(f"corpus_invalid_format: Malformed structured source ({type(error).__name__})")
@@ -1030,8 +1052,26 @@ def ingest_corpus_file(corpus_file: Path, execution_guard: ExecutionGuard, kills
     if path.name.startswith("."):
         raise ValueError("Hidden files are never ingested")
     if path.suffix.casefold() not in SUPPORTED_EXTENSIONS:
+        try:
+            with read_file(path) as handle:
+                head = handle.read(8192)
+        except OSError:
+            head = b""
+        binary_match = sniff_binary_magic(head, path.name)
+        if binary_match is not None:
+            kind, hint = binary_match
+            raise BinaryDocumentError(kind, hint, label=redact_secrets(path.name))
         message = f"Unsupported corpus file type: {redact_secrets(path.name)}"
         raise ValueError(" ".join([message, *unsupported_extension_hints([redact_secrets(path.name)])]))
+    try:
+        with read_file(path) as handle:
+            head = handle.read(8192)
+    except OSError:
+        head = b""
+    binary_match = sniff_binary_magic(head, path.name)
+    if binary_match is not None:
+        kind, hint = binary_match
+        raise BinaryDocumentError(kind, hint, label=redact_secrets(path.name))
     return ingest_corpus(path.parent, execution_guard, killswitch, audit, monitor,
                          checkpoint=checkpoint, only_file=path.name)
 
@@ -1089,6 +1129,11 @@ def ingest_corpus(corpus_dir: Path, execution_guard: ExecutionGuard, killswitch:
     if subscription_dir is not None:
         _scan_dir(sub_root, tier="subscription", private_only=True, prefix="subscription")
 
+    hints = list(unsupported_extension_hints(unsupported))
+    for source in sources:
+        for anomaly in source.anomalies:
+            if anomaly.startswith("corpus_binary_refusal: "):
+                hints.append(f"{source.rel_path}: {anomaly.removeprefix('corpus_binary_refusal: ')}")
     return CorpusIngestionReport(len(sources), clean, sanitized, quarantined, findings,
                                  anomalies, sources, unsupported, dict(skipped_extensions),
-                                 unsupported_extension_hints(unsupported))
+                                 list(dict.fromkeys(hints)))

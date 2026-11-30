@@ -15,6 +15,80 @@ from xml.etree import ElementTree
 from frontier.safety.discourse import canonical_line_map
 from frontier.safety.guardrails import inspect_data_integrity, inspect_mail_headers, parse_corpus_json
 
+CSV_FIELD_SIZE_LIMIT = 128 * 1024  # 128 KiB explicit bounded CSV cell cap
+_BINARY_SNIFF_BYTES = 8192
+_BINARY_CONVERT_HINT = (
+    "convert to plain text/Markdown first: pdftotext <file.pdf> <file.txt>, "
+    "uvx docling <file>, or uvx markitdown <file>."
+)
+_ZIP_MAGICS = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
+_BINARY_OFFICE_EXTS = frozenset({".docx", ".xlsx", ".pptx", ".zip", ".odt", ".ods"})
+
+
+def ensure_bounded_csv_limit() -> int:
+    """Ensure ``csv.field_size_limit`` is explicitly bounded to ``CSV_FIELD_SIZE_LIMIT``."""
+    if csv.field_size_limit() != CSV_FIELD_SIZE_LIMIT:
+        csv.field_size_limit(CSV_FIELD_SIZE_LIMIT)
+    return CSV_FIELD_SIZE_LIMIT
+
+
+ensure_bounded_csv_limit()
+
+
+class BinaryDocumentError(ValueError):
+    """Typed refusal for binary inputs (PDF, Office/ZIP archives, or NUL-byte blobs)."""
+
+    def __init__(self, kind: str, hint: str = _BINARY_CONVERT_HINT, *, label: str = ""):
+        self.kind = kind
+        self.hint = hint
+        self.label = label
+        target = f" '{label}'" if label else ""
+        super().__init__(f"Unsupported binary input{target} ({kind}): {hint}")
+
+
+def sniff_binary_magic(raw: bytes, filename: str = "") -> tuple[str, str] | None:
+    """Inspect magic bytes (and leading NULs) to detect unsupported binary files."""
+    head = raw[:_BINARY_SNIFF_BYTES]
+    if head.startswith(b"%PDF-"):
+        return (
+            "PDF (%PDF-)",
+            "convert PDF to text/Markdown first: pdftotext <file.pdf> <file.txt>, "
+            "uvx docling <file.pdf>, or uvx markitdown <file.pdf>.",
+        )
+    if head.startswith(_ZIP_MAGICS):
+        return (
+            "Office/ZIP archive (PK\\x03\\x04)",
+            "convert Office/ZIP document to text/Markdown first: "
+            "uvx docling <file> or uvx markitdown <file> (for PDFs use pdftotext).",
+        )
+    if b"\x00" in head:
+        return (
+            "binary NUL bytes (\\x00)",
+            _BINARY_CONVERT_HINT,
+        )
+    ext = Path(filename).suffix.casefold() if filename else ""
+    if ext == ".pdf":
+        return (
+            "PDF (.pdf)",
+            "convert PDF to text/Markdown first: pdftotext <file.pdf> <file.txt>, "
+            "uvx docling <file.pdf>, or uvx markitdown <file.pdf>.",
+        )
+    if ext in _BINARY_OFFICE_EXTS:
+        return (
+            f"Office/ZIP document ({ext})",
+            "convert Office/ZIP document to text/Markdown first: "
+            "uvx docling <file> or uvx markitdown <file> (for PDFs use pdftotext).",
+        )
+    return None
+
+
+def check_not_binary(raw: bytes, filename: str = "") -> None:
+    """Raise ``BinaryDocumentError`` with a 1-line conversion hint if ``raw`` is binary."""
+    match = sniff_binary_magic(raw, filename)
+    if match is not None:
+        kind, hint = match
+        raise BinaryDocumentError(kind, hint, label=Path(filename).name if filename else "")
+
 
 @dataclass
 class Channel:
@@ -671,6 +745,7 @@ def _mail_view(raw: bytes) -> DocumentView:
 
 
 def document_view(extension: str, raw: bytes, text: str) -> DocumentView:
+    check_not_binary(raw, f"source{extension}" if extension else "")
     if extension in {".html", ".htm"}:
         return _html_view(text)
     if extension == ".eml":
@@ -698,6 +773,7 @@ def document_view(extension: str, raw: bytes, text: str) -> DocumentView:
                     visible_parts.append(val.strip().replace("\\n", " ").replace("\\,", ","))
         return DocumentView("\n".join(visible_parts), channels)
     if extension in {".csv", ".tsv"}:
+        ensure_bounded_csv_limit()
         delimiter = "\t" if extension == ".tsv" else ","
         rows = csv.reader(io.StringIO(text, newline=""), strict=True, delimiter=delimiter)
         channels = []

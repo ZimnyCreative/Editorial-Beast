@@ -2094,14 +2094,25 @@ class CliWiringTests(_TempCase):
         dirs = []
         for name in ("state", "output", "traces"):
             dirs += [f"--{name}-dir", self.root / name]
-        environment = {key: value for key, value in os.environ.items() if not key.startswith("FRONTIER_")}
+        environment = {
+            key: value for key, value in os.environ.items()
+            if not key.startswith("FRONTIER_") and key not in {"GEMINI_API_KEY", "GEMINI_API_KEY_FILE"}
+        }
         with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(cli_mod, "FrontierPipeline") as fake:
             fake.return_value.run.return_value = outcome
+            # M18 WS-1: Unconfigured ask/run fails fast (exit 2) rather than silently falling back to mock.
             for command in (["ask", "Library fine amnesty"], ["run"]):
-                with self.subTest(command=command[0]):
+                with self.subTest(command=command[0], mode="cold-start"):
+                    code, out, err = _cli(*command, *dirs)
+                    self.assertEqual(code, 2, err)
+                    self.assertEqual(out, "")
+                    self.assertIn("python3 -m frontier proof", err)
+                    self.assertIn("--backend replay", err)
+            # Explicit --backend mock without --corpus still announces the default sample corpus on stderr.
+            for command in (["ask", "Library fine amnesty", "--backend", "mock"], ["run", "--backend", "mock"]):
+                with self.subTest(command=command[0], mode="explicit-mock"):
                     code, out, err = _cli(*command, *dirs)
                     self.assertEqual(code, 0, err)
-                    self.assertIn("frontier: note: using default mock backend", err)
                     self.assertIn("frontier: note: using default sample corpus examples/corpus", err)
                     self.assertNotIn("note:", out)
             code, _, err = _cli("ask", "Library fine amnesty", "--backend", "mock", "--corpus", CORPUS, *dirs)

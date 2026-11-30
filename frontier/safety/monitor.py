@@ -1,5 +1,6 @@
 """Atomic local status snapshots and a loopback-only operator dashboard."""
 
+import errno
 import hmac
 import secrets
 import threading
@@ -280,11 +281,25 @@ poll();
 
 
 class MonitorServer:
-    def __init__(self, monitor: LiveMonitor, port: int = 0):
+    def __init__(self, monitor: LiveMonitor, port: int = 0, *, fallback_to_ephemeral: bool = True):
         self.monitor = monitor
         self.operator_token = secrets.token_urlsafe(24)
-        self._server = ThreadingHTTPServer(("127.0.0.1", port), self._handler())
+        self.requested_port = port
+        self.fallback_used = False
+        handler = self._handler()
+        try:
+            self._server = ThreadingHTTPServer(("127.0.0.1", port), handler)
+        except OSError as exc:
+            if fallback_to_ephemeral and port != 0 and exc.errno == errno.EADDRINUSE:
+                self._server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+                self.fallback_used = True
+            else:
+                raise
         self._thread: threading.Thread | None = None
+
+    @property
+    def port(self) -> int:
+        return int(self._server.server_port)
 
     @property
     def url(self) -> str:

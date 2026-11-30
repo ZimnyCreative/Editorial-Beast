@@ -427,7 +427,7 @@ def _start_kill_socket_watcher(
 
 
 class _Cancellation:
-    def __init__(self):
+    def __init__(self, deadline: float | None = None):
         self._lock = threading.Lock()
         self._kill_check_cond = threading.Condition(self._lock)
         self._active_kill_checks = 0
@@ -438,8 +438,44 @@ class _Cancellation:
         self._socket_closed = False
         self._watcher_trip: tuple[str, str, str] | None = None
         self._kill_check: tuple[KillSwitch, int] | None = None
+        self._deadline: float | None = deadline
         self.dispatched = False
         self.dispatch_started_ns: int | None = None
+
+    def set_deadline(self, deadline: float | None) -> None:
+        if deadline is None:
+            return
+        with self._lock:
+            if self._deadline is None or deadline < self._deadline:
+                self._deadline = float(deadline)
+
+    def remaining_timeout(self, fallback: float | None = None) -> float | None:
+        with self._lock:
+            deadline = self._deadline
+        if deadline is None:
+            return fallback
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Request monotonic wall-clock deadline exceeded")
+        if isinstance(fallback, (int, float)) and fallback > 0:
+            return min(remaining, float(fallback))
+        return remaining
+
+    def apply_deadline(
+        self, sock: socket.socket | None = None, *, fallback: float | None = None,
+    ) -> float | None:
+        remaining = self.remaining_timeout(fallback)
+        target = sock
+        if target is None:
+            with self._lock:
+                target = self._socket
+        if target is not None and remaining is not None:
+            try:
+                target.settimeout(remaining)
+            except OSError:
+                if self.cancelled:
+                    raise OSError("Request was cancelled") from None
+        return remaining
 
     def set_kill_check(self, killswitch: KillSwitch, checkpoint: int) -> None:
         with self._lock:
@@ -501,24 +537,56 @@ class _Cancellation:
                 raise OSError("Request was cancelled")
             self._socket = sock
 
+    def _resolve_addresses(self, address, fallback: float | None):
+        rem = self.remaining_timeout(fallback)
+        if self._deadline is None:
+            return socket.getaddrinfo(*address, type=socket.SOCK_STREAM)
+        # Bound DNS resolution to the remaining monotonic wall-clock budget.
+        resolved_q: Queue = Queue(maxsize=1)
+
+        def _lookup():
+            try:
+                resolved_q.put((True, socket.getaddrinfo(*address, type=socket.SOCK_STREAM)))
+            except BaseException as exc:
+                resolved_q.put((False, exc))
+
+        t = threading.Thread(target=_lookup, name="frontier-dns-lookup", daemon=True)
+        t.start()
+        try:
+            ok, value = resolved_q.get(timeout=rem)
+        except Empty:
+            raise TimeoutError("DNS resolution exceeded monotonic wall-clock deadline") from None
+        self.remaining_timeout()
+        if not ok:
+            raise value
+        return value
+
     def connect(self, address, timeout, source_address):
+        if isinstance(timeout, (int, float)) and timeout > 0:
+            self.set_deadline(time.monotonic() + float(timeout))
+        fallback = timeout if isinstance(timeout, (int, float)) else None
+        # Fail fast pre-connect if deadline is already exhausted before DNS/TCP.
+        self.remaining_timeout(fallback)
         last_error = None
-        for family, sock_type, proto, _, target in socket.getaddrinfo(
-            *address, type=socket.SOCK_STREAM,
-        ):
+        for family, sock_type, proto, _, target in self._resolve_addresses(address, fallback):
             if self.cancelled:
                 raise OSError("Request was cancelled")
+            rem = self.remaining_timeout(fallback)
             sock = socket.socket(family, sock_type, proto)
             try:
                 self.attach(sock)
-                sock.settimeout(timeout)
+                sock.settimeout(rem)
                 if source_address:
                     sock.bind(source_address)
                 sock.connect(target)
+                self.remaining_timeout()
                 return sock
             except OSError as error:
                 last_error = error
                 sock.close()
+                if isinstance(error, TimeoutError):
+                    # Check whether wall-clock budget is exhausted across remaining addresses.
+                    self.remaining_timeout()
         raise last_error or OSError("Destination resolved to no usable addresses")
 
     def begin_dispatch(self) -> bool:
@@ -592,6 +660,7 @@ class _DispatchTracking:
         if self.sock is None and self.auto_open:
             self.connect()
         self.cancellation.check_before_dispatch()
+        self.cancellation.apply_deadline(self.sock, fallback=getattr(self, "timeout", None))
         first = self.cancellation.begin_dispatch()
         super().send(data)
         if first:
@@ -635,27 +704,126 @@ class _HttpsTransport(HTTPSHandler):
                     self.sock, server_hostname=self.host, do_handshake_on_connect=False,
                 )
                 cancellation.attach(self.sock)
+                cancellation.apply_deadline(self.sock, fallback=getattr(self, "timeout", None))
                 self.sock.do_handshake()
+                cancellation.remaining_timeout()
 
         return self.do_open(Connection, request, context=self._context)
 
 
+def _read_response_bounded(
+    response,
+    max_bytes: int,
+    cancellation: _Cancellation,
+    *,
+    size_error: str,
+    error_cls=GeminiApiError,
+) -> bytes:
+    """Read HTTP body incrementally while enforcing both byte cap and monotonic deadline (anti-slowloris)."""
+    if hasattr(response, "read1"):
+        read_chunk = response.read1
+    elif isinstance(response, HTTPError) and hasattr(getattr(response, "fp", None), "read1"):
+        read_chunk = response.fp.read1
+    else:
+        read_chunk = response.read
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        if cancellation.cancelled:
+            raise OSError("Request was cancelled")
+        cancellation.apply_deadline()
+        want = min(65536, max_bytes + 1 - total)
+        chunk = read_chunk(want)
+        # Re-check wall-clock budget after EVERY read (including delayed EOF).
+        cancellation.remaining_timeout()
+        if not chunk:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+        if total > max_bytes:
+            raise error_cls(size_error)
+    if cancellation.cancelled:
+        raise OSError("Request was cancelled")
+    cancellation.remaining_timeout()
+    return b"".join(chunks)
+
+
+def _open_with_deadline(opener, request, timeout: float | None, cancellation: _Cancellation):
+    """Run ``opener.open`` bounded by ``cancellation``'s monotonic wall-clock deadline (connect + TLS + headers)."""
+    rem = cancellation.remaining_timeout(timeout)
+    if cancellation._deadline is None:
+        return opener.open(request, timeout=rem)
+    open_q: Queue = Queue(maxsize=1)
+    abandoned = threading.Event()
+
+    def _do_open():
+        try:
+            resp = opener.open(request, timeout=rem)
+        except BaseException as exc:
+            open_q.put((False, exc))
+            return
+        if abandoned.is_set():
+            try:
+                resp.close()
+            except Exception:
+                pass
+            return
+        open_q.put((True, resp))
+
+    t = threading.Thread(target=_do_open, name="frontier-http-open", daemon=True)
+    t.start()
+    try:
+        ok, value = open_q.get(timeout=rem)
+    except Empty:
+        abandoned.set()
+        cancellation.seal()
+        raise TimeoutError("HTTP connect/header read exceeded monotonic wall-clock deadline") from None
+    try:
+        cancellation.remaining_timeout()
+    except TimeoutError:
+        if ok:
+            try:
+                value.close()
+            except Exception:
+                pass
+        raise
+    if not ok:
+        raise value
+    return value
+
+
 def _urllib_transport(url: str, body: bytes, headers: dict, timeout: float,
                       cancellation: _Cancellation) -> bytes:
+    if isinstance(timeout, (int, float)) and timeout > 0:
+        cancellation.set_deadline(time.monotonic() + float(timeout))
+    effective_timeout = cancellation.remaining_timeout(timeout)
     handler = (_HttpsTransport(cancellation) if url.startswith("https://")
                else _HttpTransport(cancellation))
     opener = build_opener(ProxyHandler({}), _NoRedirects(), handler)
     request = Request(url, data=body, headers=headers, method="POST")
     try:
-        with opener.open(request, timeout=timeout) as response:
-            body = response.read(_MAX_RESPONSE_BYTES + 1)
+        with _open_with_deadline(opener, request, effective_timeout, cancellation) as response:
+            # Verify HTTP status/header read finished within the monotonic deadline.
+            cancellation.apply_deadline()
+            body = _read_response_bounded(
+                response,
+                _MAX_RESPONSE_BYTES,
+                cancellation,
+                size_error="Gemini API response exceeds the local size limit",
+                error_cls=GeminiApiError,
+            )
     except HTTPError as error:
+        cancellation.remaining_timeout()
         metadata = None
         with error:
             if error.code in _UNBILLED_REJECT_STATUS:
-                error_body = error.read(_MAX_RESPONSE_BYTES + 1)
-                if len(error_body) > _MAX_RESPONSE_BYTES:
-                    raise GeminiApiError("Gemini error response exceeds the local size limit")
+                error_body = _read_response_bounded(
+                    error,
+                    _MAX_RESPONSE_BYTES,
+                    cancellation,
+                    size_error="Gemini error response exceeds the local size limit",
+                    error_cls=GeminiApiError,
+                )
                 try:
                     details = strict_json(error_body)
                 except (ValueError, RecursionError):
@@ -663,8 +831,6 @@ def _urllib_transport(url: str, body: bytes, headers: dict, timeout: float,
                 if isinstance(details, dict):
                     metadata = details.get("usageMetadata")
         raise _GeminiHTTPError(error.code, metadata) from None
-    if len(body) > _MAX_RESPONSE_BYTES:
-        raise GeminiApiError("Gemini API response exceeds the local size limit")
     return body
 
 
@@ -811,6 +977,7 @@ class GeminiApiBackend(LLMBackend):
             timeout = self.config.step_timeout_sec if timeout_sec is None else max(0.01, float(timeout_sec))
             end_deadline = start + timeout
 
+        cancellation.set_deadline(end_deadline)
         cancellation.set_kill_check(self.killswitch, checkpoint)
 
         def request_worker():
@@ -1434,7 +1601,9 @@ class OpenAICompatibleBackend(LLMBackend):
                     {"backend": self.backend, "host": host, "in_flight": True},
                 )
 
-            cancellation = _Cancellation()
+            started = time.monotonic()
+            deadline = started + self.config.step_timeout_sec
+            cancellation = _Cancellation(deadline=deadline)
             cancellation.set_kill_check(self.killswitch, checkpoint)
             opener = build_opener(
                 ProxyHandler({}), _NoRedirects(),
@@ -1442,15 +1611,20 @@ class OpenAICompatibleBackend(LLMBackend):
             )
             http_req = Request(self.url, data=encoded, headers=headers, method="POST")
             result_q: Queue = Queue(maxsize=1)
-            started = time.monotonic()
 
             def worker():
                 try:
                     cancellation.check_before_dispatch()
-                    with opener.open(http_req, timeout=self.config.step_timeout_sec) as response:
-                        raw = response.read(_MAX_RESPONSE_BYTES + 1)
-                    if len(raw) > _MAX_RESPONSE_BYTES:
-                        raise RuntimeError("Local OpenAI-compatible response exceeded 8 MiB limit")
+                    rem = cancellation.remaining_timeout(self.config.step_timeout_sec)
+                    with _open_with_deadline(opener, http_req, rem, cancellation) as response:
+                        cancellation.apply_deadline()
+                        raw = _read_response_bounded(
+                            response,
+                            _MAX_RESPONSE_BYTES,
+                            cancellation,
+                            size_error="Local OpenAI-compatible response exceeded 8 MiB limit",
+                            error_cls=RuntimeError,
+                        )
                     result_q.put(("ok", strict_json(raw)))
                 except HTTPError as error:
                     result_q.put(("error", RuntimeError(f"{self.backend} HTTP {error.code}")))
@@ -1469,7 +1643,6 @@ class OpenAICompatibleBackend(LLMBackend):
                 )
                 thread = threading.Thread(target=worker, daemon=True)
                 thread.start()
-                deadline = started + self.config.step_timeout_sec
                 while True:
                     _assert_alive_settled(
                         self.killswitch, request.stage, f"{self.backend} response", checkpoint,

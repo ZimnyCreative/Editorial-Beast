@@ -1813,6 +1813,95 @@ class TestQuantG6Regressions(unittest.TestCase):
             self.assertFalse(rep_up["ok"])
             self.assertIn("UNIT_MISMATCH", [f["kind"] for f in rep_up["findings"]])
 
+    def test_r12_all_five_regressions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            d_w = t / "d_w.md"
+            d_w.write_text("Grid battery power rating was 250 W in Q3 [S001].\n", encoding="utf-8")
+            d_w_unc = t / "d_w_unc.md"
+            d_w_unc.write_text("Grid battery power rating was 250 W in Q3.\n", encoding="utf-8")
+            r_base = t / "r_base"
+            r_base.mkdir()
+            (r_base / "g.md").write_text("# Grid Spec\n\nGrid battery power rating was 250 W in Q3.\n", encoding="utf-8")
+            l_w = t / "w.lock"
+            self.assertEqual(run_redline(d_w, receipts_dir=r_base, lock_path=l_w, strict=True)["locked_claims_count"], 1)
+
+            # R12 P1 #1: 'amended from 250 W to 250 Wh' rejected by cited redline, uncited redline, and recheck
+            r_am = t / "r_am"
+            r_am.mkdir()
+            (r_am / "g.md").write_text(
+                "# Grid Spec\n\nGrid battery power rating was amended from 250 W to 250 Wh in Q3.\n",
+                encoding="utf-8",
+            )
+            self.assertFalse(run_redline(d_w, receipts_dir=r_am, strict=True)["ok"])
+            self.assertFalse(run_redline(d_w_unc, receipts_dir=r_am, strict=True)["ok"])
+            self.assertEqual(run_recheck(l_w, r_am)["claims"][0]["status"], "MAGNITUDE_DRIFT")
+
+            # R12 P1 #2: Separate JSON fields / CSV rows ending in 'approx.' are NEVER stitched across records
+            r_jf = t / "r_jf"
+            r_jf.mkdir()
+            (r_jf / "s.json").write_text(
+                '{"checkout_note": "Checkout throughput budget remained stable approx.", '
+                '"search_service": "142 ms recorded for search_service."}\n',
+                encoding="utf-8",
+            )
+            d_jf = t / "d_jf.md"
+            d_jf.write_text("Checkout throughput budget measured 142 ms.\n", encoding="utf-8")
+            rep_jf = run_redline(d_jf, receipts_dir=r_jf, strict=True)
+            self.assertEqual(rep_jf["locked_claims_count"], 0)
+
+            r_cf = t / "r_cf"
+            r_cf.mkdir()
+            (r_cf / "s.csv").write_text(
+                'service,summary\ncheckout,"Checkout throughput budget remained stable approx."\n'
+                'search,"142 ms recorded for search_service."\n',
+                encoding="utf-8",
+            )
+            rep_cf = run_redline(d_jf, receipts_dir=r_cf, strict=True)
+            self.assertEqual(rep_cf["locked_claims_count"], 0)
+
+            # R12 P1 #3: Separate-sentence correction overrides earlier exact match in both cited & uncited redline
+            r_sep = t / "r_sep"
+            r_sep.mkdir()
+            (r_sep / "g.md").write_text(
+                "# Grid Spec\n\nGrid battery power rating was 250 W in Q3. "
+                "Grid battery power rating was corrected to 500 W in Q3.\n",
+                encoding="utf-8",
+            )
+            rep_sep_c = run_redline(d_w, receipts_dir=r_sep, strict=True)
+            self.assertFalse(rep_sep_c["ok"])
+            self.assertIn("NUMERIC_DRIFT", [f["kind"] for f in rep_sep_c["findings"]])
+            rep_sep_u = run_redline(d_w_unc, receipts_dir=r_sep, strict=True)
+            self.assertFalse(rep_sep_u["ok"])
+            self.assertIn("NUMERIC_DRIFT", [f["kind"] for f in rep_sep_u["findings"]])
+
+            # R12 P1 #4: Sole receipt with Q2 revision or negated revision does NOT seal Q3 250 W claim
+            for idx_sole, sole_sent in enumerate(
+                (
+                    "Grid battery power rating was revised from 250 W to 500 W in Q2.",
+                    "Grid battery power rating was not revised from 250 W to 500 W in Q3.",
+                )
+            ):
+                r_sole = t / f"r_sole_{idx_sole}"
+                r_sole.mkdir()
+                (r_sole / "g.md").write_text(f"# Grid Spec\n\n{sole_sent}\n", encoding="utf-8")
+                rep_sole = run_redline(d_w, receipts_dir=r_sole, strict=True)
+                self.assertEqual(rep_sole["locked_claims_count"], 0, sole_sent)
+
+            # R12 P2 #5: Cited non-PE unit mismatch ('142 ms' vs 'revised from 142 ms to 2 minutes') reports actual unit 'minute'
+            r_min = t / "r_min"
+            r_min.mkdir()
+            (r_min / "m.md").write_text(
+                "# Latency Log\n\nCheckout p99 latency was revised from 142 ms to 2 minutes in Q3.\n",
+                encoding="utf-8",
+            )
+            d_min = t / "d_min.md"
+            d_min.write_text("Checkout p99 latency was 142 ms in Q3 [S001].\n", encoding="utf-8")
+            rep_min = run_redline(d_min, receipts_dir=r_min, strict=True)
+            self.assertFalse(rep_min["ok"])
+            self.assertEqual(rep_min["findings"][0]["kind"], "UNIT_MISMATCH")
+            self.assertEqual(rep_min["findings"][0]["details"]["source_unit"], "minute")
+
 
 if __name__ == "__main__":
     unittest.main()

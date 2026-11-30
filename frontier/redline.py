@@ -244,8 +244,12 @@ _REV_QUALIFIER = (
     r"(?:(?:approximately|approx\.?|about|roughly|nearly|around|almost|over|under|"
     r"at\s+least|at\s+most|more\s+than|less\s+than)\s+)?"
 )
+_REV_VERB_EXPR = (
+    r"(?:revised|updated|corrected|adjusted|changed|restated|amended|"
+    r"revises|updates|corrects|adjusts|changes|restates|amends)"
+)
 _REVISION_FROM_TO_RE = re.compile(
-    r"\b(?:revised|updated|corrected|adjusted|changed|restated)\b[^.;!?\n]{0,48}?\bfrom\s+"
+    r"\b" + _REV_VERB_EXPR + r"\b[^.;!?\n]{0,48}?\bfrom\s+"
     + _REV_QUALIFIER
     + r"(?P<old>" + _REV_NUM_EXPR + r")\s+"
     r"to\s+"
@@ -254,7 +258,7 @@ _REVISION_FROM_TO_RE = re.compile(
     re.I,
 )
 _REVISION_TO_FROM_RE = re.compile(
-    r"\b(?:revised|updated|corrected|adjusted|changed|restated)\b[^.;!?\n]{0,48}?\bto\s+"
+    r"\b" + _REV_VERB_EXPR + r"\b[^.;!?\n]{0,48}?\bto\s+"
     + _REV_QUALIFIER
     + r"(?P<new>" + _REV_NUM_EXPR + r")\s+"
     r"from\s+"
@@ -268,8 +272,8 @@ _STAT_METHOD_RE = re.compile(
     re.I,
 )
 _ANY_REVISION_CUE_RE = re.compile(
-    r"\b(?:revis(?:e|es|ed|ion|ions)|correct(?:s|ed|ion|ions)|restat(?:es|ed|ement|ements)|"
-    r"updat(?:e|es|ed)|adjust(?:s|ed|ment|ments)|chang(?:e|es|ed|ing)|amend(?:s|ed|ing|ment|ments)|"
+    r"\b(?:revis(?:e|es|ed|ing|ion|ions)|correct(?:s|ed|ing|ion|ions)|restat(?:es|ed|ing|ement|ements)|"
+    r"updat(?:e|es|ed|ing)|adjust(?:s|ed|ing|ment|ments)|chang(?:e|es|ed|ing)|amend(?:s|ed|ing|ment|ments)|"
     r"previously|earlier|originally|formerly|instead\s+of)\b",
     re.I,
 )
@@ -1208,15 +1212,29 @@ def _all_source_quotes(sources: list[CorpusSource]) -> list[tuple[CorpusSource, 
 
     rows: list[tuple[CorpusSource, VerifiedQuote]] = []
     for src in sources:
+        is_structured = Path(src.rel_path).suffix.casefold() in _STRUCTURED_SOURCE_EXTS
         for q in src.quotes:
             if not (q.quotable and q.text.strip()):
                 continue
+            can_merge = False
             if (
                 rows
                 and rows[-1][0].source_id == src.source_id
                 and rows[-1][1].line_end in (q.line_start, q.line_start - 1)
                 and _ABBREV_SPLIT_END_RE.search(rows[-1][1].text.rstrip())
             ):
+                prev_text = rows[-1][1].text.rstrip()
+                next_text = q.text.lstrip()
+                merged_space = f"{prev_text} {next_text}"
+                if merged_space in src.clean_text:
+                    can_merge = True
+                elif (
+                    not is_structured
+                    and rows[-1][1].line_end + 1 == q.line_start
+                    and f"{prev_text}\n{next_text}" in src.clean_text
+                ):
+                    can_merge = True
+            if can_merge:
                 prev_src, prev_q = rows[-1]
                 rows[-1] = (
                     prev_src,
@@ -1770,24 +1788,33 @@ def _check_superseded_in_passage(
     sent_subject_words: set[str],
     num_is_pe: bool,
     sent_clause: str = "",
+    require_same_clause_as_exact: bool = True,
 ) -> tuple[str | None, str | ExtractedNumber | None]:
-    """Detect when matched ``exact_hits`` in ``vq_norm_q`` is actually superseded by a same-clause revision.
-
-    Returns ``(kind, payload)`` where ``kind`` is one of:
-    - ``"SUPPRESSED"`` with suppression token ``str``
-    - ``"UNIT_INCOMPAT"`` with target ``ExtractedNumber``
-    - ``"SAME_UNIT_DRIFT"`` with new target ``ExtractedNumber``
-    - ``None`` when ``exact_hits`` is not superseded.
-    """
-    if not exact_hits or not _ANY_REVISION_CUE_RE.search(vq_norm_q):
+    """Detect when ``num`` is superseded by an in-scope same-subject explicit revision in ``vq_norm_q``."""
+    if (require_same_clause_as_exact and not exact_hits) or not _ANY_REVISION_CUE_RE.search(vq_norm_q):
         return None, None
     vq_q_pieces = _scope_pieces(vq_norm_q)
-    ex_clauses = {vq_q_pieces[_piece_at(vq_q_pieces, ex.span[0])][3] for ex in exact_hits}
+    ex_clauses = (
+        {vq_q_pieces[_piece_at(vq_q_pieces, ex.span[0])][3] for ex in exact_hits}
+        if require_same_clause_as_exact
+        else {p[3] for p in vq_q_pieces}
+    )
+    draft_is_fc = bool(
+        sent_clause and _FORECAST_TERM_RE.search(_strip_prepositional_forecasts(sent_clause))
+    )
+
+    def _fc_mismatch(text: str, pos: int) -> bool:
+        if not sent_clause:
+            return False
+        sub = _extract_subject_subclause(text, pos)
+        cand_fc = bool(_FORECAST_TERM_RE.search(_strip_prepositional_forecasts(sub, require_following_verb=True)))
+        return cand_fc != draft_is_fc
+
     for s_tok, s_pos in _find_suppression_matches(vq_norm_q):
         s_piece = vq_q_pieces[_piece_at(vq_q_pieces, s_pos)]
         if s_piece[3] not in ex_clauses:
             continue
-        if _is_negated_or_hypothetical(vq_norm_q, s_pos):
+        if _is_negated_or_hypothetical(vq_norm_q, s_pos) or _fc_mismatch(vq_norm_q, s_pos):
             continue
         if not _same_subject_series(sent_subject_words, vq_norm_q, s_pos):
             continue
@@ -1798,7 +1825,9 @@ def _check_superseded_in_passage(
         before_s = vq_norm_q[s_piece[0] : s_pos]
         if _PRIOR_REPORTED_AS_RE.search(before_s):
             continue
-        if _EXPLICIT_REV_TO_RE.search(before_s) or re.search(r"\b(?:to|with|as)\s*$", before_s, re.I):
+        if _EXPLICIT_REV_TO_RE.search(before_s) or (
+            require_same_clause_as_exact and re.search(r"\b(?:to|with|as)\s*$", before_s, re.I)
+        ):
             return "SUPPRESSED", s_tok
 
     rev_q_text = _strip_stat_method_phrases(vq_norm_q)
@@ -1809,7 +1838,7 @@ def _check_superseded_in_passage(
                 continue
             if rev_q_pieces[_piece_at(rev_q_pieces, rm.start())][3] not in ex_clauses:
                 continue
-            if _is_negated_or_hypothetical(rev_q_text, rm.start()):
+            if _is_negated_or_hypothetical(rev_q_text, rm.start()) or _fc_mismatch(rev_q_text, rm.start()):
                 continue
             if not _same_subject_series(sent_subject_words, rev_q_text, rm.start()):
                 continue
@@ -1840,7 +1869,7 @@ def _check_superseded_in_passage(
     for cand_sn in all_src_nums:
         if vq_q_pieces[_piece_at(vq_q_pieces, cand_sn.span[0])][3] not in ex_clauses:
             continue
-        if _is_negated_or_hypothetical(vq_norm_q, cand_sn.span[0]):
+        if _is_negated_or_hypothetical(vq_norm_q, cand_sn.span[0]) or _fc_mismatch(vq_norm_q, cand_sn.span[0]):
             continue
         if not _same_subject_series(sent_subject_words, vq_norm_q, cand_sn.span[0]):
             continue
@@ -2125,7 +2154,28 @@ def _check_numeric_alignment(
                                 continue
                             if sn.unit == "count" and sn.value == num.value:
                                 exact_hits.append(sn)
-                    if exact_hits and len(shared) >= 2:
+                    draft_has_rev_cue = bool(_ANY_REVISION_CUE_RE.search(norm_sent))
+                    has_rev_in_vq = (not draft_has_rev_cue) and bool(_ANY_REVISION_CUE_RE.search(vq_norm_q))
+                    if has_rev_in_vq and exact_hits:
+                        had_exact_before = True
+                        exact_hits = [
+                            ex
+                            for ex in exact_hits
+                            if not _is_negated_or_hypothetical(vq_norm_q, ex.span[0])
+                            and _same_reporting_scope(
+                                sent_clause, vq_norm_q, matched_num_span=ex.span, passage_is_normalized=True
+                            )
+                        ]
+                        if had_exact_before and not exact_hits:
+                            src_nums = [
+                                sn_keep
+                                for sn_keep in src_nums
+                                if not _is_negated_or_hypothetical(vq_norm_q, sn_keep.span[0])
+                                and _same_reporting_scope(
+                                    sent_clause, vq_norm_q, matched_num_span=sn_keep.span, passage_is_normalized=True
+                                )
+                            ]
+                    if exact_hits and len(shared) >= 2 and has_rev_in_vq:
                         sup_kind, sup_payload = _check_superseded_in_passage(
                             num,
                             vq_norm_q,
@@ -2135,18 +2185,16 @@ def _check_numeric_alignment(
                             sent_subject_words,
                             num_is_pe,
                             sent_clause=sent_clause,
+                            require_same_clause_as_exact=True,
                         )
                         if sup_kind == "SUPPRESSED" and isinstance(sup_payload, str):
                             exact_hits = []
+                            src_nums = []
                             cited_suppressed.append((scores[idx], src, vq, sup_payload, shared))
                         elif sup_kind == "UNIT_INCOMPAT" and isinstance(sup_payload, ExtractedNumber):
                             exact_hits = []
-                            if num_is_pe and normalize_power_energy_unit(sup_payload.unit) is not None:
-                                cited_pe_mismatch.append((scores[idx], src, vq, sup_payload, shared))
-                            else:
-                                cited_currency_mismatch.append(
-                                    (scores[idx], src, vq, sup_payload, f"(revised to {sup_payload.unit})", shared)
-                                )
+                            src_nums = []
+                            cited_pe_mismatch.append((scores[idx], src, vq, sup_payload, shared))
                         elif sup_kind == "SAME_UNIT_DRIFT" and isinstance(sup_payload, ExtractedNumber):
                             exact_hits = []
                             src_nums = [sup_payload]
@@ -2157,6 +2205,49 @@ def _check_numeric_alignment(
                         cited_exact.append((scores[idx], src, vq, exact_hits[0], shared))
                     elif src_nums and scores[idx] > 0.0 and len(shared) >= 2:
                         cited_qualifying.append((scores[idx], src, vq, src_nums, shared))
+
+                if cited_exact and not _ANY_REVISION_CUE_RE.search(norm_sent):
+                    cited_exact.sort(key=lambda item: (item[0], len(item[4])), reverse=True)
+                    best_ex_src_id = cited_exact[0][1].source_id
+                    for idx_o, (src_o, vq_o) in enumerate(quote_pool):
+                        if src_o.source_id != best_ex_src_id:
+                            continue
+                        shared_o = _non_digit_context_tokens(set(q_tokens) & set(docs_tokens[idx_o]))
+                        if len(shared_o) < 2:
+                            continue
+                        vq_o_norm = _normalize_quotes(vq_o.text)
+                        if not _ANY_REVISION_CUE_RE.search(vq_o_norm):
+                            continue
+                        hdr_o = _governing_scale_header(
+                            source_scale_headers.get(src_o.source_id, []),
+                            vq_o.line_start,
+                            source_table_boundaries.get(src_o.source_id, []),
+                        )
+                        ov_kind, ov_payload = _check_superseded_in_passage(
+                            num,
+                            vq_o_norm,
+                            [],
+                            docs_filtered_nums[idx_o],
+                            hdr_o,
+                            sent_subject_words,
+                            num_is_pe,
+                            sent_clause=sent_clause,
+                            require_same_clause_as_exact=False,
+                        )
+                        if ov_kind == "SAME_UNIT_DRIFT" and isinstance(ov_payload, ExtractedNumber):
+                            cited_exact = []
+                            cited_qualifying.insert(0, (scores[idx_o] + 100.0, src_o, vq_o, [ov_payload], shared_o))
+                            break
+                        if ov_kind == "UNIT_INCOMPAT" and isinstance(ov_payload, ExtractedNumber):
+                            cited_exact = []
+                            cited_qualifying = []
+                            cited_pe_mismatch.insert(0, (scores[idx_o] + 100.0, src_o, vq_o, ov_payload, shared_o))
+                            break
+                        if ov_kind == "SUPPRESSED" and isinstance(ov_payload, str):
+                            cited_exact = []
+                            cited_qualifying = []
+                            cited_suppressed.insert(0, (scores[idx_o] + 100.0, src_o, vq_o, ov_payload, shared_o))
+                            break
 
                 if cited_exact and cited_qualifying:
                     cited_exact.sort(key=lambda item: (item[0], len(item[4])), reverse=True)
@@ -2212,34 +2303,57 @@ def _check_numeric_alignment(
                 elif cited_pe_mismatch:
                     cited_pe_mismatch.sort(key=lambda item: (item[0], len(item[4])), reverse=True)
                     _, _, top_vq, top_sn, _ = cited_pe_mismatch[0]
-                    d_dim = normalize_power_energy_unit(num.unit)[0]  # type: ignore[index]
-                    s_dim = normalize_power_energy_unit(top_sn.unit)[0]  # type: ignore[index]
+                    d_pe_c = normalize_power_energy_unit(num.unit)
+                    s_pe_c = normalize_power_energy_unit(top_sn.unit)
+                    if d_pe_c is not None and s_pe_c is not None:
+                        d_dim, s_dim = d_pe_c[0], s_pe_c[0]
+                        c_msg = (
+                            f"Power-vs-energy unit mismatch: draft states '{num.raw}' ({d_dim}) "
+                            f"against [{top_vq.source_id}:L{top_vq.line_start}] '{top_sn.raw}' ({s_dim})."
+                        )
+                        c_sugg = (
+                            f"Match the source's physical dimension ({s_dim}, {top_sn.unit}) "
+                            f'from [{top_vq.source_id}:L{top_vq.line_start}].'
+                        )
+                        c_det: dict[str, Any] = {
+                            "code": POWER_ENERGY_UNIT_MISMATCH,
+                            "draft_raw": num.raw,
+                            "draft_unit": num.unit,
+                            "draft_dimension": d_dim,
+                            "source_raw": top_sn.raw,
+                            "source_unit": top_sn.unit,
+                            "source_dimension": s_dim,
+                            "source_id": top_vq.source_id,
+                            "source_sha256": top_vq.source_sha256,
+                            "line_start": top_vq.line_start,
+                        }
+                    else:
+                        c_msg = (
+                            f"Unit mismatch: draft states '{num.raw}' ({num.unit}) "
+                            f"against [{top_vq.source_id}:L{top_vq.line_start}] '{top_sn.raw}' ({top_sn.unit})."
+                        )
+                        c_sugg = (
+                            f"Match the source's unit ({top_sn.unit}) "
+                            f'from [{top_vq.source_id}:L{top_vq.line_start}].'
+                        )
+                        c_det = {
+                            "draft_raw": num.raw,
+                            "draft_unit": num.unit,
+                            "source_raw": top_sn.raw,
+                            "source_unit": top_sn.unit,
+                            "source_id": top_vq.source_id,
+                            "source_sha256": top_vq.source_sha256,
+                            "line_start": top_vq.line_start,
+                        }
                     findings.append(
                         Finding(
                             kind="UNIT_MISMATCH",
                             severity="high",
                             line_no=sent.line_no,
                             excerpt=sent.text,
-                            message=(
-                                f"Power-vs-energy unit mismatch: draft states '{num.raw}' ({d_dim}) "
-                                f"against [{top_vq.source_id}:L{top_vq.line_start}] '{top_sn.raw}' ({s_dim})."
-                            ),
-                            suggestion=(
-                                f"Match the source's physical dimension ({s_dim}, {top_sn.unit}) "
-                                f'from [{top_vq.source_id}:L{top_vq.line_start}].'
-                            ),
-                            details={
-                                "code": POWER_ENERGY_UNIT_MISMATCH,
-                                "draft_raw": num.raw,
-                                "draft_unit": num.unit,
-                                "draft_dimension": d_dim,
-                                "source_raw": top_sn.raw,
-                                "source_unit": top_sn.unit,
-                                "source_dimension": s_dim,
-                                "source_id": top_vq.source_id,
-                                "source_sha256": top_vq.source_sha256,
-                                "line_start": top_vq.line_start,
-                            },
+                            message=c_msg,
+                            suggestion=c_sugg,
+                            details=c_det,
                         )
                     )
                 elif cited_currency_mismatch:
@@ -2442,8 +2556,29 @@ def _check_numeric_alignment(
                                 src_nums.append(conv)
                         elif rel[0] == "DIMENSION_MISMATCH":
                             pe_mismatches.append((scores[idx], src, vq, sn, shared))
+                has_rev_u = (not _ANY_REVISION_CUE_RE.search(norm_sent_uncited)) and bool(
+                    _ANY_REVISION_CUE_RE.search(vq_norm_q)
+                )
                 exact_u = [sn for sn in src_nums if sn.value == num.value]
-                if exact_u:
+                if has_rev_u and exact_u:
+                    exact_u = [
+                        ex_u
+                        for ex_u in exact_u
+                        if not _is_negated_or_hypothetical(vq_norm_q, ex_u.span[0])
+                        and _same_reporting_scope(
+                            sent_clause_uncited, vq_norm_q, matched_num_span=ex_u.span, passage_is_normalized=True
+                        )
+                    ]
+                    if not exact_u:
+                        src_nums = [
+                            sn_u
+                            for sn_u in src_nums
+                            if not _is_negated_or_hypothetical(vq_norm_q, sn_u.span[0])
+                            and _same_reporting_scope(
+                                sent_clause_uncited, vq_norm_q, matched_num_span=sn_u.span, passage_is_normalized=True
+                            )
+                        ]
+                if exact_u and has_rev_u:
                     sup_kind_u, sup_payload_u = _check_superseded_in_passage(
                         num,
                         vq_norm_q,
@@ -2453,6 +2588,7 @@ def _check_numeric_alignment(
                         sent_subject_words_uncited,
                         num_is_pe,
                         sent_clause=sent_clause_uncited,
+                        require_same_clause_as_exact=True,
                     )
                     if sup_kind_u == "SUPPRESSED" and isinstance(sup_payload_u, str):
                         src_nums = []
@@ -2467,6 +2603,51 @@ def _check_numeric_alignment(
                 elif num.value == 0 and sup_matches:
                     chosen_tok = subject_sup[0] if subject_sup else sup_matches[0][0]
                     suppressed_hits.append((scores[idx], src, vq, chosen_tok, shared))
+            if (
+                qualifying
+                and any(sn.value == num.value for sn in qualifying[0][3])
+                and not _ANY_REVISION_CUE_RE.search(norm_sent_uncited)
+            ):
+                top_src_id = qualifying[0][1].source_id
+                for idx_uo in ranked_indices:
+                    if scores[idx_uo] <= 0.0:
+                        continue
+                    src_uo, vq_uo = quote_pool[idx_uo]
+                    if src_uo.source_id != top_src_id:
+                        continue
+                    shared_uo = _non_digit_context_tokens(set(q_tokens) & set(docs_tokens[idx_uo]))
+                    if len(shared_uo) < 2:
+                        continue
+                    vq_uo_norm = _normalize_quotes(vq_uo.text)
+                    if not _ANY_REVISION_CUE_RE.search(vq_uo_norm):
+                        continue
+                    hdr_uo = _governing_scale_header(
+                        source_scale_headers.get(src_uo.source_id, []),
+                        vq_uo.line_start,
+                        source_table_boundaries.get(src_uo.source_id, []),
+                    )
+                    ov_u_kind, ov_u_payload = _check_superseded_in_passage(
+                        num,
+                        vq_uo_norm,
+                        [],
+                        docs_filtered_nums[idx_uo],
+                        hdr_uo,
+                        sent_subject_words_uncited,
+                        num_is_pe,
+                        sent_clause=sent_clause_uncited,
+                        require_same_clause_as_exact=False,
+                    )
+                    if ov_u_kind == "SAME_UNIT_DRIFT" and isinstance(ov_u_payload, ExtractedNumber):
+                        qualifying.insert(0, (scores[idx_uo] + 100.0, src_uo, vq_uo, [ov_u_payload], shared_uo))
+                        break
+                    if ov_u_kind == "UNIT_INCOMPAT" and isinstance(ov_u_payload, ExtractedNumber):
+                        qualifying = []
+                        pe_mismatches.insert(0, (scores[idx_uo] + 100.0, src_uo, vq_uo, ov_u_payload, shared_uo))
+                        break
+                    if ov_u_kind == "SUPPRESSED" and isinstance(ov_u_payload, str):
+                        qualifying = []
+                        suppressed_hits.insert(0, (scores[idx_uo] + 100.0, src_uo, vq_uo, ov_u_payload, shared_uo))
+                        break
             if not qualifying:
                 if pe_mismatches:
                     _, _, top_vq, top_sn, _ = pe_mismatches[0]

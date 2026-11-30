@@ -463,6 +463,41 @@ def _is_recognized_artifact_name(name: str) -> bool:
     )
 
 
+def _verify_memory_dir(mem_dir: Path) -> dict[str, Any]:
+    """Verify an editorial memory directory (positions.jsonl / revisions.jsonl) strictly read-only via temp staging."""
+    from frontier.memory import EditorialMemory
+
+    errors: list[str] = []
+    positions_count = 0
+    revisions_count = 0
+    try:
+        with tempfile.TemporaryDirectory(prefix="frontier-verify-mem-") as tmp_mem:
+            staged = Path(tmp_mem) / "memory"
+            staged.mkdir()
+            for name in ("positions.jsonl", "revisions.jsonl", "mind_map.json", "mind_map.md"):
+                src = mem_dir / name
+                if not os.path.lexists(src):
+                    continue
+                if src.is_symlink() or not src.is_file():
+                    raise ValueError(f"Editorial memory entry must be a regular file: {name}")
+                atomic_write(staged / name, _read_bounded(src))
+            status = EditorialMemory(staged).status()
+            positions_count = int(status.get("positions_count", 0))
+            revisions_count = int(status.get("revisions_count", 0))
+        ok = True
+    except Exception as exc:
+        ok = False
+        errors.append(_safe_err(f"{type(exc).__name__}: {exc}"))
+    return {
+        "kind": "memory_ledger",
+        "path": str(mem_dir),
+        "ok": bool(ok),
+        "positions_count": positions_count,
+        "revisions_count": revisions_count,
+        "errors": errors,
+    }
+
+
 def _verify_packet_dir(packet_dir: Path, root: Path) -> dict[str, Any]:
     errors: list[str] = []
     if os.path.lexists(packet_dir / "receipt.json") and os.path.lexists(packet_dir / "KILLED_RECEIPT.json"):
@@ -500,6 +535,13 @@ def _verify_packet_dir(packet_dir: Path, root: Path) -> dict[str, Any]:
         "ok": bool(ok),
         "errors": errors,
     }
+
+
+def _dir_is_packet(dir_path: Path) -> bool:
+    return (
+        ((dir_path / "receipt.json").is_file() and not (dir_path / "receipt.json").is_symlink())
+        or ((dir_path / "KILLED_RECEIPT.json").is_file() and not (dir_path / "KILLED_RECEIPT.json").is_symlink())
+    )
 
 
 def _discover_and_verify(target: Path) -> list[dict[str, Any]]:
@@ -547,7 +589,7 @@ def _discover_and_verify(target: Path) -> list[dict[str, Any]]:
     if not stat.S_ISDIR(st.st_mode):
         raise ValueError(f"Target is neither a regular file nor directory: {target}")
 
-    if _is_recognized_artifact_name(target.name):
+    if _is_recognized_artifact_name(target.name) and not _dir_is_packet(target):
         return [{
             "kind": "invalid_artifact_type",
             "path": str(target),
@@ -556,6 +598,7 @@ def _discover_and_verify(target: Path) -> list[dict[str, Any]]:
         }]
 
     packet_dirs: list[Path] = []
+    memory_dirs: list[Path] = []
     claims_locks: list[Path] = []
     concessions: list[Path] = []
     jsonl_chains: list[tuple[Path, str]] = []
@@ -573,7 +616,7 @@ def _discover_and_verify(target: Path) -> list[dict[str, Any]]:
             dp = cur / d
             if dp.is_symlink():
                 raise ValueError(f"Symlink forbidden inside target: {dp.relative_to(target)}")
-            if _is_recognized_artifact_name(d):
+            if _is_recognized_artifact_name(d) and not _dir_is_packet(dp):
                 malformed_json_checks.append({
                     "kind": "invalid_artifact_type",
                     "path": str(dp),
@@ -586,6 +629,8 @@ def _discover_and_verify(target: Path) -> list[dict[str, Any]]:
         fset = set(filenames)
         if "receipt.json" in fset or "KILLED_RECEIPT.json" in fset:
             packet_dirs.append(cur)
+        if "positions.jsonl" in fset or "revisions.jsonl" in fset:
+            memory_dirs.append(cur)
         for fname in filenames:
             fp = cur / fname
             if fp.is_symlink():
@@ -649,6 +694,8 @@ def _discover_and_verify(target: Path) -> list[dict[str, Any]]:
 
     for pdir in packet_dirs:
         checks.append(_verify_packet_dir(pdir, target))
+    for mdir in memory_dirs:
+        checks.append(_verify_memory_dir(mdir))
     for lock_f in claims_locks:
         checks.append(_verify_claims_lock_file(lock_f))
     for conc_f in concessions:

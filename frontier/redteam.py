@@ -147,6 +147,11 @@ def inspect_archived_trap_pack(repo_root: Path | None = None) -> dict[str, Any]:
         )
 
         for case in cases:
+            if not isinstance(case, dict):
+                hostile_failed += 1
+                cat_buckets["Malformed case"]["total"] += 1
+                cat_buckets["Malformed case"]["fn_or_failed"] += 1
+                continue
             rel = str(case.get("rel_path") or "")
             cat = categories.get(rel, "Unknown")
             is_benign = cat.casefold() == "benign control"

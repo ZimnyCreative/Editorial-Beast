@@ -1731,6 +1731,88 @@ class TestQuantG6Regressions(unittest.TestCase):
             self.assertFalse(rep_ap["ok"])
             self.assertIn("UNIT_MISMATCH", [f["kind"] for f in rep_ap["findings"]])
 
+    def test_r11_all_six_regressions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            d_w = t / "d_w.md"
+            d_w.write_text("Grid battery power rating was 250 W in Q3 [S001].\n", encoding="utf-8")
+            r_base = t / "r_base"
+            r_base.mkdir()
+            (r_base / "g.md").write_text("# Grid Spec\n\nGrid battery power rating was 250 W in Q3.\n", encoding="utf-8")
+            l_w = t / "w.lock"
+            self.assertEqual(run_redline(d_w, receipts_dir=r_base, lock_path=l_w, strict=True)["locked_claims_count"], 1)
+
+            # R11 P1 #1: 'changed from 250 W to about 250 Wh' rejected by BOTH strict redline and recheck
+            r_chg = t / "r_chg"
+            r_chg.mkdir()
+            (r_chg / "g.md").write_text(
+                "# Grid Spec\n\nGrid battery power rating changed from 250 W to about 250 Wh in Q3.\n",
+                encoding="utf-8",
+            )
+            self.assertFalse(run_redline(d_w, receipts_dir=r_chg, strict=True)["ok"])
+            self.assertEqual(run_recheck(l_w, r_chg)["claims"][0]["status"], "MAGNITUDE_DRIFT")
+
+            # R11 P1 #2: 'revised from 250 W to approx. 250 Wh' rejoined in quote pool (Markdown, JSON, CSV)
+            for fmt_name, fname, content in (
+                ("md", "g.md", "# Grid Spec\n\nGrid battery power rating was revised from 250 W to approx. 250 Wh in Q3.\n"),
+                ("json", "g.json", '{"summary": "Grid battery power rating was revised from 250 W to approx. 250 Wh in Q3."}\n'),
+                ("csv", "g.csv", 'metric,summary\nbattery,"Grid battery power rating was revised from 250 W to approx. 250 Wh in Q3."\n'),
+            ):
+                r_apx = t / f"r_apx_{fmt_name}"
+                r_apx.mkdir()
+                (r_apx / fname).write_text(content, encoding="utf-8")
+                self.assertFalse(run_redline(d_w, receipts_dir=r_apx, strict=True)["ok"], fmt_name)
+                self.assertEqual(run_recheck(l_w, r_apx)["claims"][0]["status"], "MAGNITUDE_DRIFT", fmt_name)
+
+            # R11 P1 #3: Same-unit direct correction 'corrected to 500 W (previously reported as 250 W)' fails strict redline
+            r_dir = t / "r_dir"
+            r_dir.mkdir()
+            (r_dir / "g.md").write_text(
+                "# Grid Spec\n\nGrid battery power rating was corrected to 500 W (previously reported as 250 W) in Q3.\n",
+                encoding="utf-8",
+            )
+            rep_dir = run_redline(d_w, receipts_dir=r_dir, strict=True)
+            self.assertFalse(rep_dir["ok"])
+            self.assertIn("NUMERIC_DRIFT", [f["kind"] for f in rep_dir["findings"]])
+
+            # R11 P1 #4: Uncited non-PE incompatible revision ('142 ms' vs 'revised from 142 ms to 2 minutes') emits UNIT_MISMATCH (no TypeError)
+            r_ms = t / "r_ms"
+            r_ms.mkdir()
+            (r_ms / "m.md").write_text(
+                "# Latency Log\n\nCheckout p99 latency was revised from 142 ms to 2 minutes in Q3.\n",
+                encoding="utf-8",
+            )
+            d_ms = t / "d_ms.md"
+            d_ms.write_text("Checkout p99 latency was 142 ms in Q3.\n", encoding="utf-8")
+            rep_ms = run_redline(d_ms, receipts_dir=r_ms, strict=True)
+            self.assertFalse(rep_ms["ok"])
+            self.assertIn("UNIT_MISMATCH", [f["kind"] for f in rep_ms["findings"]])
+
+            # R11 P2 #5: Negated/hypothetical revisions and wrong-period revisions do NOT block valid 250 W claim
+            for idx_n, sentence in enumerate(
+                (
+                    "Grid battery power rating was 250 W in Q3, and was not revised from 250 W to 500 W.",
+                    "Although grid battery power rating was not revised from 250 W to 500 W, grid battery power rating was 250 W in Q3.",
+                    "Grid battery power rating was revised from 250 W to 500 W in Q2; grid battery power rating was 250 W in Q3.",
+                )
+            ):
+                r_neg = t / f"r_neg_{idx_n}"
+                r_neg.mkdir()
+                (r_neg / "g.md").write_text(f"# Grid Spec\n\n{sentence}\n", encoding="utf-8")
+                rep_neg = run_redline(d_w, receipts_dir=r_neg, strict=True)
+                self.assertTrue(rep_neg["ok"], (sentence, rep_neg["findings"]))
+                self.assertEqual(rep_neg["locked_claims_count"], 1, sentence)
+
+            # R11 P2 #6: Uppercase 'APPROX.' does NOT split sentence in strict arithmetic redline
+            d_up = t / "d_up.md"
+            d_up.write_text(
+                "The default rate rose from 4% to 5%, an increase of APPROX. 100% relative.\n",
+                encoding="utf-8",
+            )
+            rep_up = run_redline(d_up, strict=True, check_arithmetic=True)
+            self.assertFalse(rep_up["ok"])
+            self.assertIn("UNIT_MISMATCH", [f["kind"] for f in rep_up["findings"]])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -269,7 +269,8 @@ _STAT_METHOD_RE = re.compile(
 )
 _ANY_REVISION_CUE_RE = re.compile(
     r"\b(?:revis(?:e|es|ed|ion|ions)|correct(?:s|ed|ion|ions)|restat(?:es|ed|ement|ements)|"
-    r"updat(?:e|es|ed)|adjusted|previously|earlier|originally|formerly|instead\s+of)\b",
+    r"updat(?:e|es|ed)|adjust(?:s|ed|ment|ments)|chang(?:e|es|ed|ing)|amend(?:s|ed|ing|ment|ments)|"
+    r"previously|earlier|originally|formerly|instead\s+of)\b",
     re.I,
 )
 _STRUCTURED_SOURCE_EXTS = frozenset({".csv", ".tsv", ".json", ".jsonl", ".xml", ".rss", ".atom", ".eml", ".ics"})
@@ -689,7 +690,7 @@ def _line_for_offset(starts: list[int], line_nos: list[int], offset: int) -> int
 
 _SENT_SPLIT_BOUNDARY_RE = re.compile(
     r'(?<!\bJan\.)(?<!\bFeb\.)(?<!\bMar\.)(?<!\bApr\.)(?<!\bAug\.)(?<!\bSep\.)(?<!\bOct\.)(?<!\bNov\.)(?<!\bDec\.)(?<!\bSept\.)'
-    r'(?<!\bU\.S\.)(?<!\bU\.K\.)(?<!\bapprox\.)(?<!\bApprox\.)(?<!\be\.g\.)(?<!\bi\.e\.)(?<!\bvs\.)(?<!\bNo\.)'
+    r'(?<!\bU\.S\.)(?<!\bU\.K\.)(?<!\b(?i:approx)\.)(?<!\b(?i:e\.g)\.)(?<!\b(?i:i\.e)\.)(?<!\b(?i:vs)\.)(?<!\b(?i:no)\.)'
     r'(?<=[.!?])(?:["”’\)\]]+)?(?:\s*\[S\d{3,}(?::L\d+)?(?:\s*,\s*S\d{3,}(?::L\d+)?)*\])*(\s+)(?=[A-Z0-9$"“\(])'
 )
 
@@ -1199,11 +1200,33 @@ def _best_window_similarity(q_tokens: list[str], s_tokens: list[str]) -> float:
     return best
 
 
+_ABBREV_SPLIT_END_RE = re.compile(r"\b(?:approx|e\.g|i\.e|vs|no)\.$", re.I)
+
+
 def _all_source_quotes(sources: list[CorpusSource]) -> list[tuple[CorpusSource, VerifiedQuote]]:
+    from dataclasses import replace as _dc_replace
+
     rows: list[tuple[CorpusSource, VerifiedQuote]] = []
     for src in sources:
         for q in src.quotes:
-            if q.quotable and q.text.strip():
+            if not (q.quotable and q.text.strip()):
+                continue
+            if (
+                rows
+                and rows[-1][0].source_id == src.source_id
+                and rows[-1][1].line_end in (q.line_start, q.line_start - 1)
+                and _ABBREV_SPLIT_END_RE.search(rows[-1][1].text.rstrip())
+            ):
+                prev_src, prev_q = rows[-1]
+                rows[-1] = (
+                    prev_src,
+                    _dc_replace(
+                        prev_q,
+                        text=f"{prev_q.text.rstrip()} {q.text.lstrip()}",
+                        line_end=q.line_end,
+                    ),
+                )
+            else:
                 rows.append((src, q))
     return rows
 
@@ -1746,6 +1769,7 @@ def _check_superseded_in_passage(
     governing_hdr: TableScaleHeader | None,
     sent_subject_words: set[str],
     num_is_pe: bool,
+    sent_clause: str = "",
 ) -> tuple[str | None, str | ExtractedNumber | None]:
     """Detect when matched ``exact_hits`` in ``vq_norm_q`` is actually superseded by a same-clause revision.
 
@@ -1763,7 +1787,13 @@ def _check_superseded_in_passage(
         s_piece = vq_q_pieces[_piece_at(vq_q_pieces, s_pos)]
         if s_piece[3] not in ex_clauses:
             continue
+        if _is_negated_or_hypothetical(vq_norm_q, s_pos):
+            continue
         if not _same_subject_series(sent_subject_words, vq_norm_q, s_pos):
+            continue
+        if sent_clause and not _same_reporting_scope(
+            sent_clause, vq_norm_q, matched_num_span=(s_pos, s_pos + len(s_tok)), passage_is_normalized=True
+        ):
             continue
         before_s = vq_norm_q[s_piece[0] : s_pos]
         if _PRIOR_REPORTED_AS_RE.search(before_s):
@@ -1779,7 +1809,13 @@ def _check_superseded_in_passage(
                 continue
             if rev_q_pieces[_piece_at(rev_q_pieces, rm.start())][3] not in ex_clauses:
                 continue
+            if _is_negated_or_hypothetical(rev_q_text, rm.start()):
+                continue
             if not _same_subject_series(sent_subject_words, rev_q_text, rm.start()):
+                continue
+            if sent_clause and not _same_reporting_scope(
+                sent_clause, rev_q_text, matched_num_span=rm.span(), passage_is_normalized=True
+            ):
                 continue
             old_ns = extract_numbers(rm.group("old"))
             new_ns = extract_numbers(rm.group("new"))
@@ -1791,7 +1827,10 @@ def _check_superseded_in_passage(
                 nn = _apply_governing_table_scale(nn, num.unit, governing_hdr, source_text=rm.group("new")) or nn
             on_cmp = _convert_power_energy_to_unit(on, num.unit) if (num_is_pe and on.unit != num.unit) else on
             nn_cmp = _convert_power_energy_to_unit(nn, num.unit) if (num_is_pe and nn.unit != num.unit) else nn
-            if on_cmp is None or on_cmp.unit != num.unit or on_cmp.value != num.value:
+            on_unit_ok = on_cmp is not None and (
+                on_cmp.unit == num.unit or (on_cmp.unit == "count" and nn_cmp is not None and nn_cmp.unit == num.unit)
+            )
+            if not on_unit_ok or on_cmp is None or on_cmp.value != num.value:
                 continue
             if nn_cmp is None or not _units_compatible(nn_cmp.unit, num.unit):
                 return "UNIT_INCOMPAT", nn
@@ -1801,7 +1840,13 @@ def _check_superseded_in_passage(
     for cand_sn in all_src_nums:
         if vq_q_pieces[_piece_at(vq_q_pieces, cand_sn.span[0])][3] not in ex_clauses:
             continue
+        if _is_negated_or_hypothetical(vq_norm_q, cand_sn.span[0]):
+            continue
         if not _same_subject_series(sent_subject_words, vq_norm_q, cand_sn.span[0]):
+            continue
+        if sent_clause and not _same_reporting_scope(
+            sent_clause, vq_norm_q, matched_num_span=cand_sn.span, passage_is_normalized=True
+        ):
             continue
         if not _DIRECT_REV_TO_END_RE.search(vq_norm_q[: cand_sn.span[0]]):
             continue
@@ -1812,8 +1857,11 @@ def _check_superseded_in_passage(
         )
         c_scaled = _apply_governing_table_scale(cand_sn, num.unit, governing_hdr, source_text=vq_norm_q)
         c_pe = _convert_power_energy_to_unit(cand_sn, num.unit) if (num_is_pe and cand_sn.unit != num.unit) else None
-        if c_scaled is None and c_pe is None and not _units_compatible(eff_u, num.unit):
+        cand_cmp = c_scaled or c_pe or (cand_sn if _units_compatible(eff_u, num.unit) else None)
+        if cand_cmp is None:
             return "UNIT_INCOMPAT", cand_sn
+        if cand_cmp.value != num.value:
+            return "SAME_UNIT_DRIFT", cand_cmp
     return None, None
 
 
@@ -2086,6 +2134,7 @@ def _check_numeric_alignment(
                             governing_hdr,
                             sent_subject_words,
                             num_is_pe,
+                            sent_clause=sent_clause,
                         )
                         if sup_kind == "SUPPRESSED" and isinstance(sup_payload, str):
                             exact_hits = []
@@ -2403,6 +2452,7 @@ def _check_numeric_alignment(
                         governing_hdr,
                         sent_subject_words_uncited,
                         num_is_pe,
+                        sent_clause=sent_clause_uncited,
                     )
                     if sup_kind_u == "SUPPRESSED" and isinstance(sup_payload_u, str):
                         src_nums = []
@@ -2420,34 +2470,57 @@ def _check_numeric_alignment(
             if not qualifying:
                 if pe_mismatches:
                     _, _, top_vq, top_sn, _ = pe_mismatches[0]
-                    d_dim = normalize_power_energy_unit(num.unit)[0]  # type: ignore[index]
-                    s_dim = normalize_power_energy_unit(top_sn.unit)[0]  # type: ignore[index]
+                    d_pe = normalize_power_energy_unit(num.unit)
+                    s_pe = normalize_power_energy_unit(top_sn.unit)
+                    if d_pe is not None and s_pe is not None:
+                        d_dim, s_dim = d_pe[0], s_pe[0]
+                        msg = (
+                            f"Power-vs-energy unit mismatch: draft states '{num.raw}' ({d_dim}) "
+                            f"against [{top_vq.source_id}:L{top_vq.line_start}] '{top_sn.raw}' ({s_dim})."
+                        )
+                        sugg = (
+                            f"Match the source's physical dimension ({s_dim}, {top_sn.unit}) "
+                            f'from [{top_vq.source_id}:L{top_vq.line_start}].'
+                        )
+                        det: dict[str, Any] = {
+                            "code": POWER_ENERGY_UNIT_MISMATCH,
+                            "draft_raw": num.raw,
+                            "draft_unit": num.unit,
+                            "draft_dimension": d_dim,
+                            "source_raw": top_sn.raw,
+                            "source_unit": top_sn.unit,
+                            "source_dimension": s_dim,
+                            "source_id": top_vq.source_id,
+                            "source_sha256": top_vq.source_sha256,
+                            "line_start": top_vq.line_start,
+                        }
+                    else:
+                        msg = (
+                            f"Unit mismatch: draft states '{num.raw}' ({num.unit}) "
+                            f"against [{top_vq.source_id}:L{top_vq.line_start}] '{top_sn.raw}' ({top_sn.unit})."
+                        )
+                        sugg = (
+                            f"Match the source's unit ({top_sn.unit}) "
+                            f'from [{top_vq.source_id}:L{top_vq.line_start}].'
+                        )
+                        det = {
+                            "draft_raw": num.raw,
+                            "draft_unit": num.unit,
+                            "source_raw": top_sn.raw,
+                            "source_unit": top_sn.unit,
+                            "source_id": top_vq.source_id,
+                            "source_sha256": top_vq.source_sha256,
+                            "line_start": top_vq.line_start,
+                        }
                     findings.append(
                         Finding(
                             kind="UNIT_MISMATCH",
                             severity="high",
                             line_no=sent.line_no,
                             excerpt=sent.text,
-                            message=(
-                                f"Power-vs-energy unit mismatch: draft states '{num.raw}' ({d_dim}) "
-                                f"against [{top_vq.source_id}:L{top_vq.line_start}] '{top_sn.raw}' ({s_dim})."
-                            ),
-                            suggestion=(
-                                f"Match the source's physical dimension ({s_dim}, {top_sn.unit}) "
-                                f'from [{top_vq.source_id}:L{top_vq.line_start}].'
-                            ),
-                            details={
-                                "code": POWER_ENERGY_UNIT_MISMATCH,
-                                "draft_raw": num.raw,
-                                "draft_unit": num.unit,
-                                "draft_dimension": d_dim,
-                                "source_raw": top_sn.raw,
-                                "source_unit": top_sn.unit,
-                                "source_dimension": s_dim,
-                                "source_id": top_vq.source_id,
-                                "source_sha256": top_vq.source_sha256,
-                                "line_start": top_vq.line_start,
-                            },
+                            message=msg,
+                            suggestion=sugg,
+                            details=det,
                         )
                     )
                 elif suppressed_hits:

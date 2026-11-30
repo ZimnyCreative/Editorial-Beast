@@ -205,6 +205,53 @@ _CLAIM_VERB_RE = re.compile(
 )
 _QUALIFIER_RE = re.compile(r"\b(?:unless|if\s+and\s+only\s+if|except|excluding|estimated|roughly|approximately)\b", re.I)
 
+# H-08: Unbounded universal-absence assertions (absence across searched receipts never proves universal non-existence).
+UNIVERSAL_NEGATIVE_UNVERIFIABLE = "UNIVERSAL_NEGATIVE_UNVERIFIABLE"
+_UNIVERSAL_NEGATIVE_RE = re.compile(
+    r"\b(?:"
+    r"never\s+(?:issued|occurred|happened|experienced|violated|breached|disclosed|trained|shared)"
+    r"|zero\s+(?:instances|occurrences|waivers|violations|incidents|cases)\s+of"
+    r"|not\s+a\s+single\s+(?:instance|case|waiver|violation)"
+    r"|no\s+record\s+exists\s+anywhere"
+    r")\b",
+    re.I,
+)
+_BOUNDED_ABSENCE_SCOPE_RE = re.compile(
+    r"\b(?:"
+    r"in\s+(?:this|the)\s+(?:report|snapshot|table|dataset|corpus|filing|audit|window|period|export|bulletin|log|sample|summary|review)"
+    r"|during\s+(?:this|the)\s+(?:window|period|quarter|month|year|drill|test|audit|observation\s+window|reporting\s+period)"
+    r"|across\s+(?:the\s+)?(?:inspected|searched|reviewed|provided|audited|observed)\s+(?:corpus|receipts?|sources?|records?|files?|window)"
+    r"|as\s+of\s+(?:the\s+)?(?:snapshot|report|filing|cutoff|date)"
+    r"|within\s+(?:the\s+)?(?:inspected|audited|observed|reporting)\s+(?:window|period|corpus|scope)"
+    r")\b",
+    re.I,
+)
+_UNVERIFIABLE_FINDING_KINDS = frozenset(
+    {
+        "SUPPRESSED_VALUE_AS_ZERO",
+        "QUOTE_UNSOURCED",
+        "UNSOURCED_NUMERIC_ASSERTION",
+        UNIVERSAL_NEGATIVE_UNVERIFIABLE,
+    }
+)
+_CLAIM_CHECK_FINDING_KINDS = frozenset(
+    {
+        "QUOTE_DRIFTED",
+        "QUOTE_UNSOURCED",
+        "NUMERIC_DRIFT",
+        "SUPPRESSED_VALUE_AS_ZERO",
+        "UNSOURCED_NUMERIC_ASSERTION",
+        "UNIT_MISMATCH",
+        "SELF_CITATION_NUMERIC_EVIDENCE",
+        "SCHEDULE_VS_COMPLETION_TENSE",
+        "SCOPE_OR_WINDOW_MISMATCH",
+        "PHANTOM_ACTOR_ATTRIBUTION",
+        "MATH_INVERSION",
+        "RATE_MISMATCH",
+        "ARITHMETIC_DRIFT",
+    }
+)
+
 # Tier 1A: Bounded numeric transitions (caps digit count; supports leading-dot decimals like .5%).
 _DEC_CORE = r"(?:\d(?:[\d,_]{0,20}\d)?(?:\.\d{1,12})?|\.\d{1,12})"
 _NUM_LIT = r"(?<![A-Za-z0-9.])(?P<s_num>[+-]?\$?" + _DEC_CORE + r"(?:[eE][+-]?\d{1,3})?%?)"
@@ -956,6 +1003,69 @@ def detect_scope_hinges(sentences: list[DraftSentence]) -> list[Finding]:
                 )
             )
     return findings
+
+
+def _is_verified_zero_claim(claim: dict[str, Any]) -> bool:
+    raw_val = claim.get("signed_value")
+    if raw_val is None:
+        return False
+    try:
+        return Decimal(str(raw_val)) == 0
+    except (InvalidOperation, ValueError):
+        return False
+
+
+def detect_universal_negatives(
+    sentences: list[DraftSentence],
+    *,
+    sources_checked: int = 0,
+    locked_claims: list[dict[str, Any]] | None = None,
+) -> list[Finding]:
+    """H-08: Emit ``UNIVERSAL_NEGATIVE_UNVERIFIABLE`` advisories on unbounded universal-absence claims.
+
+    Bounded corpus/table statements (e.g. ``in this report``, ``in the snapshot``, ``during the window``)
+    and ``zero ...`` claims backed by a verified numeric ``0`` cell in a receipt are excluded.
+    """
+    advisories: list[Finding] = []
+    quote_strip = re.compile(r'“[^”]*”|"[^"]*"')
+    verified_zero_lines = {
+        int(c["line_no"])
+        for c in (locked_claims or [])
+        if isinstance(c, dict) and c.get("line_no") is not None and _is_verified_zero_claim(c)
+    }
+    for sent in sentences:
+        author_text = quote_strip.sub(" ", sent.text)
+        if _BOUNDED_ABSENCE_SCOPE_RE.search(author_text):
+            continue
+        matches = [m.group(0) for m in _UNIVERSAL_NEGATIVE_RE.finditer(author_text)]
+        if not matches:
+            continue
+        if sent.line_no in verified_zero_lines and all(m.casefold().startswith("zero ") for m in matches):
+            continue
+        matched_str = ", ".join(f"'{m}'" for m in matches)
+        advisories.append(
+            Finding(
+                kind=UNIVERSAL_NEGATIVE_UNVERIFIABLE,
+                severity="info",
+                line_no=sent.line_no,
+                excerpt=sent.text,
+                message=(
+                    f"Absence across {sources_checked} searched receipts does not prove universal non-existence; "
+                    f"scope claim to the inspected corpus/window (matched: {matched_str})."
+                ),
+                suggestion=(
+                    "Scope the absence claim to the inspected corpus, table, or time window "
+                    "(e.g. 'in this report', 'in the snapshot', or 'during the observation window')."
+                ),
+                details={
+                    "classification": "UNVERIFIABLE",
+                    "match": matches[0],
+                    "matches": matches,
+                    "sources_checked": sources_checked,
+                },
+            )
+        )
+    return advisories
 
 
 def detect_prose_craft_tells(sentences: list[DraftSentence]) -> list[Finding]:
@@ -3850,6 +3960,78 @@ def render_redline_html(report: dict[str, Any], raw_draft: str) -> str:
     for f in report.get("findings", []):
         findings_by_line.setdefault(int(f["line_no"]), []).append(f)
 
+    advisories = [a for a in (report.get("advisories") or []) if isinstance(a, dict)]
+    raw_cov = report.get("coverage")
+    if isinstance(raw_cov, dict):
+        cov = raw_cov
+    else:
+        src_meta = report.get("sources") if isinstance(report.get("sources"), dict) else {}
+        s_total = int(src_meta.get("total", 0))
+        s_elig = int(src_meta.get("eligible", 0))
+        s_quar = int(src_meta.get("quarantined", 0))
+        tier_val = int(report.get("tier", 1))
+        cov = {
+            "sources_total": s_total,
+            "sources_eligible": s_elig,
+            "sources_quarantined": s_quar,
+            "claims_checked": int(report.get("locked_claims_count", 0)) + len(report.get("findings", [])),
+            "unverifiable_count": len(advisories),
+            "universal_negative_advisories": sum(
+                1 for a in advisories if a.get("kind") == UNIVERSAL_NEGATIVE_UNVERIFIABLE
+            ),
+            "coverage_complete": (s_quar == 0) and (tier_val == 1 or s_elig > 0),
+        }
+
+    s_elig = int(cov.get("sources_eligible", 0))
+    s_total = int(cov.get("sources_total", 0))
+    s_quar = int(cov.get("sources_quarantined", 0))
+    c_checked = int(cov.get("claims_checked", 0))
+    unv_count = int(cov.get("unverifiable_count", 0))
+    univ_neg_count = int(cov.get("universal_negative_advisories", 0))
+    cov_complete = bool(cov.get("coverage_complete", False))
+    cov_cls = "coverage-banner complete" if cov_complete else "coverage-banner partial"
+    cov_status_label = (
+        "COVERAGE: COMPLETE"
+        if cov_complete
+        else "COVERAGE: PARTIAL — QUARANTINED/MISSING SOURCES"
+    )
+    adv_rows_html = ""
+    if advisories:
+        adv_items = []
+        for a in advisories:
+            akind = html.escape(str(a.get("kind", UNIVERSAL_NEGATIVE_UNVERIFIABLE)), quote=True)
+            aln = html.escape(str(a.get("line_no", 0)), quote=True)
+            amsg = html.escape(str(a.get("message", "")), quote=True)
+            aexc = html.escape(str(a.get("excerpt", "")), quote=True)
+            adv_items.append(
+                "<div class='advisory-item'>"
+                f"<span class='adv-badge'>[{akind}]</span> "
+                f"<strong>L{aln}</strong>: {amsg}"
+                + (f"<div class='adv-excerpt'>&ldquo;{aexc}&rdquo;</div>" if aexc else "")
+                + "</div>"
+            )
+        adv_rows_html = "<div class='coverage-advisories'>" + "".join(adv_items) + "</div>"
+
+    univ_meta = (
+        f" · Universal-negative advisories: {univ_neg_count}"
+        if univ_neg_count > 0
+        else ""
+    )
+    coverage_banner_html = (
+        f"<section class='{cov_cls}' role='region' aria-label='Verification Coverage'>"
+        "<div class='cov-top'>"
+        f"<span class='cov-badge'>{html.escape(cov_status_label, quote=True)}</span> "
+        f"<span class='cov-metrics'>"
+        f"Sources: <strong>{s_elig}/{s_total}</strong> eligible · "
+        f"Quarantined: <strong>{s_quar}</strong> · "
+        f"Claims checked: <strong>{c_checked}</strong> · "
+        f"Unverifiable: <strong>{unv_count}</strong>"
+        f"{univ_meta}"
+        "</span></div>"
+        f"{adv_rows_html}"
+        "</section>"
+    )
+
     line_rows: list[str] = []
     for line_no, text in enumerate(raw_draft.splitlines(), start=1):
         line_findings = findings_by_line.get(line_no, [])
@@ -3890,12 +4072,24 @@ def render_redline_html(report: dict[str, Any], raw_draft: str) -> str:
 
     return (
         "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+        '<meta http-equiv="Content-Security-Policy" '
+        "content=\"default-src 'none'; style-src 'unsafe-inline'; img-src 'none'; script-src 'none'\">"
         f"<title>Frontier Redline — {html.escape(str(report.get('draft_name', 'draft')), quote=True)}</title>"
         "<style>"
         "body{font-family:Georgia,serif;background:#faf8f3;color:#1b1a17;margin:2rem auto;max-width:1180px;line-height:1.5;}"
-        "header{border-bottom:3px double #1b1a17;padding-bottom:.8rem;margin-bottom:1.2rem;}"
+        "header{border-bottom:3px double #1b1a17;padding-bottom:.8rem;margin-bottom:1rem;}"
         "h1{margin:0;font-size:1.6rem;letter-spacing:.02em;}"
         ".meta{font-family:monospace;font-size:.82rem;color:#555;margin-top:.3rem;}"
+        ".coverage-banner{margin:0 0 1.2rem;padding:.75rem 1rem;border:2px solid #000;background:#fff;color:#000;font-family:monospace;font-size:.84rem;}"
+        ".coverage-banner.partial{border:3px double #000;background:#f2f2f2;}"
+        ".cov-top{display:flex;flex-wrap:wrap;align-items:center;gap:.65rem;}"
+        ".cov-badge{display:inline-block;padding:.15rem .5rem;font-weight:700;letter-spacing:.03em;border:2px solid #000;background:#000;color:#fff;}"
+        ".coverage-banner.partial .cov-badge{background:#fff;color:#000;}"
+        ".cov-metrics{color:#000;}"
+        ".coverage-advisories{margin-top:.65rem;padding-top:.55rem;border-top:1px dashed #000;}"
+        ".advisory-item{margin:.3rem 0;padding:.35rem .55rem;border-left:3px solid #000;background:#fff;color:#000;}"
+        ".adv-badge{font-weight:700;color:#000;}"
+        ".adv-excerpt{margin-top:.2rem;font-family:Georgia,serif;font-size:.84rem;color:#222;}"
         "table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #d9d4c7;}"
         "td{vertical-align:top;padding:.35rem .55rem;border-bottom:1px solid #efeae0;}"
         ".ln{width:3rem;text-align:right;font-family:monospace;color:#777;background:#f5f2ea;}"
@@ -3905,14 +4099,17 @@ def render_redline_html(report: dict[str, Any], raw_draft: str) -> str:
         ".note{border-left:3px solid #b42318;padding:.3rem .5rem;margin-bottom:.35rem;background:#fffaf5;}"
         ".tag{display:inline-block;padding:.1rem .35rem;font-size:.72rem;font-weight:700;border-radius:2px;color:#fff;background:#b42318;}"
         ".tag.medium{background:#b54708;}"
+        ".tag.info{background:#111;color:#fff;}"
         ".sug{color:#344054;margin-top:.2rem;}"
         ".counter{margin-top:1.4rem;padding:1rem;background:#fef3f2;border:1px solid #fecdca;}"
         "code{font-size:.78rem;color:#475467;}"
+        "@media print{body{background:#fff;color:#000;}.coverage-banner,.coverage-banner.partial{background:#fff;color:#000;border-color:#000;}}"
         "</style></head><body>"
         f"<header><h1>Frontier Copy-Desk Redline · {html.escape(str(report.get('draft_name', 'draft')), quote=True)}</h1>"
         f"<div class='meta'>Tier {html.escape(str(report.get('tier')), quote=True)} · "
         f"Draft SHA-256 {html.escape(str(report.get('draft_sha256', ''))[:16], quote=True)} · "
         f"Findings: {len(report.get('findings', []))} · Cost: $0.00</div></header>"
+        f"{coverage_banner_html}"
         f"<table><tbody>{''.join(line_rows)}</tbody></table>"
         f"{counter_block}"
         "</body></html>\n"
@@ -4168,6 +4365,7 @@ def run_redline(
     run_id: str = "",
     escalation_threshold: int = DEFAULT_ESCALATION_THRESHOLD,
     check_arithmetic: bool = False,
+    flag_universal_negatives: bool = False,
 ) -> dict[str, Any]:
     """Run Tier 1 (single-file) or Tier 2 (receipt-backed + lockfile) redline check at $0.00."""
     if killswitch is not None:
@@ -4328,6 +4526,14 @@ def run_redline(
             for line_no in _locate_excerpt_lines(norm_arith_text, item.excerpt):
                 findings.append(_arithmetic_finding(item, norm_arith_text, line_no=line_no))
 
+    raw_advisories = detect_universal_negatives(
+        sentences,
+        sources_checked=sources_summary["eligible"],
+        locked_claims=locked_claims,
+    )
+    if flag_universal_negatives:
+        findings.extend(raw_advisories)
+
     ignore_set = set(ignore_lines)
     filtered: list[Finding] = []
     for f in findings:
@@ -4337,6 +4543,15 @@ def run_redline(
             continue
         filtered.append(f)
     filtered.sort(key=lambda f: (f.line_no, f.kind))
+
+    filtered_advisories: list[Finding] = []
+    for adv in raw_advisories:
+        if adv.line_no in ignore_set:
+            continue
+        if focus_line is not None and adv.line_no != focus_line:
+            continue
+        filtered_advisories.append(adv)
+    filtered_advisories.sort(key=lambda a: (a.line_no, a.kind))
 
     # Closed-loop cross-run self-learning read-back: escalate repeated defect classes to hard_block (SPIKE).
     active_lessons: dict[str, dict[str, Any]] = {}
@@ -4403,6 +4618,44 @@ def run_redline(
         lock_head_sha = lock_doc["lock_head_sha256"]
         lock_seal_sha = lock_doc["lock_seal_sha256"]
 
+    locked_total = len(locked_claims) + len(verified_quotes)
+    unverifiable_findings_count = sum(
+        1
+        for f in filtered
+        if f.kind in _UNVERIFIABLE_FINDING_KINDS or f.details.get("classification") == "UNVERIFIABLE"
+    )
+    flagged_univ_keys = {
+        (f.line_no, f.kind) for f in filtered if f.kind == UNIVERSAL_NEGATIVE_UNVERIFIABLE
+    }
+    unverifiable_advisories_extra = sum(
+        1
+        for a in filtered_advisories
+        if (a.kind in _UNVERIFIABLE_FINDING_KINDS or a.details.get("classification") == "UNVERIFIABLE")
+        and (a.line_no, a.kind) not in flagged_univ_keys
+    )
+    unverifiable_count = unverifiable_findings_count + unverifiable_advisories_extra
+    universal_negative_count = sum(
+        1 for a in filtered_advisories if a.kind == UNIVERSAL_NEGATIVE_UNVERIFIABLE
+    )
+    if receipts_dir is not None:
+        extra_claim_findings = sum(1 for f in filtered if f.kind in _CLAIM_CHECK_FINDING_KINDS)
+        claims_checked = locked_total + extra_claim_findings + len(filtered_advisories)
+    else:
+        claims_checked = len(sentences)
+    coverage_complete = (
+        sources_summary["quarantined"] == 0
+        and (receipts_dir is None or sources_summary["eligible"] > 0)
+    )
+    coverage: dict[str, Any] = {
+        "sources_total": sources_summary["total"],
+        "sources_eligible": sources_summary["eligible"],
+        "sources_quarantined": sources_summary["quarantined"],
+        "claims_checked": claims_checked,
+        "unverifiable_count": unverifiable_count,
+        "universal_negative_advisories": universal_negative_count,
+        "coverage_complete": coverage_complete,
+    }
+
     report: dict[str, Any] = {
         "ok": (not auto_revision_required) and ((len(filtered) == 0) if strict else True),
         "tier": tier,
@@ -4412,13 +4665,15 @@ def run_redline(
         "draft_guardrail_status": draft_inspection.status,
         "draft_guardrail_findings": [redact_secrets(x) for x in draft_guardrail_findings],
         "sources": sources_summary,
+        "coverage": coverage,
         "verified_quotes": verified_quotes,
-        "locked_claims_count": len(locked_claims) + len(verified_quotes),
+        "locked_claims_count": locked_total,
         "lock_path": lock_written,
         "lock_head_sha256": lock_head_sha,
         "lock_seal_sha256": lock_seal_sha,
         "findings": [asdict(f) for f in filtered],
         "finding_counts": dict(Counter(f.kind for f in filtered)),
+        "advisories": [asdict(a) for a in filtered_advisories],
         "top_uncited_counter_evidence": top_counter,
         "html_path": "",
         "auto_revision_required": auto_revision_required,
@@ -5921,6 +6176,14 @@ def run_recheck(
         "contradicted_claims": contradicted_claims,
         "unverifiable_count": len(unverifiable_claims),
         "unverifiable_claims": unverifiable_claims,
+        "coverage": {
+            "sources_total": len(eligible_sources) + len(quarantined_sources),
+            "sources_eligible": len(eligible_sources),
+            "sources_quarantined": len(quarantined_sources),
+            "claims_checked": len(results),
+            "unverifiable_count": len(unverifiable_claims),
+            "coverage_complete": (len(quarantined_sources) == 0 and len(eligible_sources) > 0),
+        },
         "correction_html_path": "",
     }
     if safe_corr_html is not None:

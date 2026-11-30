@@ -584,6 +584,12 @@ def run_recall(
         "hold_count": counts["HOLD"],
         "ship_count": counts["SHIP"],
     }
+    coverage = {
+        "files_scanned": scanned_count,
+        "files_skipped": len(skipped),
+        "pins_evaluated": total_pins,
+        "coverage_complete": len(skipped) == 0,
+    }
 
     # Reconcile holds the claims lock while it commits, and the report lock whatever its state directory, so
     # no newer decision can land between these final checks and the manifest write.
@@ -619,6 +625,7 @@ def run_recall(
             "skipped_files": skipped,
             "skipped_binary_files": [item["rel_path"] for item in skipped],
             "summary": summary,
+            "coverage": coverage,
             "exit_code": exit_code,
             "ok": exit_code == EXIT_SHIP,
             "cost_usd": 0.0,

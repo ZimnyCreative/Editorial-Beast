@@ -220,6 +220,60 @@ class TestTamperVerifyHarness(unittest.TestCase):
             self.assertFalse(report["ok"])
             self.assertTrue(any(not c["ok"] and c["kind"] == "sealed_concession" for c in report["checks"]))
 
+    def test_verify_fails_closed_on_corrupt_sibling_bet_falsifier(self) -> None:
+        showcase_08 = REPO_ROOT / "examples" / "showcase" / "08-dec4-live-bls-bet"
+        with tempfile.TemporaryDirectory(prefix="eb-ws3-corrupt-bet-") as tmp:
+            bundle = Path(tmp) / "bet_copy"
+            bundle.mkdir()
+            atomic_write(bundle / "sealed_concession.json", (showcase_08 / "sealed_concession.json").read_bytes())
+            atomic_write(bundle / "bet_falsifier.json", b"{malformed json")
+            report = verify_target(bundle)
+            self.assertFalse(report["ok"])
+            self.assertTrue(any("bet_falsifier.json" in err for err in report["errors"]))
+
+    def test_verify_standalone_packet_dir_tamper_test_preserves_run_id_binding(self) -> None:
+        showcase_07 = REPO_ROOT / "examples" / "showcase" / "07-usda-docket-reversal"
+        pkt_src = showcase_07 / "packet" / "flagship-07-usda-docket-reversal"
+        trace_src = showcase_07 / "traces" / "flagship-07-usda-docket-reversal.jsonl"
+        head_src = showcase_07 / "traces" / "flagship-07-usda-docket-reversal.jsonl.head"
+        with tempfile.TemporaryDirectory(prefix="eb-ws3-standalone-pkt-") as tmp:
+            root = Path(tmp)
+            pkt_dst = root / "flagship-07-usda-docket-reversal"
+            pkt_dst.mkdir()
+            for item in pkt_src.iterdir():
+                atomic_write(pkt_dst / item.name, item.read_bytes())
+            # Place matching audit trace in the packet directory's parent and verify standalone packet + tamper-test.
+            atomic_write(root / trace_src.name, trace_src.read_bytes())
+            atomic_write(root / head_src.name, head_src.read_bytes())
+            # Point receipt audit_path at the local staged trace so the copy is completely self-contained.
+            rec = json.loads((pkt_dst / "receipt.json").read_text(encoding="utf-8"))
+            rec["audit_path"] = str(root / trace_src.name)
+            atomic_write(pkt_dst / "receipt.json", canonical_json(rec))
+
+            report = verify_target(pkt_dst, tamper_test=True)
+            self.assertTrue(report["ok"], msg=json.dumps(report, indent=2))
+            self.assertEqual(report["tamper_test"]["summary"], "TAMPER_REJECTED: 3/3")
+            for m in report["tamper_test"]["mutations"]:
+                self.assertTrue(m["pre_mutation_ok"], msg=m)
+                self.assertTrue(m["rejected"], msg=m)
+
+    def test_budget_race_ignores_ambient_frontier_search_backend_env(self) -> None:
+        from frontier.proof import _guarantee_5_budget_race
+
+        prev = os.environ.get("FRONTIER_SEARCH_BACKEND")
+        os.environ["FRONTIER_SEARCH_BACKEND"] = "searxng"
+        try:
+            with tempfile.TemporaryDirectory(prefix="eb-ws3-env-budget-") as tmp:
+                res = _guarantee_5_budget_race(REPO_ROOT, Path(tmp))
+                self.assertTrue(res["ok"], msg=json.dumps(res, indent=2))
+                self.assertEqual(res["exit_code"], 42)
+                self.assertTrue(res["details"]["cli_offline_verified"])
+        finally:
+            if prev is None:
+                os.environ.pop("FRONTIER_SEARCH_BACKEND", None)
+            else:
+                os.environ["FRONTIER_SEARCH_BACKEND"] = prev
+
 
 class TestRedteamHarness(unittest.TestCase):
     def test_archived_120_traces_read_only_confusion_matrix(self) -> None:

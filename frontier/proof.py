@@ -1162,10 +1162,7 @@ def _guarantee_4_midflight_kill(root: Path, work: Path) -> dict[str, Any]:
 
 
 def _guarantee_5_budget_race(root: Path, work: Path) -> dict[str, Any]:
-    """Guarantee 5: Concurrent Spend-Cap Atomic Race -> zero over-commit + real CLI exit 42 ($0.00 spend)."""
-    import io
-    from frontier.cli import main as frontier_cli_main
-
+    """Guarantee 5: Concurrent Spend-Cap Atomic Race -> zero over-commit + real isolated CLI exit 42 ($0.00 spend)."""
     t0 = time.monotonic()
     sub = work / "g5_budget_race"
     state_dir = sub / "state"
@@ -1229,25 +1226,42 @@ def _guarantee_5_budget_race(root: Path, work: Path) -> dict[str, Any]:
     committed_usd = float(snap["total_cost_usd"])
     over_commit = committed_usd > cap_usd + 1e-9
 
-    # Also invoke the real CLI entrypoint under an exhausted cap to observe genuine exit 42.
+    # Invoke the real CLI entrypoint in an isolated child process with a scrubbed environment (zero ambient
+    # FRONTIER_* overrides, zero API keys, and active offline socket guard) to observe genuine process exit 42.
     cli_state = sub / "cli_state"
     cli_out = sub / "cli_out"
     cli_traces = sub / "cli_traces"
+    cli_state.mkdir(parents=True, exist_ok=True)
     corpus_dir = assert_non_symlink_dir(root / "examples" / "corpus")
-    sink_out, sink_err = io.StringIO(), io.StringIO()
-    with contextlib.redirect_stdout(sink_out), contextlib.redirect_stderr(sink_err):
-        cli_exit_code = int(
-            frontier_cli_main([
-                "run",
-                "--corpus", str(corpus_dir),
-                "--backend", "mock",
-                "--max-llm-calls", "0",
-                "--run-id", "proof-g5-budget-cap",
-                "--state-dir", str(cli_state),
-                "--output-dir", str(cli_out),
-                "--traces-dir", str(cli_traces),
-            ])
-        )
+    child_env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(cli_state),
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+    }
+    cli_cmd = [
+        sys.executable, "-I", "-c", _ISOLATED_CLI_BOOT, str(PACKAGE_ROOT),
+        "run",
+        "--corpus", str(corpus_dir),
+        "--backend", "mock",
+        "--search-backend", "local",
+        "--max-llm-calls", "0",
+        "--run-id", "proof-g5-budget-cap",
+        "--state-dir", str(cli_state),
+        "--output-dir", str(cli_out),
+        "--traces-dir", str(cli_traces),
+    ]
+    cli_proc = subprocess.run(
+        cli_cmd,
+        cwd=str(sub),
+        env=child_env,
+        capture_output=True,
+        text=True,
+        timeout=10.0,
+        check=False,
+    )
+    cli_exit_code = int(cli_proc.returncode)
+    cli_offline_verified = "__PROOF_CHILD_OFFLINE__=1" in cli_proc.stdout.splitlines()
 
     ok = (
         len(winners) == 1
@@ -1256,6 +1270,7 @@ def _guarantee_5_budget_race(root: Path, work: Path) -> dict[str, Any]:
         and not over_commit
         and ledger_check.ok
         and cli_exit_code == 42
+        and cli_offline_verified
     )
     return {
         "id": "budget_race",
@@ -1278,6 +1293,7 @@ def _guarantee_5_budget_race(root: Path, work: Path) -> dict[str, Any]:
             "ledger_audit_ok": ledger_check.ok,
             "ledger_head_hash": ledger_check.head_hash,
             "cli_exit_code": cli_exit_code,
+            "cli_offline_verified": cli_offline_verified,
             "real_external_spend_usd": 0.0,
         },
     }
@@ -1402,9 +1418,9 @@ def format_proof_table(report: dict[str, Any]) -> str:
 
 
 def run_proof_cli(argv: list[str] | None = None) -> int:
-    """Entrypoint for `python3 -m frontier.proof` and `frontier proof`."""
+    """Entrypoint for `python3 -m frontier.proof` (and exported for `frontier proof` wiring)."""
     parser = argparse.ArgumentParser(
-        prog="frontier proof",
+        prog="python3 -m frontier.proof",
         description="Run the <15s $0.00 zero-key judge proof across all 6 core guarantees.",
     )
     parser.add_argument(

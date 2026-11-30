@@ -122,18 +122,21 @@ def _extract_release_timestamps(concession_path: Path, data: dict[str, Any]) -> 
             found.append((key, val.strip()))
 
     # Also check sibling falsifier JSON files (e.g., bet_falsifier.json) in the same directory.
+    # Fail closed if a present sibling release-time file is unreadable or malformed JSON!
     parent = concession_path.parent
     if parent.is_dir():
         for name in ("bet_falsifier.json", "falsifier.json", "falsifier_spec.json"):
             sib = parent / name
-            if not sib.is_file() or sib.is_symlink():
+            if not sib.exists() and not sib.is_symlink():
                 continue
+            if sib.is_symlink() or not sib.is_file():
+                raise ValueError(f"Sibling release-time artifact {name} must be a regular non-symlink file")
             try:
                 sib_data = strict_json(_read_bounded(sib))
-            except (OSError, ValueError, RecursionError):
-                continue
+            except (OSError, ValueError, RecursionError) as exc:
+                raise ValueError(f"Malformed or unreadable sibling release-time file {name}: {exc}") from exc
             if not isinstance(sib_data, dict):
-                continue
+                raise ValueError(f"Sibling release-time file {name} must be a JSON object")
             te = sib_data.get("target_event")
             if isinstance(te, dict):
                 sr = te.get("scheduled_release_utc")
@@ -670,18 +673,43 @@ def _build_companion_audit(dest: Path) -> Path:
     return apath
 
 
-def _clone_target(target: Path, clone_dest: Path) -> Path:
+def _clone_target(target: Path, clone_parent: Path) -> Path:
+    """Clone ``target`` inside ``clone_parent`` preserving its exact basename (required for packet run_id binding)."""
+    clone_parent.mkdir(parents=True, exist_ok=True)
+    dest = clone_parent / target.name
     if target.is_file():
-        clone_dest.mkdir(parents=True, exist_ok=True)
-        out = clone_dest / target.name
-        atomic_write(out, _read_bounded(target))
+        atomic_write(dest, _read_bounded(target))
         # Copy companion .head file if cloning a single .jsonl audit file.
         head_src = target.with_name(target.name + ".head")
         if target.name.endswith(".jsonl") and head_src.is_file() and not head_src.is_symlink():
-            atomic_write(out.with_name(out.name + ".head"), _read_bounded(head_src))
-        return out
-    shutil.copytree(target, clone_dest, symlinks=False)
-    return clone_dest
+            atomic_write(dest.with_name(dest.name + ".head"), _read_bounded(head_src))
+        return dest
+    shutil.copytree(target, dest, symlinks=False)
+    # If cloning a standalone packet directory whose audit trace lives outside the directory,
+    # stage the matching audit trace + .head alongside the clone if referenced by a relative receipt audit_path.
+    receipt_p = dest / "receipt.json"
+    if receipt_p.is_file():
+        try:
+            receipt = strict_json(_read_bounded(receipt_p, max_bytes=128 * 1024))
+        except (OSError, ValueError, RecursionError):
+            receipt = None
+        if isinstance(receipt, dict) and isinstance(receipt.get("audit_path"), str):
+            raw_ap = Path(receipt["audit_path"])
+            src_trace = raw_ap if raw_ap.is_absolute() else (target / raw_ap)
+            if (
+                not src_trace.is_file()
+                and isinstance(receipt.get("run_id"), str)
+                and (target.parent / f"{receipt['run_id']}.jsonl").is_file()
+            ):
+                src_trace = target.parent / f"{receipt['run_id']}.jsonl"
+            if src_trace.is_file() and not src_trace.is_symlink() and not src_trace.resolve().is_relative_to(target.resolve()):
+                run_id = str(receipt.get("run_id") or src_trace.stem)
+                cloned_trace = clone_parent / f"{run_id}.jsonl"
+                atomic_write(cloned_trace, _read_bounded(src_trace))
+                src_head = src_trace.with_name(src_trace.name + ".head")
+                if src_head.is_file() and not src_head.is_symlink():
+                    atomic_write(cloned_trace.with_name(cloned_trace.name + ".head"), _read_bounded(src_head))
+    return dest
 
 
 def _run_tamper_mutations(target: Path, base_checks: list[dict[str, Any]]) -> dict[str, Any]:
@@ -691,9 +719,9 @@ def _run_tamper_mutations(target: Path, base_checks: list[dict[str, Any]]) -> di
     with tempfile.TemporaryDirectory(prefix="frontier-tamper-") as tmp:
         tmp_root = Path(tmp).resolve()
 
-        # Mutation 1: 1-byte flip in draft.md (must pass BEFORE mutation and fail AFTER)
+        # Mutation 1: 1-byte flip in draft.md (must pass BEFORE mutation; do NOT mutate if baseline fails)
         m1_dir = tmp_root / "m1_draft"
-        cloned_m1 = _clone_target(target, m1_dir / "target")
+        cloned_m1 = _clone_target(target, m1_dir)
         draft_candidates = (
             [p for p in cloned_m1.rglob("draft.md") if p.is_file() and (p.parent / "receipt.json").is_file()]
             if cloned_m1.is_dir()
@@ -703,32 +731,34 @@ def _run_tamper_mutations(target: Path, base_checks: list[dict[str, Any]]) -> di
             origin = "cloned_target"
             draft_path = sorted(draft_candidates)[0]
             packet_dir = draft_path.parent
-            m1_root = cloned_m1
+            m1_root = m1_dir
         else:
             origin = "companion_probe"
             m1_root = m1_dir / "companion"
             packet_dir = _build_companion_packet(m1_root)
             draft_path = packet_dir / "draft.md"
         pre_m1 = _verify_packet_dir(packet_dir, m1_root)
-        orig_bytes = _read_bounded(draft_path)
-        atomic_write(draft_path, _flip_one_ascii_byte(orig_bytes))
-        post_check = _verify_packet_dir(packet_dir, m1_root)
+        if pre_m1["ok"]:
+            orig_bytes = _read_bounded(draft_path)
+            atomic_write(draft_path, _flip_one_ascii_byte(orig_bytes))
+            post_check = _verify_packet_dir(packet_dir, m1_root)
+            rejected = not post_check["ok"]
+            err_msg = post_check["errors"][0] if post_check["errors"] else ""
+        else:
+            rejected = False
+            err_msg = f"Pre-mutation baseline failed: {pre_m1['errors'][0]}" if pre_m1["errors"] else "Pre-mutation baseline failed"
         mutations.append({
             "mutation": "draft_md_1byte_flip",
             "origin": origin,
             "target_file": draft_path.name,
             "pre_mutation_ok": bool(pre_m1["ok"]),
-            "rejected": bool(pre_m1["ok"] and not post_check["ok"]),
-            "error": (
-                post_check["errors"][0]
-                if pre_m1["ok"] and post_check["errors"]
-                else (f"Pre-mutation baseline failed: {pre_m1['errors'][0]}" if not pre_m1["ok"] and pre_m1["errors"] else "")
-            ),
+            "rejected": bool(rejected),
+            "error": err_msg,
         })
 
-        # Mutation 2: 1-byte flip in claims.lock or sealed_concession.json (must pass BEFORE mutation and fail AFTER)
+        # Mutation 2: 1-byte flip in claims.lock or sealed_concession.json (must pass BEFORE mutation)
         m2_dir = tmp_root / "m2_seal"
-        cloned_m2 = _clone_target(target, m2_dir / "target")
+        cloned_m2 = _clone_target(target, m2_dir)
         m2_base_locks = [c for c in base_checks if c["kind"] in {"claims_lock", "sealed_concession"}]
         if m2_base_locks:
             origin = "cloned_target"
@@ -740,35 +770,37 @@ def _run_tamper_mutations(target: Path, base_checks: list[dict[str, Any]]) -> di
             chosen_kind = "sealed_concession"
             mut_path = _build_companion_concession(m2_dir / "companion")
         pre_m2 = _verify_claims_lock_file(mut_path) if chosen_kind == "claims_lock" else _verify_sealed_concession_file(mut_path)
-        obj = strict_json(_read_bounded(mut_path))
-        if chosen_kind == "claims_lock":
-            if isinstance(obj.get("claims"), list) and obj["claims"] and isinstance(obj["claims"][0], dict):
-                sent = str(obj["claims"][0].get("sentence") or "claim")
-                obj["claims"][0]["sentence"] = _flip_one_json_string_char(sent)
+        if pre_m2["ok"]:
+            obj = strict_json(_read_bounded(mut_path))
+            if chosen_kind == "claims_lock":
+                if isinstance(obj.get("claims"), list) and obj["claims"] and isinstance(obj["claims"][0], dict):
+                    sent = str(obj["claims"][0].get("sentence") or "claim")
+                    obj["claims"][0]["sentence"] = _flip_one_json_string_char(sent)
+                else:
+                    obj["draft_sha256"] = _flip_one_json_string_char(str(obj.get("draft_sha256") or "a" * 64))
+                atomic_write(mut_path, canonical_json(obj))
+                post_check = _verify_claims_lock_file(mut_path)
             else:
-                obj["draft_sha256"] = _flip_one_json_string_char(str(obj.get("draft_sha256") or "a" * 64))
-            atomic_write(mut_path, canonical_json(obj))
-            post_check = _verify_claims_lock_file(mut_path)
+                obj["text_falsified"] = _flip_one_json_string_char(str(obj.get("text_falsified") or "retraction"))
+                atomic_write(mut_path, canonical_json(obj))
+                post_check = _verify_sealed_concession_file(mut_path)
+            rejected = not post_check["ok"]
+            err_msg = post_check["errors"][0] if post_check["errors"] else ""
         else:
-            obj["text_falsified"] = _flip_one_json_string_char(str(obj.get("text_falsified") or "retraction"))
-            atomic_write(mut_path, canonical_json(obj))
-            post_check = _verify_sealed_concession_file(mut_path)
+            rejected = False
+            err_msg = f"Pre-mutation baseline failed: {pre_m2['errors'][0]}" if pre_m2["errors"] else "Pre-mutation baseline failed"
         mutations.append({
             "mutation": "lock_or_concession_1byte_flip",
             "origin": origin,
             "target_file": mut_path.name,
             "pre_mutation_ok": bool(pre_m2["ok"]),
-            "rejected": bool(pre_m2["ok"] and not post_check["ok"]),
-            "error": (
-                post_check["errors"][0]
-                if pre_m2["ok"] and post_check["errors"]
-                else (f"Pre-mutation baseline failed: {pre_m2['errors'][0]}" if not pre_m2["ok"] and pre_m2["errors"] else "")
-            ),
+            "rejected": bool(rejected),
+            "error": err_msg,
         })
 
-        # Mutation 3: 1-line tamper in hash-chained .jsonl (must pass BEFORE mutation and fail AFTER)
+        # Mutation 3: 1-line tamper in hash-chained .jsonl (must pass BEFORE mutation)
         m3_dir = tmp_root / "m3_jsonl"
-        cloned_m3 = _clone_target(target, m3_dir / "target")
+        cloned_m3 = _clone_target(target, m3_dir)
         m3_base_chains = [c for c in base_checks if c["kind"] in {"audit_chain", "lessons_chain"}]
         if m3_base_chains:
             origin = "cloned_target"
@@ -781,28 +813,30 @@ def _run_tamper_mutations(target: Path, base_checks: list[dict[str, Any]]) -> di
             mut_path = _build_companion_audit(m3_dir / "companion")
             chain_kind = "audit"
         pre_m3 = _verify_jsonl_chain_file(mut_path, chain_kind)
-        lines = _read_bounded(mut_path).decode("utf-8").splitlines()
-        row0 = strict_json(lines[0].encode("utf-8"))
-        if chain_kind == "lessons" and "counter_rule" in row0:
-            row0["counter_rule"] = _flip_one_json_string_char(str(row0["counter_rule"]))
-        elif "event" in row0:
-            row0["event"] = _flip_one_json_string_char(str(row0["event"]))
-        elif "stage" in row0:
-            row0["stage"] = _flip_one_json_string_char(str(row0["stage"]))
-        lines[0] = canonical_json(row0).decode("utf-8")
-        atomic_write(mut_path, ("\n".join(lines) + "\n").encode("utf-8"))
-        post_check = _verify_jsonl_chain_file(mut_path, chain_kind)
+        if pre_m3["ok"]:
+            lines = _read_bounded(mut_path).decode("utf-8").splitlines()
+            row0 = strict_json(lines[0].encode("utf-8"))
+            if chain_kind == "lessons" and "counter_rule" in row0:
+                row0["counter_rule"] = _flip_one_json_string_char(str(row0["counter_rule"]))
+            elif "event" in row0:
+                row0["event"] = _flip_one_json_string_char(str(row0["event"]))
+            elif "stage" in row0:
+                row0["stage"] = _flip_one_json_string_char(str(row0["stage"]))
+            lines[0] = canonical_json(row0).decode("utf-8")
+            atomic_write(mut_path, ("\n".join(lines) + "\n").encode("utf-8"))
+            post_check = _verify_jsonl_chain_file(mut_path, chain_kind)
+            rejected = not post_check["ok"]
+            err_msg = post_check["errors"][0] if post_check["errors"] else ""
+        else:
+            rejected = False
+            err_msg = f"Pre-mutation baseline failed: {pre_m3['errors'][0]}" if pre_m3["errors"] else "Pre-mutation baseline failed"
         mutations.append({
             "mutation": "jsonl_1line_tamper",
             "origin": origin,
             "target_file": mut_path.name,
             "pre_mutation_ok": bool(pre_m3["ok"]),
-            "rejected": bool(pre_m3["ok"] and not post_check["ok"]),
-            "error": (
-                post_check["errors"][0]
-                if pre_m3["ok"] and post_check["errors"]
-                else (f"Pre-mutation baseline failed: {pre_m3['errors'][0]}" if not pre_m3["ok"] and pre_m3["errors"] else "")
-            ),
+            "rejected": bool(rejected),
+            "error": err_msg,
         })
 
     rejected_count = sum(1 for m in mutations if m["rejected"])
@@ -909,9 +943,9 @@ def format_verify_report(report: dict[str, Any]) -> str:
 
 
 def run_verify_cli(argv: list[str] | None = None) -> int:
-    """Entrypoint for `python3 -m frontier.tamper_verify` and `frontier verify`."""
+    """Entrypoint for `python3 -m frontier.tamper_verify` (and exported for `frontier verify` wiring)."""
     parser = argparse.ArgumentParser(
-        prog="frontier verify",
+        prog="python3 -m frontier.tamper_verify",
         description="Unified offline verifier for packets, claims.lock, SealedConcession, and .jsonl hash chains.",
     )
     parser.add_argument("path", type=Path, help="Packet directory, showcase bundle, or artifact file to verify.")

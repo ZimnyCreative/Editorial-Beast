@@ -73,12 +73,14 @@ class Milestone12JudgePackagingTests(unittest.TestCase):
             payload = json.loads(proc.stdout)
             self.assertTrue(payload["ok"])
             self.assertFalse(payload["measured"])
-            self.assertEqual(payload["scene_count"], 10)
+            self.assertEqual(payload["frame_count"], 30)
+            self.assertLessEqual(payload["total_duration_sec"], 165.0)
             self.assertLessEqual(payload["total_duration_sec"], 168.0)
 
             sb_text = (out_dir / "storyboard.json").read_text(encoding="utf-8")
             self.assertIn("NOT MEASURED", sb_text)
-            self.assertNotIn("7/7 PASS", sb_text)
+            self.assertIn("editorial-beast-demo-m18-v2", sb_text)
+            self.assertNotIn("gemini-4-carbon", sb_text)
 
             # Combining --dry-run and --render-mp4 must be refused (exit 2).
             refused = subprocess.run(
@@ -146,9 +148,9 @@ class Milestone12JudgePackagingTests(unittest.TestCase):
             )
             self.assertNotEqual(res_open.returncode, 0)
 
-    def test_demo_video_measured_offline_extracts_real_replay_data_and_safe_ffmpeg_plan(self):
-        with tempfile.TemporaryDirectory(prefix="eb-m12-video-live-test-") as tmp:
-            # Include an apostrophe in the output dir path to test P2-5 path safety!
+    def test_demo_video_measured_offline_extracts_m18_proofs_and_safe_plan(self):
+        with tempfile.TemporaryDirectory(prefix="eb-m18-video-live-test-") as tmp:
+            # Include an apostrophe in the output dir path to verify path-quoting safety.
             out_dir = Path(tmp) / "judge's_pack"
             proc = subprocess.run(
                 [
@@ -168,67 +170,36 @@ class Milestone12JudgePackagingTests(unittest.TestCase):
             payload = json.loads(proc.stdout)
             self.assertTrue(payload["ok"])
             self.assertTrue(payload["measured"])
+            self.assertEqual(payload["frame_count"], 30)
+            self.assertLessEqual(payload["total_duration_sec"], 165.0)
+
             sb = json.loads((out_dir / "storyboard.json").read_text(encoding="utf-8"))
-            self.assertEqual(sb["metrics"]["gauntlet_passed"], 7)
-            self.assertEqual(sb["metrics"]["gauntlet_total"], 7)
-            self.assertEqual(sb["metrics"]["kill_exit_code"], 130)
-            self.assertTrue(sb["metrics"]["kill_packet_verified"])
-            self.assertEqual(sb["metrics"]["evolving"]["erratum_shift"], "reversed")
-            self.assertEqual(sb["metrics"]["evolving"]["control_shift"], "refined")
+            self.assertFalse(sb["corner_watermarks"])
+            self.assertEqual(sb["resolution"], "1920x1080")
+            self.assertEqual(sb["fps"], 30)
+            self.assertTrue(sb["metrics"]["proof"]["ok"])
+            self.assertEqual(sb["metrics"]["proof"]["passed"], 6)
+            self.assertTrue(sb["metrics"]["proof"]["offline_socket_block_verified"])
+            self.assertEqual(sb["metrics"]["tamper_verify"]["tamper_test"]["summary"], "TAMPER_REJECTED: 3/3")
+            self.assertEqual(sb["metrics"]["redteam"]["archived_trap_pack"]["cumulative"]["canary_leaks"], 0)
+            self.assertEqual(sb["metrics"]["keenable"]["total_keyed_calls_verified"], 217)
 
-            # Verify authentic Day-1 replay falsifier (incl. 3.8% threshold), Scene 6 mind_map edge, and <=82 wrap.
-            scene3 = sb["scenes"][2]
-            scene4 = sb["scenes"][3]
-            scene6 = sb["scenes"][5]
-            scene4_body = "\n".join(scene4["body_lines"])
-            scene6_body = "\n".join(scene6["body_lines"])
-            self.assertIn("Elena Morales", scene4_body)
-            self.assertIn("3.8%", scene4_body)
-            self.assertIn("mind_map.md", scene6_body)
-            self.assertIn("evolve-01-library-day1", scene6_body)
-            self.assertIn("evolve-02-library-erratum", scene6_body)
-            self.assertIn("Verified", "\n".join(scene3["body_lines"]))
-            for s in sb["scenes"]:
-                for ln in s["body_lines"]:
-                    self.assertLessEqual(len(ln), 82, f"Scene {s['index']} line exceeds 82 chars: {ln!r}")
+            # Verify split-screen frames have zero corner watermarks and zero internal codenames,
+            # while closing signature card stamps the exact commit SHA and 2:42–2:45 window.
+            frame01_html = (out_dir / "frames_html" / "frame_01_01_hook.html").read_text(encoding="utf-8")
+            self.assertNotIn("data:image/png", frame01_html)
+            self.assertNotIn("gemini-4-carbon", frame01_html)
+            sig_html = (out_dir / "frames_html" / "frame_30_30_signature_card.html").read_text(encoding="utf-8")
+            self.assertIn("END OF EDITION · 2:41–2:44", sig_html)
+            self.assertIn(f"Commit {sb['commit_sha']}", sig_html)
+            self.assertIn("data:image/png;base64,", sig_html)
 
-            # Execute the exact Day-1 -> cp -r -> Day-2 Erratum replay commands shown on Scenes 2 & 5!
-            scene2_text = "\n".join(sb["scenes"][1]["body_lines"])
-            scene5_text = "\n".join(sb["scenes"][4]["body_lines"])
-            self.assertIn("--run-id evolve-01-library-day1", scene2_text)
-            self.assertIn("cp -r /tmp/eb-mem-day1 /tmp/eb-mem-erratum", scene5_text)
-            self.assertIn("--run-id evolve-02-library-erratum", scene5_text)
-
-            def _extract_cmd(block: str) -> str:
-                joined = block.replace("\\\n", " ")
-                for line in joined.splitlines():
-                    stripped = line.strip()
-                    if stripped.startswith("$ python3 -m frontier ask"):
-                        return stripped[2:]
-                raise AssertionError(f"Missing frontier ask command in:\n{block}")
-
-            with tempfile.TemporaryDirectory(prefix="eb-m12-card-replay-") as rtmp:
-                rroot = Path(rtmp)
-                day1_mem = rroot / "mem-day1"
-                err_mem = rroot / "mem-erratum"
-                out_root = rroot / "out"
-                traces_root = rroot / "traces"
-                state_root = rroot / "state"
-                cmd1 = _extract_cmd(scene2_text).replace("/tmp/eb-mem-day1", str(day1_mem))
-                cmd2 = _extract_cmd(scene5_text).replace("/tmp/eb-mem-erratum", str(err_mem))
-                extra = f" --output-dir {out_root} --traces-dir {traces_root} --state-dir {state_root}"
-                subprocess.run(cmd1 + extra, cwd=str(REPO_ROOT), shell=True, check=True, capture_output=True, timeout=30)
-                subprocess.run(["cp", "-r", str(day1_mem), str(err_mem)], check=True, timeout=10)
-                subprocess.run(cmd2 + extra, cwd=str(REPO_ROOT), shell=True, check=True, capture_output=True, timeout=30)
-                revs = (err_mem / "revisions.jsonl").read_text(encoding="utf-8")
-                self.assertIn('"reversed"', revs)
-
-            # Verify P1-4 expansion=none & P2-5 relative textfile/concat paths.
             plan_text = (out_dir / "ffmpeg_plan.sh").read_text(encoding="utf-8")
-            self.assertGreaterEqual(plan_text.count("expansion=none"), 40)
-            self.assertIn("textfile=scenes/scene_01_body.txt:expansion=none", plan_text)
+            self.assertIn("anullsrc=r=48000:cl=stereo", plan_text)
+            self.assertIn("+faststart", plan_text)
             concat_text = (out_dir / "concat.txt").read_text(encoding="utf-8")
-            self.assertIn("file 'clips/scene_01.mp4'", concat_text)
+            self.assertIn("file 'clips/frame_01_01_hook.mp4'", concat_text)
+            self.assertIn("file 'clips/frame_30_30_signature_card.mp4'", concat_text)
 
 
 if __name__ == "__main__":

@@ -625,6 +625,19 @@ class TestUnicodeNumericHazardGuard(unittest.TestCase):
                 self.assertEqual(uni_lines, {2}, msg=sep_rep)
                 self.assertEqual(meta_lines, {2}, msg=sep_rep)
 
+            # G6-R7 P2: alt separator before fence token INSIDE an open fence must not create a false closer.
+            for fence in ("```", "~~~"):
+                for sep_name, sep_char in (("ls", "\u2028"), ("ff", "\x0c"), ("nel", "\x85")):
+                    inner_dp = Path(tmp) / f"inner_{fence[0]}_{sep_name}.md"
+                    inner_dp.write_text(
+                        f"{fence}\n{sep_char}{fence}\n{fence}\n"
+                        "Delays fell from 40 to 30 while total trips fell from 1,000 to 500 across the network.\n",
+                        encoding="utf-8",
+                    )
+                    inner_rep = run_redline(inner_dp, strict=True, check_arithmetic=True)
+                    math_lines = {f["line_no"] for f in inner_rep["findings"] if f["kind"] == "MATH_INVERSION"}
+                    self.assertEqual(math_lines, {4}, msg=inner_rep)
+
 
 if __name__ == "__main__":
     unittest.main()

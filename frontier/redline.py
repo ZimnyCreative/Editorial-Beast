@@ -2102,12 +2102,10 @@ def _sanitize_preserving_raw_fences(raw_text: str, *, strip_invisible: bool = Tr
         if is_fence:
             out.append(probe.translate(_ALT_LINE_SEPARATORS))
             continue
-        if in_fence:
-            out.append(probe.translate(_ALT_LINE_SEPARATORS))
-            continue
-        cleaned = _without_format_chars(probe) if strip_invisible else probe
+        cleaned = probe if in_fence or not strip_invisible else _without_format_chars(probe)
         cleaned = cleaned.translate(_ALT_LINE_SEPARATORS)
-        if cleaned.lstrip(" \t").startswith(("```", "~~~")):
+        tokens = ("```", "~~~")
+        if cleaned.lstrip(" \t").startswith(tokens) and not probe.lstrip(" \t").startswith(tokens):
             cleaned = cleaned.replace("```", "   ").replace("~~~", "   ")
         out.append(cleaned)
     return "\n".join(out)
@@ -4354,11 +4352,11 @@ def _arith_excerpt_index(text: str) -> tuple[list[tuple[str, int, int]], list[in
     line_starts: list[int] = []
     offset = 0
     fenced = False
+    fence_marker = ""
     for line in text.split("\n"):
         line_starts.append(offset)
-        if line.strip().startswith("```"):
-            fenced = not fenced
-        elif not fenced:
+        is_fence, fenced, fence_marker = _update_fence_state(line, fenced, fence_marker)
+        if not is_fence and not fenced:
             stream += [(word, offset + start, offset + end) for word, start, end in _arith_excerpt_tokens(line)]
         offset += len(line) + 1
     return stream, [start for _, start, _ in stream], line_starts

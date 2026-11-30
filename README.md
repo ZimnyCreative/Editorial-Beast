@@ -26,7 +26,7 @@ Editorial Beast is not a chatbot wrapper. It is a deterministic, SHA-256 hash-se
 1. **Lock:** Bind numeric claims and verbatim quotes in any draft to SHA-256 primary-source line spans (`claims.lock`).
 2. **Audit & Diff:** Run the `$0.00` Truth Firewall (`spike`, `redline`, `diff --before/--after`, `diff --git`) on human or AI drafts to catch sign flips, unit errors, and undisclosed walkbacks.
 3. **Watch & Abstain:** Evaluate declarative `Decimal` falsifiers against new filings (`check-falsifiers`). Noise, typos, and wrong-docket notices return `NO_NEW_EDITION_HELD` (`0` LLM tokens, `$0.00`, `exit 0`).
-4. **Retract, Recall & Halt:** When a load-bearing fact flips, `reconcile` classifies `CHANGED_MIND` vs. `ORIGINAL_ERROR` (`exit 3`), reveals a `0`-token pre-sealed `SealedConcession` or opens an Evidence Warrant (`warrant.json`, `exit 4`), and `recall` halts downstream `eb:pin` documents.
+4. **Retract, Recall & Halt:** When a load-bearing fact flips, `reconcile` classifies `CHANGED_MIND` vs. `ORIGINAL_ERROR` (`exit 3`) or opens an Evidence Warrant (`warrant.json`, `exit 4`), `falsifier.py` (`evaluate_sealed_concession`) reveals `0`-token pre-sealed `SealedConcession` text, and `recall` halts downstream `eb:pin` documents.
 
 ### Practitioners' Risk-Control Translation Table
 
@@ -35,8 +35,8 @@ Editorial Beast is not a chatbot wrapper. It is a deterministic, SHA-256 hash-se
 | **1** | `claims.lock` (`redline` / `spike`) | Executable Dependency Lockfile for Prose | Pins every numeric figure and verbatim quote to SHA-256 primary-source line spans; separates `VERIFIED`, `UNVERIFIABLE` (never struck through), and `FALSIFIED` |
 | **2** | `diff --before/--after` & `diff --git` | Silent-Walkback & Regression Gate | Detects undisclosed modal softening (`must` → `may`), dropped commitments, and magnitude shifts across draft revisions or git history (`exit 1` with `--strict`) |
 | **3** | `falsifier.py` + `FlipDistance` + `check-falsifiers` | Automated Circuit-Breaker & Restraint Watchdog | Evaluates exact `Decimal` predicates against SHA-256 evidence; abstains at `0` LLM tokens (`NO_NEW_EDITION_HELD`) on typos, noise, and unrelated dockets |
-| **4** | `reconcile` + `SealedConcession` + `recall` (`eb:pin`) | Incident Retraction & Downstream Recall Cascade | Distinguishes `CHANGED_MIND` vs. `ORIGINAL_ERROR` (`exit 3`), emits fail-closed `warrant.json` on missing filings (`exit 4`), and halts pinned downstream docs |
-| **5** | `external_publishing = false` + `KILL_SWITCH` + Budget Lock | Intentional Human Release Gate & Hard Kill Boundary | Every galley renders offline (`CSP: script-src 'none'`); mid-flight socket `SHUT_RDWR` aborts `<500ms` (`exit 130`); `fcntl.flock` spend cap halts at `exit 42` |
+| **4** | `reconcile` + `SealedConcession` + `recall` (`eb:pin`) | Incident Retraction & Downstream Recall Cascade | Distinguishes `CHANGED_MIND` vs. `ORIGINAL_ERROR` (`exit 3`), pairs with `0`-token `SealedConcession` evaluation, emits fail-closed `warrant.json` on missing filings (`exit 4`), and halts pinned downstream docs |
+| **5** | `external_publishing = false` + `KILL_SWITCH` + Budget Lock | Intentional Human Release Gate & Hard Kill Boundary | Strict/modern galleys render offline with `CSP: script-src 'none'` (frozen archival Flagship #6 HTML preserved byte-exact); mid-flight socket `SHUT_RDWR` aborts `<500ms` (`exit 130`); `fcntl.flock` spend cap halts at `exit 42` |
 
 ### Declarative Falsifier & Exact Signed `FlipDistance`
 
@@ -58,7 +58,7 @@ Every falsifier is a hash-sealed JSON predicate evaluated in exact unrounded Pyt
   - `signed_distance_to_threshold = observed_value - threshold` (exact `Decimal`, sized from operands, never rounded).
   - `signed_margin_to_flip > 0` when the thesis **held** with room, `< 0` when the falsifier **fired** past the threshold (e.g., September's `+31,000` revision vs. `+30,000` threshold crossed by `-1,000` jobs past flip), and `0` on the exact boundary (`at_boundary = true`, governed by explicit `tie_triggers` policy).
   - `flip_direction ∈ {up, down, nonzero, none}` reports the exact direction the observed metric must move to flip the verdict.
-- **Intentional Human Release Gate (`external_publishing = false`):** Editorial Beast autonomously gathers, audits, reconciles, retracts drafts, and halts downstream `eb:pin` dependents, but **never** broadcasts externally without human release. All outputs are private offline galleys (`CSP: script-src 'none'`, `0` external requests, SHA-256 hash-sealed).
+- **Intentional Human Release Gate (`external_publishing = false`):** Editorial Beast autonomously gathers, audits, reconciles, retracts drafts, and halts downstream `eb:pin` dependents, but **never** broadcasts externally without human release. Strict and modern galleys render offline with `CSP: script-src 'none'`, `0` external requests, and SHA-256 hash sealing (frozen archival Flagship #6 HTML stays byte-exact from M14).
 - **Honest Scope Boundaries:** Exhibits `06`/`06b` (2026 BLS payrolls), `07` (`USDA-2025-0008` Federal Register docket), and the non-government 3rd-domain fixture (`examples/sre_slo_breach/` SRE `p99`/SLO breach driven by the same declarative engine) are deterministic offline trials against SHA-256-pinned fixtures. Exhibit `08` ([`PRE_REGISTERED_BET.md`](examples/showcase/08-dec4-live-bls-bet/PRE_REGISTERED_BET.md)) is a **live forward judging-window bet** (`PRE_EMBARGO_PENDING`) resolving **Friday, December 4, 2026 at `13:30 UTC`**. See [`FRESHNESS.md`](FRESHNESS.md) for the 72-hour build provenance statement.
 
 ## The 1,000-Job Retraction (Flagship #6 → 06b, Real 2026 BLS Releases)

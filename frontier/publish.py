@@ -77,13 +77,16 @@ _XRAY_V2_CSS = """.eb-status-strip{display:flex;flex-direction:column;gap:8px;pa
 .eb-broadsheet-footer{margin-top:24px;padding-top:12px;border-top:2px solid var(--paper-rule-strong);font-family:var(--font-mono);font-size:.75rem;color:var(--ink-secondary);display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;overflow-wrap:anywhere}
 """
 _ALLOWED_DISPOSITIONS = frozenset({"HELD", "REVISED", "SPIKED", "UNDER_REVIEW", "HALTED", "SUPERSEDED"})
-_ALLOWED_THEN_VS_NOW = frozenset({"CHANGED_MIND", "ORIGINAL_ERROR", "UNDATED_SOURCE_UNRESOLVED"})
+_ALLOWED_THEN_VS_NOW = frozenset({"CHANGED_MIND", "ORIGINAL_ERROR", "UNDATED_SOURCE_UNRESOLVED", "MIXED"})
 _ALLOWED_FALSIFIER_VERDICTS = frozenset({"NO_NEW_EDITION_HELD", "FALSIFIER_MET", "PRE_EMBARGO_PENDING", "DATA_INVALID"})
 _ALLOWED_FLIP_DIRECTIONS = frozenset({"up", "down", "nonzero", "none"})
 _SAFE_UNIT_RE = re.compile(r"^[A-Za-z0-9 %$_./+-]{1,32}$")
 _SAFE_METRIC_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 _FALSIFIED_CLAIM_STATUSES = frozenset({"SIGN_FLIP", "MAGNITUDE_DRIFT", "QUOTE_DRIFTED", "FALSIFIED"})
-_UNVERIFIABLE_CLAIM_STATUSES = frozenset({"UNVERIFIABLE", "SOURCE_QUARANTINED"})
+_UNVERIFIABLE_CLAIM_STATUSES = frozenset({"UNVERIFIABLE", "SOURCE_QUARANTINED", "UNDER_REVIEW"})
+_MAX_DECIMAL_INPUT_CHARS = 64
+_MAX_DECIMAL_SIG_DIGITS = 40
+_MAX_DECIMAL_EXPONENT = 30
 
 _SAFE_ARTICLE_HREF_RE = re.compile(r"[A-Za-z0-9._-]+\.html")
 _HEX64_RE = re.compile(r"[0-9a-f]{64}")
@@ -1552,14 +1555,29 @@ def _dissent_free_text(dissent: dict) -> list[str]:
 
 
 def _format_safe_decimal_str(raw: object) -> str | None:
-    """Parse a finite numeric value into a clean string without scientific notation or bools."""
+    """Parse a bounded finite numeric value into a short string without scientific notation or bools."""
     if raw is None or isinstance(raw, bool):
         return None
-    try:
-        dec = raw if isinstance(raw, Decimal) else Decimal(str(raw).strip())
-    except (InvalidOperation, ValueError):
-        return None
+    if isinstance(raw, Decimal):
+        dec = raw
+    else:
+        raw_str = str(raw).strip()
+        if not raw_str or len(raw_str) > _MAX_DECIMAL_INPUT_CHARS:
+            return None
+        try:
+            dec = Decimal(raw_str)
+        except (InvalidOperation, ValueError):
+            return None
     if not dec.is_finite():
+        return None
+    tup = dec.as_tuple()
+    exp = tup.exponent
+    if (
+        not isinstance(exp, int)
+        or len(tup.digits) > _MAX_DECIMAL_SIG_DIGITS
+        or abs(exp) > _MAX_DECIMAL_EXPONENT
+        or abs(dec.adjusted()) > _MAX_DECIMAL_EXPONENT
+    ):
         return None
     rendered = format(dec, "f")
     if "." in rendered:
@@ -1588,11 +1606,17 @@ def _normalize_disposition_label(
         if candidate_tvn in _ALLOWED_THEN_VS_NOW:
             then_vs_now = candidate_tvn
     css_key = cleaned.lower().replace("_", "-")
-    display = f"{cleaned} · {then_vs_now}" if (cleaned == "REVISED" and then_vs_now) else cleaned
+    display = f"{cleaned} · {then_vs_now}" if (cleaned in {"REVISED", "SPIKED"} and then_vs_now) else cleaned
     return css_key, display
 
 
-def _render_flip_distance_pill(flip_distance: dict | None) -> str:
+def _render_flip_distance_pill(
+    flip_distance: dict | None,
+    *,
+    private_norms: tuple[tuple[str, ...], tuple[str, ...]] = ((), ()),
+    private_phrases: tuple[str, ...] = (),
+    withhold_all_free_text: bool = False,
+) -> str:
     """Render a high-contrast FlipDistance badge pill from a validated FlipDistance dict."""
     if not isinstance(flip_distance, dict):
         return ""
@@ -1604,7 +1628,15 @@ def _render_flip_distance_pill(flip_distance: dict | None) -> str:
     if margin is None:
         margin = _format_safe_decimal_str(flip_distance.get("signed_distance_to_threshold"))
     raw_unit = str(flip_distance.get("unit") or "").strip()
-    unit = f" {raw_unit}" if raw_unit and _SAFE_UNIT_RE.fullmatch(raw_unit) else ""
+    if (
+        not raw_unit
+        or withhold_all_free_text
+        or not _SAFE_UNIT_RE.fullmatch(raw_unit)
+        or _has_private_leak_any(raw_unit, private_norms, private_phrases)
+    ):
+        unit = ""
+    else:
+        unit = f" {raw_unit}"
     raw_dir = str(flip_distance.get("flip_direction") or "").strip().lower()
     dir_part = f" · dir: {raw_dir}" if raw_dir in _ALLOWED_FLIP_DIRECTIONS else ""
     if margin is not None:
@@ -1615,25 +1647,92 @@ def _render_flip_distance_pill(flip_distance: dict | None) -> str:
     return f'<span class="eb-pill eb-pill-flip">{esc(label)}</span>'
 
 
+def _verify_sealed_concession_commitment(sc: dict) -> bool:
+    """Verify full SealedConcession commitment_sha256 when spec fields are present."""
+    commit_sha = str(sc.get("commitment_sha256") or "").strip().lower()
+    pred_sha = str(sc.get("predicate_sha256") or "").strip().lower()
+    if not _HEX64_RE.fullmatch(commit_sha) or not _HEX64_RE.fullmatch(pred_sha):
+        return False
+    spec_fields = {"concession_id", "comparison_rules", "text_falsified", "text_survives", "text_halt"}
+    if spec_fields & set(sc):
+        from frontier.falsifier import SealedConcession
+
+        payload = {k: v for k, v in sc.items() if k != "draft_sha256"}
+        try:
+            obj = SealedConcession.from_dict(payload)
+        except (TypeError, ValueError):
+            return False
+        if obj.commitment_sha256() != commit_sha:
+            return False
+    return True
+
+
 def _render_sealed_concession_pill(
     sealed_concession: dict | None,
     *,
     expected_predicate_sha256: str = "",
 ) -> str:
-    """Render a SHA-256 SealedConcession badge pill only when digests are valid 64-hex SHA-256 strings."""
-    if not isinstance(sealed_concession, dict):
+    """Render a SHA-256 SealedConcession badge pill only when digests verify and do not contradict."""
+    if not isinstance(sealed_concession, dict) or not _verify_sealed_concession_commitment(sealed_concession):
         return ""
     commit_sha = str(sealed_concession.get("commitment_sha256") or "").strip().lower()
     pred_sha = str(sealed_concession.get("predicate_sha256") or "").strip().lower()
-    if not _HEX64_RE.fullmatch(commit_sha):
+    expected = expected_predicate_sha256.strip().lower()
+    if expected and _HEX64_RE.fullmatch(expected) and pred_sha != expected:
         return ""
     esc = html.escape
-    parts = [f"SealedConcession · sha256:{commit_sha[:12]}…"]
-    if _HEX64_RE.fullmatch(pred_sha):
-        expected = expected_predicate_sha256.strip().lower()
-        match_note = " MATCH" if (expected and _HEX64_RE.fullmatch(expected) and pred_sha == expected) else ""
-        parts.append(f"predicate:{pred_sha[:8]}…{match_note}")
+    match_note = " MATCH" if (expected and _HEX64_RE.fullmatch(expected) and pred_sha == expected) else ""
+    parts = [f"SealedConcession · sha256:{commit_sha[:12]}…", f"predicate:{pred_sha[:8]}…{match_note}"]
     return f'<span class="eb-pill eb-pill-concession">{esc(" · ".join(parts))}</span>'
+
+
+def _extract_reconcile_flip_distance(report: dict | None) -> dict | None:
+    if not isinstance(report, dict):
+        return None
+    if isinstance(report.get("flip_distance"), dict):
+        return report["flip_distance"]
+    fe = report.get("falsifier_evaluation")
+    if isinstance(fe, dict):
+        if isinstance(fe.get("flip_distance"), dict):
+            return fe["flip_distance"]
+        if str(fe.get("verdict") or "").strip().upper() in _ALLOWED_FALSIFIER_VERDICTS:
+            return fe
+    return None
+
+
+def _extract_reconcile_predicate_sha(report: dict | None) -> str:
+    if not isinstance(report, dict):
+        return ""
+    direct = str(report.get("predicate_sha256") or "").strip().lower()
+    if _HEX64_RE.fullmatch(direct):
+        return direct
+    fe = report.get("falsifier_evaluation")
+    if isinstance(fe, dict):
+        nested = str(fe.get("predicate_sha256") or "").strip().lower()
+        if _HEX64_RE.fullmatch(nested):
+            return nested
+    return ""
+
+
+def _validate_reconcile_report_for_render(report: dict | None, packet_draft_sha: str) -> dict | None:
+    """Reject canonical reconcile reports whose seal fails verification or whose draft hash contradicts the packet."""
+    if not isinstance(report, dict):
+        return None
+    # Verify seal whenever canonical schema or seal field is present.
+    if "reconcile_seal_sha256" in report or report.get("schema_version") == "frontier-reconcile-v1":
+        from frontier.reconcile import verify_reconcile_decision
+
+        ok, _errors = verify_reconcile_decision(report)
+        if not ok:
+            return None
+    if packet_draft_sha:
+        pkt_sha = packet_draft_sha.strip().lower()
+        lock_obj = report.get("lock") if isinstance(report.get("lock"), dict) else {}
+        for cand in (report.get("draft_sha256"), report.get("lock_draft_sha256"), lock_obj.get("draft_sha256")):
+            c = str(cand or "").strip().lower()
+            if c and c != pkt_sha:
+                return None
+    return report
 
 
 def _render_xray_status_strip(
@@ -1653,13 +1752,32 @@ def _render_xray_status_strip(
 ) -> tuple[str, str]:
     """Render the 2-second pure-CSS disposition status strip, verdict pills, and optional claim ledger."""
     esc = html.escape
-    report = reconcile_report if isinstance(reconcile_report, dict) else None
-    effective_fd = flip_distance if isinstance(flip_distance, dict) else (
-        report.get("flip_distance") if report and isinstance(report.get("flip_distance"), dict) else None
+    pkt_draft_sha = str((packet.get("artifact_hashes") or {}).get("draft.md") or "").strip().lower()
+    report = _validate_reconcile_report_for_render(
+        reconcile_report if isinstance(reconcile_report, dict) else None,
+        pkt_draft_sha,
     )
-    effective_sc = sealed_concession if isinstance(sealed_concession, dict) else (
+    report_pred_sha = _extract_reconcile_predicate_sha(report)
+    raw_fd = flip_distance if isinstance(flip_distance, dict) else _extract_reconcile_flip_distance(report)
+    effective_fd: dict | None = None
+    if isinstance(raw_fd, dict):
+        fd_draft = str(raw_fd.get("draft_sha256") or "").strip().lower()
+        fd_pred = str(raw_fd.get("predicate_sha256") or "").strip().lower()
+        draft_conflict = bool(fd_draft and pkt_draft_sha and fd_draft != pkt_draft_sha)
+        pred_conflict = bool(fd_pred and report_pred_sha and fd_pred != report_pred_sha)
+        if not draft_conflict and not pred_conflict:
+            effective_fd = raw_fd
+    raw_sc = sealed_concession if isinstance(sealed_concession, dict) else (
         report.get("sealed_concession") if report and isinstance(report.get("sealed_concession"), dict) else None
     )
+    effective_sc: dict | None = None
+    if isinstance(raw_sc, dict):
+        sc_draft = str(raw_sc.get("draft_sha256") or "").strip().lower()
+        sc_pred = str(raw_sc.get("predicate_sha256") or "").strip().lower()
+        draft_conflict = bool(sc_draft and pkt_draft_sha and sc_draft != pkt_draft_sha)
+        pred_conflict = bool(sc_pred and report_pred_sha and sc_pred != report_pred_sha)
+        if not draft_conflict and not pred_conflict:
+            effective_sc = raw_sc
 
     # 1) Determine top disposition banner (fail-closed against closed vocabularies).
     resolved: tuple[str, str] | None = None
@@ -1685,12 +1803,22 @@ def _render_xray_status_strip(
         fd_verdict = str((effective_fd or {}).get("verdict") or "").strip().upper()
         if fd_verdict == "FALSIFIER_MET":
             resolved = ("revised", "REVISED · CHANGED_MIND")
+        elif fd_verdict in {"PRE_EMBARGO_PENDING", "DATA_INVALID"}:
+            resolved = ("under-review", "UNDER_REVIEW")
         elif epistemic_counts.get("unsourced-assertion", 0) > 0:
             resolved = ("under-review", "UNDER_REVIEW")
         else:
             resolved = ("held", "HELD")
 
     css_key, disp_label = resolved
+
+    def _safe_label(raw_val: object, pattern: re.Pattern[str]) -> str:
+        text = str(raw_val or "").strip()
+        if not text or withhold_all_free_text or not pattern.fullmatch(text):
+            return ""
+        if _has_private_leak_any(text, private_norms, private_phrases):
+            return ""
+        return text
 
     # 2) Compute verified / unverifiable / falsified counts & short SHA+line anchor.
     verified_count = 0
@@ -1699,18 +1827,46 @@ def _render_xray_status_strip(
     first_verified_anchor = ""
     ledger_rows: list[str] = []
 
-    report_claims = report.get("claims") if (report and isinstance(report.get("claims"), list)) else []
+    locked_by_id = {
+        str(cl.get("claim_id") or "").strip(): cl
+        for cl in locked_claims
+        if isinstance(cl, dict) and cl.get("claim_id")
+    }
+    report_claims = (
+        report.get("claim_dispositions")
+        if (report and isinstance(report.get("claim_dispositions"), list))
+        else (report.get("claims") if (report and isinstance(report.get("claims"), list)) else [])
+    )
     if report_claims:
         for row in report_claims:
             if not isinstance(row, dict):
                 continue
-            status = str(row.get("status") or "").strip().upper()
-            sid = str(row.get("source_id") or "").strip()
-            safe_sid = sid if _SAFE_SOURCE_ID_RE.fullmatch(sid) else ""
-            ln = _safe_line_no(row.get("line_start")) or _safe_line_no(row.get("line_no"))
-            sha_raw = str(row.get("source_sha256") or "").strip().lower()
-            short_sha = sha_raw[:10] if _HEX64_RE.fullmatch(sha_raw) else ""
-            anchor_bits = [bit for bit in (f"{safe_sid}:L{ln}" if (safe_sid and ln) else safe_sid, f"sha256:{short_sha}" if short_sha else "") if bit]
+            raw_cid = str(row.get("claim_id") or "").strip()
+            locked_meta = locked_by_id.get(raw_cid, {})
+            status = str(
+                row.get("recheck_status") or row.get("status") or row.get("disposition") or ""
+            ).strip().upper()
+            safe_sid = _safe_label(row.get("source_id") or locked_meta.get("source_id"), _SAFE_SOURCE_ID_RE)
+            ln = (
+                _safe_line_no(row.get("line_start"))
+                or _safe_line_no(row.get("line_no"))
+                or _safe_line_no(locked_meta.get("line_start"))
+            )
+            sha_raw = str(
+                row.get("new_source_sha256")
+                or row.get("source_sha256")
+                or locked_meta.get("source_sha256")
+                or ""
+            ).strip().lower()
+            short_sha = sha_raw[:10] if (_HEX64_RE.fullmatch(sha_raw) and not withhold_all_free_text) else ""
+            anchor_bits = [
+                bit
+                for bit in (
+                    f"{safe_sid}:L{ln}" if (safe_sid and ln) else safe_sid,
+                    f"sha256:{short_sha}" if short_sha else "",
+                )
+                if bit
+            ]
             anchor = " · ".join(anchor_bits)
 
             if status in {"HELD", "VERIFIED"}:
@@ -1718,18 +1874,15 @@ def _render_xray_status_strip(
                 if not first_verified_anchor and anchor:
                     first_verified_anchor = anchor
                 pill_html = '<span class="eb-pill eb-pill-verified">VERIFIED</span>'
-            elif status in _FALSIFIED_CLAIM_STATUSES:
+            elif status in _FALSIFIED_CLAIM_STATUSES or status in {"REVISED", "SPIKED"}:
                 falsified_count += 1
                 pill_html = f'<span class="eb-pill eb-pill-falsified">FALSIFIED · {esc(status)}</span>'
-            elif status in _UNVERIFIABLE_CLAIM_STATUSES:
-                unverifiable_count += 1
-                pill_html = '<span class="eb-pill eb-pill-unverifiable">UNVERIFIABLE — Not Re-Confirmed</span>'
             else:
                 unverifiable_count += 1
                 pill_html = '<span class="eb-pill eb-pill-unverifiable">UNVERIFIABLE — Not Re-Confirmed</span>'
 
-            raw_claim_id = str(row.get("claim_id") or "").strip()
-            cid_html = f" <code>{esc(raw_claim_id)}</code>" if _SAFE_SOURCE_ID_RE.fullmatch(raw_claim_id) else ""
+            safe_cid = _safe_label(raw_cid, _SAFE_SOURCE_ID_RE)
+            cid_html = f" <code>{esc(safe_cid)}</code>" if safe_cid else ""
             anchor_html = f" <code>{esc(anchor)}</code>" if anchor else ""
             raw_sent = str(row.get("sentence") or "").strip()
             if withhold_all_free_text or _has_private_leak_any(raw_sent, private_norms, private_phrases):
@@ -1741,44 +1894,48 @@ def _render_xray_status_strip(
             ledger_rows.append(f"<li>{pill_html}{cid_html}{anchor_html}{sent_html}</li>")
     else:
         verified_count = len(locked_claims) if locked_claims else epistemic_counts.get("evidence", 0)
-        if locked_claims:
-            cl0 = locked_claims[0]
-            sid = str(cl0.get("source_id") or "").strip()
-            ln = _safe_line_no(cl0.get("line_start"))
-            sha_raw = str(cl0.get("source_sha256") or "").strip().lower()
-            bits = []
-            if _SAFE_SOURCE_ID_RE.fullmatch(sid):
-                bits.append(f"{sid}:L{ln}" if ln else sid)
-            if _HEX64_RE.fullmatch(sha_raw):
-                bits.append(f"sha256:{sha_raw[:10]}")
-            first_verified_anchor = " · ".join(bits)
-        elif packet.get("quotes"):
-            for q in packet["quotes"]:
-                if isinstance(q, dict) and not _is_private_non_quotable(q):
-                    sid = str(q.get("source_id") or "").strip()
-                    ln = _safe_line_no(q.get("line_start")) or _safe_line_no(q.get("line_no"))
-                    sha_raw = str(q.get("source_sha256") or "").strip().lower()
-                    bits = []
-                    if _SAFE_SOURCE_ID_RE.fullmatch(sid):
-                        bits.append(f"{sid}:L{ln}" if ln else sid)
-                    if _HEX64_RE.fullmatch(sha_raw):
-                        bits.append(f"sha256:{sha_raw[:10]}")
-                    if bits:
-                        first_verified_anchor = " · ".join(bits)
-                        break
+        if not withhold_all_free_text:
+            if locked_claims:
+                cl0 = locked_claims[0]
+                safe_sid = _safe_label(cl0.get("source_id"), _SAFE_SOURCE_ID_RE)
+                ln = _safe_line_no(cl0.get("line_start"))
+                sha_raw = str(cl0.get("source_sha256") or "").strip().lower()
+                bits = []
+                if safe_sid:
+                    bits.append(f"{safe_sid}:L{ln}" if ln else safe_sid)
+                if _HEX64_RE.fullmatch(sha_raw):
+                    bits.append(f"sha256:{sha_raw[:10]}")
+                first_verified_anchor = " · ".join(bits)
+            elif packet.get("quotes"):
+                for q in packet["quotes"]:
+                    if isinstance(q, dict) and not _is_private_non_quotable(q):
+                        safe_sid = _safe_label(q.get("source_id"), _SAFE_SOURCE_ID_RE)
+                        ln = _safe_line_no(q.get("line_start")) or _safe_line_no(q.get("line_no"))
+                        sha_raw = str(q.get("source_sha256") or "").strip().lower()
+                        bits = []
+                        if safe_sid:
+                            bits.append(f"{safe_sid}:L{ln}" if ln else safe_sid)
+                        if _HEX64_RE.fullmatch(sha_raw):
+                            bits.append(f"sha256:{sha_raw[:10]}")
+                        if bits:
+                            first_verified_anchor = " · ".join(bits)
+                            break
 
         fresh_sum = (packet.get("freshness") or {}).get("summary") if isinstance(packet.get("freshness"), dict) else None
         if isinstance(fresh_sum, dict):
-            unverifiable_count = int(fresh_sum.get("unverifiable", 0) or 0) + int(fresh_sum.get("missing", 0) or 0)
-        if isinstance(effective_fd, dict) and str(effective_fd.get("verdict") or "").strip().upper() == "FALSIFIER_MET":
+            unverifiable_count += int(fresh_sum.get("unverifiable", 0) or 0) + int(fresh_sum.get("missing", 0) or 0)
+        # Unsourced assertions are unverified (never adjudicated as FALSIFIED).
+        unverifiable_count += epistemic_counts.get("unsourced-assertion", 0)
+        fd_v = str((effective_fd or {}).get("verdict") or "").strip().upper()
+        if fd_v == "FALSIFIER_MET":
             falsified_count += 1
-        falsified_count += epistemic_counts.get("unsourced-assertion", 0)
+        elif fd_v in {"PRE_EMBARGO_PENDING", "DATA_INVALID"}:
+            unverifiable_count += 1
 
     silent_walkbacks = 0
     if isinstance(claim_diff, dict) and isinstance(claim_diff.get("changes"), list):
         after_sha = str(claim_diff.get("after_sha256") or "").strip().lower()
-        pkt_sha = str((packet.get("artifact_hashes") or {}).get("draft.md") or "").strip().lower()
-        if pkt_sha and after_sha == pkt_sha:
+        if pkt_draft_sha and after_sha == pkt_draft_sha:
             silent_walkbacks = sum(
                 1
                 for ch in claim_diff["changes"]
@@ -1787,7 +1944,7 @@ def _render_xray_status_strip(
             )
 
     pills: list[str] = []
-    if verified_count > 0 or (falsified_count == 0 and unverifiable_count == 0):
+    if verified_count > 0:
         anchor_suffix = f" · {first_verified_anchor}" if first_verified_anchor else ""
         pills.append(
             f'<span class="eb-pill eb-pill-verified">VERIFIED ({verified_count}){esc(anchor_suffix)}</span>'
@@ -1801,10 +1958,15 @@ def _render_xray_status_strip(
     if silent_walkbacks > 0:
         pills.append(f'<span class="eb-pill eb-pill-falsified">SILENT WALKBACK ({silent_walkbacks})</span>')
 
-    fd_pill = _render_flip_distance_pill(effective_fd)
+    fd_pill = _render_flip_distance_pill(
+        effective_fd,
+        private_norms=private_norms,
+        private_phrases=private_phrases,
+        withhold_all_free_text=withhold_all_free_text,
+    )
     if fd_pill:
         pills.append(fd_pill)
-    expected_pred = str((report or {}).get("predicate_sha256") or (effective_sc or {}).get("predicate_sha256") or "")
+    expected_pred = report_pred_sha or str((effective_sc or {}).get("predicate_sha256") or "")
     sc_pill = _render_sealed_concession_pill(effective_sc, expected_predicate_sha256=expected_pred)
     if sc_pill:
         pills.append(sc_pill)
@@ -1828,11 +1990,12 @@ def _render_xray_status_strip(
     return status_strip_html, ledger_html
 
 
-def _render_broadsheet_footer() -> str:
+def _render_broadsheet_footer(*, content_security_policy: bool = True) -> str:
+    csp_label = "CSP: script-src 'none'" if content_security_policy else "Zero-JS Offline Broadsheet"
     return (
         '<footer class="eb-broadsheet-footer" role="contentinfo">'
-        "<span>CSP: script-src 'none' · 0 external requests · external_publishing = false</span>"
-        "<span>SHA-256 hash-sealed · Zero-JS Pure-CSS X-Ray</span>"
+        f"<span>{csp_label} · 0 external requests · external_publishing = false</span>"
+        "<span>SHA-256 hash-sealed · Pure-CSS X-Ray</span>"
         "</footer>\n"
     )
 
@@ -2029,7 +2192,7 @@ def _render_packet_article_html(
             private_phrases=private_phrases,
             withhold_all_free_text=has_private_sources,
         )
-        footer_html = _render_broadsheet_footer()
+        footer_html = _render_broadsheet_footer(content_security_policy=content_security_policy)
     else:
         status_strip_html = ""
         claim_ledger_html = ""
@@ -2513,51 +2676,87 @@ def _claim_diff_binds(diff: dict, draft_sha256: str) -> bool:
     return isinstance(diff.get("changes"), list) and diff.get("after_sha256") == draft_sha256
 
 
-def _reconcile_report_binds(report: dict, draft_sha256: str) -> bool:
-    if not isinstance(report, dict):
+def _discover_packet_sidecar(
+    run_dir: Path,
+    name: str,
+    allowed_roots: tuple[Path, ...],
+    accept,
+) -> dict | None:
+    """Confined regular, non-symlink ``name`` strictly inside ``run_dir`` (matches CLI packet staging)."""
+    try:
+        loaded = _parse_sidecar_object(_read_within_roots(run_dir / name, allowed_roots), name)
+        if accept(loaded):
+            return loaded
+    except KillSwitchTripped:
+        raise
+    except _VERIFY_ERRORS:
+        return None
+    return None
+
+
+def _reconcile_report_binds(
+    report: dict,
+    draft_sha256: str,
+    *,
+    lock_seal_sha256: str = "",
+) -> bool:
+    """Fail-closed canonical seal + draft-hash binding check for reconcile_report.json."""
+    if not isinstance(report, dict) or not draft_sha256:
         return False
-    disp = str(report.get("disposition") or "").strip().upper()
-    if disp not in _ALLOWED_DISPOSITIONS:
+    from frontier.reconcile import verify_reconcile_decision
+
+    ok, _errors = verify_reconcile_decision(report, expect_lock_seal=lock_seal_sha256)
+    if not ok:
         return False
-    seal = report.get("report_seal_sha256")
-    if seal is not None and not _HEX64_RE.fullmatch(str(seal).strip().lower()):
-        return False
+    expected_draft = draft_sha256.strip().lower()
     lock_obj = report.get("lock") if isinstance(report.get("lock"), dict) else {}
-    bound_sha = (
-        str(report.get("draft_sha256") or "").strip().lower()
-        or str(report.get("lock_draft_sha256") or "").strip().lower()
-        or str(lock_obj.get("draft_sha256") or "").strip().lower()
-    )
-    return bool(draft_sha256) and bound_sha == draft_sha256.strip().lower()
+    supplied = [
+        str(cand).strip().lower()
+        for cand in (report.get("draft_sha256"), report.get("lock_draft_sha256"), lock_obj.get("draft_sha256"))
+        if str(cand or "").strip()
+    ]
+    return bool(supplied) and all(sha == expected_draft for sha in supplied)
 
 
 def _flip_distance_binds(fd: dict, draft_sha256: str, *, predicate_sha256: str = "") -> bool:
+    """Fail-closed binding check: at least one hash must match and NO supplied hash may contradict."""
     if not isinstance(fd, dict):
         return False
     if str(fd.get("verdict") or "").strip().upper() not in _ALLOWED_FALSIFIER_VERDICTS:
         return False
+    expected_draft = draft_sha256.strip().lower()
+    expected_pred = predicate_sha256.strip().lower()
     fd_draft = str(fd.get("draft_sha256") or "").strip().lower()
-    if fd_draft and draft_sha256 and fd_draft == draft_sha256.strip().lower():
-        return True
     fd_pred = str(fd.get("predicate_sha256") or "").strip().lower()
-    if fd_pred and predicate_sha256 and _HEX64_RE.fullmatch(fd_pred) and fd_pred == predicate_sha256.strip().lower():
-        return True
-    return False
+    if fd_draft:
+        if not expected_draft or fd_draft != expected_draft:
+            return False
+    if fd_pred:
+        if not _HEX64_RE.fullmatch(fd_pred):
+            return False
+        if expected_pred and fd_pred != expected_pred:
+            return False
+    matched_draft = bool(fd_draft and expected_draft and fd_draft == expected_draft)
+    matched_pred = bool(fd_pred and expected_pred and fd_pred == expected_pred)
+    return matched_draft or matched_pred
 
 
 def _sealed_concession_binds(sc: dict, draft_sha256: str, *, predicate_sha256: str = "") -> bool:
-    if not isinstance(sc, dict):
+    """Fail-closed commitment seal + non-contradictory hash binding check for sealed_concession.json."""
+    if not isinstance(sc, dict) or not _verify_sealed_concession_commitment(sc):
         return False
-    commit_sha = str(sc.get("commitment_sha256") or "").strip().lower()
-    pred_sha = str(sc.get("predicate_sha256") or "").strip().lower()
-    if not _HEX64_RE.fullmatch(commit_sha) or not _HEX64_RE.fullmatch(pred_sha):
-        return False
+    expected_draft = draft_sha256.strip().lower()
+    expected_pred = predicate_sha256.strip().lower()
     sc_draft = str(sc.get("draft_sha256") or "").strip().lower()
-    if sc_draft and draft_sha256 and sc_draft == draft_sha256.strip().lower():
-        return True
-    if predicate_sha256 and pred_sha == predicate_sha256.strip().lower():
-        return True
-    return False
+    sc_pred = str(sc.get("predicate_sha256") or "").strip().lower()
+    if sc_draft:
+        if not expected_draft or sc_draft != expected_draft:
+            return False
+    if expected_pred and sc_pred != expected_pred:
+        return False
+    matched_draft = bool(sc_draft and expected_draft and sc_draft == expected_draft)
+    matched_pred = bool(expected_pred and sc_pred == expected_pred)
+    return matched_draft or matched_pred
 
 
 def _verify_audit_buffers(log: bytes, checkpoint: bytes, run_id: str) -> tuple[list[dict], str]:
@@ -3507,17 +3706,21 @@ def _vet_packet(
         packet_lock = _discover_bound_sidecar(
             run_dir, "draft.claims.lock", allowed_roots, lambda doc: _claims_lock_binds(doc, draft_sha),
         )
-    packet_reconcile = _discover_bound_sidecar(
-        run_dir, "reconcile_report.json", allowed_roots, lambda doc: _reconcile_report_binds(doc, draft_sha),
+    lock_seal = str((packet_lock or {}).get("lock_seal_sha256") or "").strip().lower()
+    packet_reconcile = _discover_packet_sidecar(
+        run_dir,
+        "reconcile_report.json",
+        allowed_roots,
+        lambda doc: _reconcile_report_binds(doc, draft_sha, lock_seal_sha256=lock_seal),
     )
-    pred_sha = str((packet_reconcile or {}).get("predicate_sha256") or "").strip().lower()
-    packet_fd = _discover_bound_sidecar(
+    pred_sha = _extract_reconcile_predicate_sha(packet_reconcile)
+    packet_fd = _discover_packet_sidecar(
         run_dir,
         "flip_distance.json",
         allowed_roots,
         lambda doc: _flip_distance_binds(doc, draft_sha, predicate_sha256=pred_sha),
     )
-    packet_sc = _discover_bound_sidecar(
+    packet_sc = _discover_packet_sidecar(
         run_dir,
         "sealed_concession.json",
         allowed_roots,

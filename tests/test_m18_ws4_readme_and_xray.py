@@ -13,9 +13,15 @@ from pathlib import Path
 
 from frontier.publish import (
     _XRAY_V2_CSS,
+    _flip_distance_binds,
+    _format_safe_decimal_str,
+    _reconcile_report_binds,
+    _sealed_concession_binds,
     publish_packets,
     render_broadsheet_html,
 )
+from frontier.reconcile import compute_reconcile_seal, run_reconcile
+from frontier.redline import run_redline
 from frontier.safety.audit import has_secret_text
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -327,17 +333,37 @@ class XRayTwoSecondVisualLegibilityTests(unittest.TestCase):
             (pkt_dir / "receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
             pred_sha = "e" * 64
             commit_sha = "f" * 64
-            (pkt_dir / "reconcile_report.json").write_text(
-                json.dumps(
+            canonical_report = {
+                "schema_version": "frontier-reconcile-v1",
+                "run_id": "run-ws4",
+                "disposition": "REVISED",
+                "then_vs_now": "CHANGED_MIND",
+                "draft_sha256": draft_sha,
+                "lock_seal_sha256": "a" * 64,
+                "audit_head": "b" * 64,
+                "claim_dispositions": [
                     {
+                        "claim_id": "C001",
+                        "disposition": "HELD",
+                        "recheck_status": "HELD",
+                        "sentence": "Held claim.",
+                        "new_source_sha256": "c" * 64,
+                    },
+                    {
+                        "claim_id": "C002",
                         "disposition": "REVISED",
-                        "then_vs_now": "CHANGED_MIND",
-                        "draft_sha256": draft_sha,
-                        "predicate_sha256": pred_sha,
-                    }
-                ),
-                encoding="utf-8",
-            )
+                        "recheck_status": "SIGN_FLIP",
+                        "sentence": "Flipped claim.",
+                        "new_source_sha256": "d" * 64,
+                    },
+                ],
+                "falsifier_evaluation": {
+                    "verdict": "FALSIFIER_MET",
+                    "predicate_sha256": pred_sha,
+                },
+            }
+            canonical_report["reconcile_seal_sha256"] = compute_reconcile_seal(canonical_report)
+            (pkt_dir / "reconcile_report.json").write_text(json.dumps(canonical_report), encoding="utf-8")
             (pkt_dir / "flip_distance.json").write_text(
                 json.dumps(
                     {
@@ -360,9 +386,140 @@ class XRayTwoSecondVisualLegibilityTests(unittest.TestCase):
             self.assertEqual(res["articles_published"], 1)
             art = (site_dir / "articles" / "01-run-ws4.html").read_text(encoding="utf-8")
             self.assertIn("DISPOSITION: REVISED · CHANGED_MIND", art)
+            self.assertIn("VERIFIED (1)", art)
+            self.assertIn("FALSIFIED (1)", art)
+            self.assertIn("Claim Verification Ledger (1 verified · 0 unverifiable · 1 falsified)", art)
             self.assertIn("FlipDistance: -250 bps (FALSIFIER_MET · dir: up)", art)
             self.assertNotIn("SealedConcession", art)
             self.assertIn("CSP: script-src 'none'", art)
+
+            # Tampering disposition REVISED -> HELD without recomputing seal must fail closed!
+            tampered = dict(canonical_report, disposition="HELD")
+            (pkt_dir / "reconcile_report.json").write_text(json.dumps(tampered), encoding="utf-8")
+            site_tampered = root / "site-tampered"
+            publish_packets(root / "out", site_tampered, workspace_root=root)
+            art_tampered = (site_tampered / "articles" / "01-run-ws4.html").read_text(encoding="utf-8")
+            self.assertNotIn("Claim Verification Ledger", art_tampered)
+
+            # Sidecar placed only in parent dir (not packet dir) is ignored to match CLI staging.
+            (pkt_dir / "reconcile_report.json").unlink()
+            (root / "out" / "reconcile_report.json").write_text(json.dumps(canonical_report), encoding="utf-8")
+            site_parent = root / "site-parent"
+            publish_packets(root / "out", site_parent, workspace_root=root)
+            art_parent = (site_parent / "articles" / "01-run-ws4.html").read_text(encoding="utf-8")
+            self.assertNotIn("Claim Verification Ledger", art_parent)
+
+    def test_seal_binding_contradictions_decimal_dos_privacy_and_distinct_verdicts(self) -> None:
+        # 1) Contradictory bindings must fail closed.
+        self.assertFalse(
+            _flip_distance_binds(
+                {"verdict": "NO_NEW_EDITION_HELD", "draft_sha256": "b" * 64, "predicate_sha256": "c" * 64},
+                "a" * 64,
+                predicate_sha256="c" * 64,
+            )
+        )
+        self.assertFalse(
+            _sealed_concession_binds(
+                {"commitment_sha256": "b" * 64, "draft_sha256": "a" * 64, "predicate_sha256": "d" * 64},
+                "a" * 64,
+                predicate_sha256="c" * 64,
+            )
+        )
+        self.assertFalse(_reconcile_report_binds({"disposition": "HELD", "draft_sha256": "a" * 64}, "a" * 64))
+
+        # 2) Huge exponent Decimal must be rejected before formatting (no 100k-char memory blowup).
+        self.assertIsNone(_format_safe_decimal_str("1e100000"))
+        self.assertIsNone(_format_safe_decimal_str("1e-100000"))
+        self.assertEqual(_format_safe_decimal_str("-1000.00"), "-1000")
+
+        # 3) PRE_EMBARGO_PENDING and DATA_INVALID must NOT render HELD or VERIFIED (0).
+        clean_pkt = _base_packet()
+        clean_pkt["paragraphs"] = ["The editorial board welcomes a wider debate."]
+        clean_pkt["quotes"] = []
+        for verdict in ("PRE_EMBARGO_PENDING", "DATA_INVALID"):
+            page = render_broadsheet_html(clean_pkt, flip_distance={"verdict": verdict})
+            self.assertIn("DISPOSITION: UNDER_REVIEW", page)
+            self.assertNotIn("DISPOSITION: HELD", page)
+            self.assertNotIn("VERIFIED (0)", page)
+            self.assertIn("UNVERIFIABLE — Not Re-Confirmed", page)
+
+        # 4) Unsourced assertion must render UNDER_REVIEW / UNVERIFIABLE, never FALSIFIED.
+        unsourced_pkt = _base_packet()
+        unsourced_pkt["paragraphs"] = ["The board appropriated $120,000 on Tuesday."]
+        unsourced_pkt["quotes"] = []
+        unsourced_html = render_broadsheet_html(unsourced_pkt)
+        self.assertIn("DISPOSITION: UNDER_REVIEW", unsourced_html)
+        self.assertIn("UNVERIFIABLE — Not Re-Confirmed", unsourced_html)
+        self.assertNotIn("FALSIFIED", unsourced_html)
+
+        # 5) Footer must not claim CSP when content_security_policy=False.
+        no_csp_html = render_broadsheet_html(clean_pkt, disposition="HELD", content_security_policy=False)
+        self.assertNotIn("CSP: script-src 'none'", no_csp_html)
+        self.assertIn("external_publishing = false", no_csp_html)
+
+        # 6) Privacy screen applies to FlipDistance unit, claim_id, and source anchor.
+        priv_pkt = _base_packet()
+        priv_pkt["quotes"].append(
+            {
+                "quote_id": "Q099",
+                "source_id": "S099",
+                "line_start": 1,
+                "source_tier": "subscription",
+                "private_brief_only": True,
+                "text": "SecretUnitToken",
+            }
+        )
+        priv_html = render_broadsheet_html(
+            priv_pkt,
+            flip_distance={"verdict": "FALSIFIER_MET", "signed_margin_to_flip": "-5", "unit": "SecretUnitToken"},
+            reconcile_report={
+                "disposition": "REVISED",
+                "then_vs_now": "CHANGED_MIND",
+                "claims": [{"claim_id": "SecretUnitToken", "source_id": "SecretUnitToken", "status": "SIGN_FLIP", "sentence": "SecretUnitToken"}],
+            },
+        )
+        self.assertNotIn("SecretUnitToken", priv_html)
+
+    def test_real_run_reconcile_report_renders_canonical_claim_dispositions(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="eb-ws4-rec-") as tmp:
+            root = Path(tmp).resolve()
+            receipts_v1 = root / "v1"
+            receipts_v2 = root / "v2"
+            receipts_v1.mkdir()
+            receipts_v2.mkdir()
+            (receipts_v1 / "release.txt").write_text(
+                "Published: 2026-10-02\nSeptember payrolls rose +29,000 jobs.\nAugust held at +186,000 jobs.\n",
+                encoding="utf-8",
+            )
+            (receipts_v2 / "release.txt").write_text(
+                "Published: 2026-11-06\nSeptember payrolls fell -29,000 jobs.\nAugust held at +186,000 jobs.\n",
+                encoding="utf-8",
+            )
+            draft_path = root / "draft.md"
+            draft_text = (
+                "# Payroll Note\n\nDeck.\n\n"
+                "September payrolls rose +29,000 jobs [S001:L2].\n\n"
+                "August held at +186,000 jobs [S001:L3].\n"
+            )
+            draft_path.write_text(draft_text, encoding="utf-8")
+            lock_path = root / "draft.claims.lock"
+            run_redline(draft_path, receipts_dir=receipts_v1, lock_path=lock_path)
+            report_out = root / "reconcile_report.json"
+            decision = run_reconcile(
+                lock_path,
+                feed_dir=receipts_v2,
+                state_dir=root / "state",
+                as_of_utc="2026-10-02T18:00:00Z",
+                now_utc="2026-11-06T18:00:00Z",
+                out_path=report_out,
+            )
+            pkt = _base_packet()
+            pkt["artifact_hashes"]["draft.md"] = hashlib.sha256(draft_text.encode("utf-8")).hexdigest()
+            page = render_broadsheet_html(pkt, reconcile_report=decision)
+            self.assertIn("DISPOSITION: REVISED · CHANGED_MIND", page)
+            self.assertIn("VERIFIED (1)", page)
+            self.assertIn("FALSIFIED (1)", page)
+            self.assertIn("Claim Verification Ledger (1 verified · 0 unverifiable · 1 falsified)", page)
 
     def test_legacy_csp_false_without_sidecars_omits_xray_v2_chrome(self) -> None:
         pkt = _base_packet()

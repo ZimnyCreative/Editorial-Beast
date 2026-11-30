@@ -1,0 +1,892 @@
+"""Unified offline cryptographic verifier & 1-byte tamper-test harness (`python3 -m frontier.tamper_verify`).
+
+Verifies packets, ``*.claims.lock`` SHA-256 seals, ``SealedConcession`` commitments
+(including ``seal_ts < release_ts`` temporal pre-commitment ordering when both are present),
+reconcile decisions, recall manifests, and ``.jsonl`` SHA-256 hash chains strictly read-only
+(never creating ``.lock`` sidecars inside the verified target).
+
+When ``--tamper-test`` is passed, clones the target into an isolated external temporary
+directory and proves three deterministic mutations are rejected (``TAMPER_REJECTED: 3/3``)
+without touching a single byte of the source path:
+  1. 1-byte flip in ``draft.md``
+  2. 1-byte flip in ``claims.lock`` or ``sealed_concession.json``
+  3. 1-line tamper in a hash-chained ``.jsonl`` audit trail
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import stat
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from frontier._files import (
+    atomic_write,
+    canonical_json,
+    read_file,
+    strict_json,
+)
+from frontier.falsifier import (
+    FalsifierPredicate,
+    SealedConcession,
+    parse_utc_timestamp,
+)
+from frontier.gauntlet import _pinned_external_tempdir
+from frontier.learning import verify_lessons_chain
+from frontier.pipeline import verify_packet
+from frontier.recall import RECALL_MANIFEST_SCHEMA_VERSION, verify_recall_manifest
+from frontier.reconcile import RECONCILE_SCHEMA_VERSION, verify_reconcile_decision
+from frontier.redline import verify_claims_lock
+from frontier.safety.audit import AuditTrail, _scan as _scan_audit_readonly, redact_secrets
+
+PACKAGE_ROOT = Path(__file__).resolve().parents[1]
+_MAX_FILE_BYTES = 16 * 1024 * 1024
+_AUDIT_FIELDS = frozenset({
+    "seq", "ts_utc", "run_id", "stage", "event", "actor", "data", "prev_hash", "entry_hash",
+})
+_LESSONS_FIELDS = frozenset({"seq", "prev_hash", "entry_hash", "defect_class"})
+
+
+def _safe_err(msg: object) -> str:
+    return redact_secrets(str(msg)).encode("utf-8", "replace").decode("utf-8")
+
+
+def _read_bounded(path: Path, max_bytes: int = _MAX_FILE_BYTES) -> bytes:
+    with read_file(path) as handle:
+        data = handle.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(f"File exceeds {max_bytes}-byte safety cap: {path.name}")
+    return data
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _snapshot_tree_hashes(target: Path) -> dict[str, str]:
+    """Compute a read-only SHA-256 inventory of regular files under ``target`` (rejecting symlinks)."""
+    st = os.lstat(target)
+    if stat.S_ISLNK(st.st_mode):
+        raise ValueError(f"Symlink target forbidden: {target.name}")
+    if stat.S_ISREG(st.st_mode):
+        return {target.name: _sha256_bytes(_read_bounded(target))}
+    if not stat.S_ISDIR(st.st_mode):
+        raise ValueError(f"Unsupported non-regular target: {target.name}")
+
+    inventory: dict[str, str] = {}
+    for root, dirnames, filenames in os.walk(target, followlinks=False):
+        dirnames.sort()
+        filenames.sort()
+        root_p = Path(root)
+        for dname in dirnames:
+            dp = root_p / dname
+            if dp.is_symlink():
+                raise ValueError(f"Symlink directory forbidden inside target: {dp.relative_to(target)}")
+        for fname in filenames:
+            fp = root_p / fname
+            fst = os.lstat(fp)
+            if stat.S_ISLNK(fst.st_mode) or not stat.S_ISREG(fst.st_mode):
+                raise ValueError(f"Symlink or special file forbidden inside target: {fp.relative_to(target)}")
+            rel = fp.relative_to(target).as_posix()
+            inventory[rel] = _sha256_bytes(_read_bounded(fp))
+    return inventory
+
+
+def _is_claims_lock_file(path: Path, data: Any) -> bool:
+    if path.name.endswith(".claims.lock"):
+        return True
+    return isinstance(data, dict) and "lock_seal_sha256" in data and "claims" in data
+
+
+def _is_sealed_concession_file(path: Path, data: Any) -> bool:
+    if not isinstance(data, dict):
+        return False
+    if data.get("schema_version") == "m17s3.sealed_concession.v1":
+        return True
+    if "sealed_concession" in path.name.lower():
+        return True
+    return {"concession_id", "predicate_sha256", "text_falsified", "commitment_sha256"} <= set(data)
+
+
+def _extract_release_timestamps(concession_path: Path, data: dict[str, Any]) -> list[tuple[str, str]]:
+    """Collect any release/embargo timestamps declared in the concession or sibling falsifier specs."""
+    found: list[tuple[str, str]] = []
+    for key in ("release_ts", "released_at_utc", "scheduled_release_utc", "embargo_until_utc", "embargo_utc"):
+        val = data.get(key)
+        if isinstance(val, str) and val.strip():
+            found.append((key, val.strip()))
+
+    # Also check sibling falsifier JSON files (e.g., bet_falsifier.json) in the same directory.
+    parent = concession_path.parent
+    if parent.is_dir():
+        for name in ("bet_falsifier.json", "falsifier.json", "falsifier_spec.json"):
+            sib = parent / name
+            if not sib.is_file() or sib.is_symlink():
+                continue
+            try:
+                sib_data = strict_json(_read_bounded(sib))
+            except (OSError, ValueError, RecursionError):
+                continue
+            if not isinstance(sib_data, dict):
+                continue
+            te = sib_data.get("target_event")
+            if isinstance(te, dict):
+                sr = te.get("scheduled_release_utc")
+                if isinstance(sr, str) and sr.strip():
+                    found.append((f"{name}:target_event.scheduled_release_utc", sr.strip()))
+            win = sib_data.get("window_utc")
+            if isinstance(win, dict):
+                for wk in ("embargo_utc", "start_utc"):
+                    wv = win.get(wk)
+                    if isinstance(wv, str) and wv.strip():
+                        found.append((f"{name}:window_utc.{wk}", wv.strip()))
+            clauses = sib_data.get("clauses")
+            if isinstance(clauses, list):
+                for idx, clause in enumerate(clauses):
+                    if isinstance(clause, dict) and isinstance(clause.get("window_utc"), dict):
+                        cwin = clause["window_utc"]
+                        for wk in ("embargo_utc", "start_utc"):
+                            wv = cwin.get(wk)
+                            if isinstance(wv, str) and wv.strip():
+                                found.append((f"{name}:clauses[{idx}].window_utc.{wk}", wv.strip()))
+    return found
+
+
+def _verify_sealed_concession_file(path: Path) -> dict[str, Any]:
+    errors: list[str] = []
+    commitment_ok = False
+    temporal_checked = False
+    temporal_ok = True
+    seal_ts: str | None = None
+    release_ts: str | None = None
+    computed_sha = ""
+    declared_sha = ""
+    try:
+        raw = strict_json(_read_bounded(path))
+        if not isinstance(raw, dict):
+            raise ValueError("Sealed concession must be a JSON object")
+        # Extract optional external temporal fields if present before strict schema parsing.
+        extra_seal_ts = raw.get("seal_ts") if isinstance(raw.get("seal_ts"), str) else None
+        extra_release_ts = raw.get("release_ts") if isinstance(raw.get("release_ts"), str) else None
+        core = {k: v for k, v in raw.items() if k not in {"seal_ts", "release_ts"}}
+        concession = SealedConcession.from_dict(core)
+        computed_sha = concession.commitment_sha256()
+        declared_sha = concession.declared_commitment_sha256 or ""
+        if not declared_sha:
+            errors.append("SealedConcession missing declared commitment_sha256")
+        elif declared_sha != computed_sha:
+            errors.append(
+                f"SealedConcession commitment_sha256 mismatch: declared={declared_sha[:12]} computed={computed_sha[:12]}"
+            )
+        else:
+            commitment_ok = True
+
+        seal_ts = concession.pre_committed_at_utc or extra_seal_ts
+        release_candidates = _extract_release_timestamps(path, raw)
+        if extra_release_ts and not any(v == extra_release_ts for _, v in release_candidates):
+            release_candidates.insert(0, ("release_ts", extra_release_ts))
+
+        if seal_ts and release_candidates:
+            temporal_checked = True
+            seal_dt = parse_utc_timestamp(seal_ts)
+            for label, r_ts in release_candidates:
+                rel_dt = parse_utc_timestamp(r_ts)
+                if release_ts is None:
+                    release_ts = r_ts
+                if not (seal_dt < rel_dt):
+                    temporal_ok = False
+                    errors.append(
+                        f"SealedConcession temporal order violated: seal_ts ({seal_ts}) >= {label} ({r_ts})"
+                    )
+    except (OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
+        errors.append(_safe_err(f"{type(exc).__name__}: {exc}"))
+
+    ok = commitment_ok and temporal_ok and not errors
+    return {
+        "kind": "sealed_concession",
+        "path": str(path),
+        "ok": bool(ok),
+        "commitment_sha256": computed_sha,
+        "declared_commitment_sha256": declared_sha,
+        "seal_ts": seal_ts,
+        "release_ts": release_ts,
+        "temporal_order_checked": temporal_checked,
+        "temporal_order_ok": temporal_ok,
+        "errors": errors,
+    }
+
+
+def _verify_claims_lock_file(path: Path) -> dict[str, Any]:
+    errors: list[str] = []
+    lock_seal = ""
+    claims_count = 0
+    try:
+        data = strict_json(_read_bounded(path))
+        ok, lock_errors = verify_claims_lock(data)
+        errors.extend(_safe_err(e) for e in lock_errors)
+        if isinstance(data, dict):
+            lock_seal = str(data.get("lock_seal_sha256") or "")
+            claims = data.get("claims")
+            claims_count = len(claims) if isinstance(claims, list) else 0
+            # If a draft.md sits right next to draft.claims.lock, verify draft_sha256 matches it.
+            if path.name == "draft.claims.lock":
+                sibling_draft = path.parent / "draft.md"
+                if sibling_draft.is_file() and not sibling_draft.is_symlink():
+                    actual_sha = _sha256_bytes(_read_bounded(sibling_draft))
+                    expected_sha = str(data.get("draft_sha256") or "")
+                    if expected_sha and actual_sha != expected_sha:
+                        ok = False
+                        errors.append(
+                            f"Sibling draft.md SHA-256 mismatch against draft.claims.lock "
+                            f"({actual_sha[:12]} != {expected_sha[:12]})"
+                        )
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
+        ok = False
+        errors.append(_safe_err(f"{type(exc).__name__}: {exc}"))
+    return {
+        "kind": "claims_lock",
+        "path": str(path),
+        "ok": bool(ok and not errors),
+        "lock_seal_sha256": lock_seal,
+        "claims_count": claims_count,
+        "errors": errors,
+    }
+
+
+def _classify_jsonl(path: Path) -> str:
+    """Return 'audit', 'lessons', or 'other' for a .jsonl file (strictly read-only)."""
+    head_path = path.with_name(path.name + ".head")
+    try:
+        raw = _read_bounded(path)
+    except (OSError, ValueError):
+        return "audit" if head_path.is_file() else "other"
+    first_line = raw.splitlines()[0] if raw.splitlines() else b""
+    row = None
+    if first_line:
+        try:
+            row = strict_json(first_line)
+        except (ValueError, RecursionError):
+            row = None
+    if isinstance(row, dict):
+        if _LESSONS_FIELDS <= set(row):
+            return "lessons"
+        if set(row.keys()) == _AUDIT_FIELDS:
+            return "audit"
+    if "lessons" in path.name.lower() and head_path.is_file():
+        return "lessons"
+    if head_path.is_file():
+        return "audit"
+    return "other"
+
+
+def _verify_jsonl_chain_file(path: Path, chain_kind: str) -> dict[str, Any]:
+    if chain_kind == "lessons":
+        ok, errs, entries = verify_lessons_chain(path)
+        head = entries[-1].get("entry_hash", "") if entries else ""
+        return {
+            "kind": "lessons_chain",
+            "path": str(path),
+            "ok": bool(ok),
+            "entries": len(entries),
+            "head_hash": str(head),
+            "errors": [_safe_err(e) for e in errs],
+        }
+    head_sidecar = path.with_name(path.name + ".head")
+    if head_sidecar.is_file() or path.name != "spend_ledger.jsonl":
+        res, _ = _scan_audit_readonly(path)
+        return {
+            "kind": "audit_chain",
+            "path": str(path),
+            "ok": bool(res.ok and res.entries > 0),
+            "entries": int(res.entries),
+            "head_hash": str(res.head_hash),
+            "errors": [_safe_err(e) for e in res.errors] if res.errors else ([] if res.entries > 0 else ["Empty audit log"]),
+        }
+    # Standalone exported spend_ledger.jsonl without a .head sidecar: verify full SHA-256 hash chain strictly.
+    head = "GENESIS"
+    entries_count = 0
+    seen_run_id: str | None = None
+    try:
+        raw_lines = _read_bounded(path).splitlines(keepends=True)
+        if not raw_lines:
+            return {
+                "kind": "audit_chain",
+                "path": str(path),
+                "ok": False,
+                "entries": 0,
+                "head_hash": head,
+                "errors": ["Empty audit log"],
+            }
+        for seq, raw_line in enumerate(raw_lines, 1):
+            if not raw_line.endswith(b"\n"):
+                raise ValueError(f"Unterminated audit record at line {seq}")
+            row = strict_json(raw_line)
+            if (
+                not isinstance(row, dict)
+                or set(row.keys()) != _AUDIT_FIELDS
+                or not isinstance(row["data"], dict)
+                or type(row["seq"]) is not int
+                or row["seq"] != seq
+            ):
+                raise ValueError(f"Invalid audit entry shape at seq {seq}")
+            seen_run_id = row["run_id"] if seen_run_id is None else seen_run_id
+            if row["run_id"] != seen_run_id or row["prev_hash"] != head:
+                raise ValueError(f"Hash chain discontinuity at seq {seq}")
+            unsigned = {k: v for k, v in row.items() if k != "entry_hash"}
+            digest = _sha256_bytes(canonical_json(unsigned))
+            if digest != row["entry_hash"]:
+                raise ValueError(f"Entry hash mismatch at seq {seq}")
+            head = digest
+            entries_count += 1
+        return {
+            "kind": "audit_chain",
+            "path": str(path),
+            "ok": True,
+            "entries": entries_count,
+            "head_hash": head,
+            "errors": [],
+        }
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
+        return {
+            "kind": "audit_chain",
+            "path": str(path),
+            "ok": False,
+            "entries": entries_count,
+            "head_hash": head,
+            "errors": [_safe_err(exc)],
+        }
+
+
+def _find_matching_audit_for_packet(packet_dir: Path, root: Path) -> Path | None:
+    receipt_path = packet_dir / "receipt.json"
+    if not receipt_path.is_file():
+        receipt_path = packet_dir / "KILLED_RECEIPT.json"
+    if not receipt_path.is_file() or receipt_path.is_symlink():
+        return None
+    try:
+        receipt = strict_json(_read_bounded(receipt_path, max_bytes=128 * 1024))
+    except (OSError, ValueError, RecursionError):
+        return None
+    run_id = receipt.get("run_id") if isinstance(receipt, dict) else None
+    if not isinstance(run_id, str) or not run_id:
+        return None
+    # Search inside `root` for `<run_id>.jsonl` (never outside `root`).
+    candidates = [
+        packet_dir / f"{run_id}.jsonl",
+        packet_dir.parent / f"{run_id}.jsonl",
+        root / f"{run_id}.jsonl",
+        root / "traces" / f"{run_id}.jsonl",
+    ]
+    for cand in candidates:
+        if cand.is_file() and not cand.is_symlink() and cand.resolve().is_relative_to(root.resolve()):
+            return cand
+    return None
+
+
+def _verify_packet_dir(packet_dir: Path, root: Path) -> dict[str, Any]:
+    errors: list[str] = []
+    audit_path = _find_matching_audit_for_packet(packet_dir, root)
+    try:
+        # Read-only verify_packet check: if audit_path is matched, run _scan_audit_readonly first
+        # and avoid writing .lock files inside sealed dirs by verifying receipt/drafts directly when needed.
+        if audit_path is not None:
+            # verify_packet calls AuditTrail.read_verified(lock=True) which may create .lock in audit_path.parent;
+            # stage just the audit file + .head in a tiny temp dir so the source tree stays 100% untouched!
+            with tempfile.TemporaryDirectory(prefix="frontier-verify-audit-") as tmp_aud:
+                tmp_a = Path(tmp_aud) / audit_path.name
+                atomic_write(tmp_a, _read_bounded(audit_path))
+                head_src = audit_path.with_name(audit_path.name + ".head")
+                if head_src.is_file() and not head_src.is_symlink():
+                    atomic_write(tmp_a.with_name(tmp_a.name + ".head"), _read_bounded(head_src))
+                verify_packet(packet_dir, audit_path=tmp_a)
+        else:
+            verify_packet(packet_dir)
+        ok = True
+    except Exception as exc:
+        ok = False
+        errors.append(_safe_err(f"{type(exc).__name__}: {exc}"))
+    return {
+        "kind": "packet",
+        "path": str(packet_dir),
+        "audit_path": str(audit_path) if audit_path is not None else None,
+        "ok": bool(ok),
+        "errors": errors,
+    }
+
+
+def _discover_and_verify(target: Path) -> list[dict[str, Any]]:
+    """Discover all verifiable artifacts under ``target`` (file or directory) and verify each read-only."""
+    target = Path(target).absolute()
+    st = os.lstat(target)
+    if stat.S_ISLNK(st.st_mode):
+        raise ValueError(f"Symlink target forbidden: {target}")
+
+    checks: list[dict[str, Any]] = []
+    if stat.S_ISREG(st.st_mode):
+        name = target.name
+        if name.endswith(".jsonl"):
+            kind = _classify_jsonl(target)
+            if kind == "other":
+                kind = "audit"
+            checks.append(_verify_jsonl_chain_file(target, kind))
+            return checks
+        if name.endswith(".claims.lock"):
+            checks.append(_verify_claims_lock_file(target))
+            return checks
+        try:
+            data = strict_json(_read_bounded(target))
+        except (OSError, ValueError, RecursionError) as exc:
+            return [{"kind": "unknown_file", "path": str(target), "ok": False, "errors": [_safe_err(exc)]}]
+        if _is_claims_lock_file(target, data):
+            checks.append(_verify_claims_lock_file(target))
+        elif _is_sealed_concession_file(target, data):
+            checks.append(_verify_sealed_concession_file(target))
+        elif isinstance(data, dict) and data.get("schema_version") == RECONCILE_SCHEMA_VERSION:
+            ok, errs = verify_reconcile_decision(data)
+            checks.append({"kind": "reconcile_decision", "path": str(target), "ok": ok, "errors": errs})
+        elif isinstance(data, dict) and data.get("schema_version") == RECALL_MANIFEST_SCHEMA_VERSION:
+            ok, errs = verify_recall_manifest(data)
+            checks.append({"kind": "recall_manifest", "path": str(target), "ok": ok, "errors": errs})
+        else:
+            checks.append({
+                "kind": "unknown_file",
+                "path": str(target),
+                "ok": False,
+                "errors": [f"Unrecognized verifiable artifact: {target.name}"],
+            })
+        return checks
+
+    if not stat.S_ISDIR(st.st_mode):
+        raise ValueError(f"Target is neither a regular file nor directory: {target}")
+
+    packet_dirs: list[Path] = []
+    claims_locks: list[Path] = []
+    concessions: list[Path] = []
+    jsonl_chains: list[tuple[Path, str]] = []
+    reconcile_files: list[Path] = []
+    recall_files: list[Path] = []
+
+    for cur_root, dirnames, filenames in os.walk(target, followlinks=False):
+        dirnames.sort()
+        filenames.sort()
+        cur = Path(cur_root)
+        for d in dirnames:
+            if (cur / d).is_symlink():
+                raise ValueError(f"Symlink forbidden inside target: {(cur / d).relative_to(target)}")
+        fset = set(filenames)
+        if "receipt.json" in fset or "KILLED_RECEIPT.json" in fset:
+            packet_dirs.append(cur)
+        for fname in filenames:
+            fp = cur / fname
+            if fp.is_symlink():
+                raise ValueError(f"Symlink forbidden inside target: {fp.relative_to(target)}")
+            if fname.endswith(".claims.lock"):
+                claims_locks.append(fp)
+            elif fname.endswith(".jsonl"):
+                ckind = _classify_jsonl(fp)
+                if ckind in {"audit", "lessons"}:
+                    jsonl_chains.append((fp, ckind))
+            elif fname.endswith(".json") and fname not in {
+                "receipt.json", "KILLED_RECEIPT.json", "evidence_packet.json",
+                "GATHER_RECEIPT.json", "VERIFY.json", "redline_report.json",
+                "claim_diff.json", "mind_map.json", "bet_falsifier.json",
+                "TRACE_MANIFEST.json",
+            }:
+                try:
+                    data = strict_json(_read_bounded(fp, max_bytes=2 * 1024 * 1024))
+                except (OSError, ValueError, RecursionError):
+                    continue
+                if _is_sealed_concession_file(fp, data):
+                    concessions.append(fp)
+                elif _is_claims_lock_file(fp, data):
+                    claims_locks.append(fp)
+                elif isinstance(data, dict) and data.get("schema_version") == RECONCILE_SCHEMA_VERSION:
+                    reconcile_files.append(fp)
+                elif isinstance(data, dict) and data.get("schema_version") == RECALL_MANIFEST_SCHEMA_VERSION:
+                    recall_files.append(fp)
+
+    for pdir in packet_dirs:
+        checks.append(_verify_packet_dir(pdir, target))
+    for lock_f in claims_locks:
+        checks.append(_verify_claims_lock_file(lock_f))
+    for conc_f in concessions:
+        checks.append(_verify_sealed_concession_file(conc_f))
+    for jf, ckind in jsonl_chains:
+        checks.append(_verify_jsonl_chain_file(jf, ckind))
+    for rf in reconcile_files:
+        data = strict_json(_read_bounded(rf))
+        ok, errs = verify_reconcile_decision(data)
+        checks.append({"kind": "reconcile_decision", "path": str(rf), "ok": ok, "errors": errs})
+    for mf in recall_files:
+        data = strict_json(_read_bounded(mf))
+        ok, errs = verify_recall_manifest(data)
+        checks.append({"kind": "recall_manifest", "path": str(mf), "ok": ok, "errors": errs})
+
+    return checks
+
+
+def _flip_one_ascii_byte(raw: bytes) -> bytes:
+    """Flip exactly 1 printable ASCII byte so UTF-8 stays valid and cryptographic SHA-256 verification fails."""
+    if not raw:
+        return b"X"
+    buf = bytearray(raw)
+    for idx in range(len(buf) - 1, -1, -1):
+        b = buf[idx]
+        if 0x61 <= b <= 0x79:  # 'a'..'y' -> next letter
+            buf[idx] = b + 1
+            return bytes(buf)
+        if b == 0x7A:  # 'z' -> 'a'
+            buf[idx] = 0x61
+            return bytes(buf)
+        if 0x41 <= b <= 0x59:  # 'A'..'Y'
+            buf[idx] = b + 1
+            return bytes(buf)
+        if 0x30 <= b <= 0x38:  # '0'..'8'
+            buf[idx] = b + 1
+            return bytes(buf)
+    buf[0] ^= 0x01
+    return bytes(buf)
+
+
+def _flip_one_json_string_char(value: str) -> str:
+    """Flip 1 printable ASCII character inside a JSON string without breaking JSON syntax."""
+    if not value:
+        return "X"
+    chars = list(value)
+    for idx, ch in enumerate(chars):
+        if ch.isalpha() and ch.isascii():
+            chars[idx] = "B" if ch == "A" else ("a" if ch == "z" else chr(ord(ch) + 1))
+            return "".join(chars)
+        if ch.isdigit() and ch.isascii():
+            chars[idx] = "0" if ch == "9" else chr(ord(ch) + 1)
+            return "".join(chars)
+    chars[0] = "X" if chars[0] != "X" else "Y"
+    return "".join(chars)
+
+
+def _build_companion_packet(dest: Path) -> Path:
+    """Build a minimal valid packet inside a temp dir when the verified target has no packet."""
+    pdir = dest / "companion_packet"
+    pdir.mkdir(parents=True, exist_ok=True)
+    draft_bytes = b"# Companion Packet Draft\n\nVerified baseline claim value: 42.\n"
+    memo_bytes = b"# Companion Editorial Memo\n\nPrivate review only.\n"
+    ev_bytes = canonical_json({"run_id": "tamper-companion", "quotes": []})
+    sink_bytes = canonical_json({"status": "MOCK_DELIVERY", "action": {"run_id": "tamper-companion", "external_delivery": False}}) + b"\n"
+    atomic_write(pdir / "draft.md", draft_bytes)
+    atomic_write(pdir / "editorial_memo.md", memo_bytes)
+    atomic_write(pdir / "evidence_packet.json", ev_bytes)
+    atomic_write(pdir / "outbound_sink.jsonl", sink_bytes)
+    audit_path = dest / "tamper-companion.jsonl"
+    trail = AuditTrail(audit_path, "tamper-companion")
+    trail.append("publish", "packet_prepared", "tamper-verify", {"status": "COMPLETED", "private_only": True})
+    res, _ = trail.read_verified()
+    receipt = {
+        "run_id": "tamper-companion",
+        "status": "COMPLETED",
+        "private_only": True,
+        "external_delivery": False,
+        "audit_head_hash": res.head_hash,
+        "audit_entries": res.entries,
+        "files": {
+            "draft.md": _sha256_bytes(draft_bytes),
+            "editorial_memo.md": _sha256_bytes(memo_bytes),
+            "evidence_packet.json": _sha256_bytes(ev_bytes),
+            "outbound_sink.jsonl": _sha256_bytes(sink_bytes),
+        },
+    }
+    atomic_write(pdir / "receipt.json", canonical_json(receipt))
+    return pdir
+
+
+def _build_companion_concession(dest: Path) -> Path:
+    pred = FalsifierPredicate(
+        metric_id="tamper_companion_metric",
+        comparator=">=",
+        threshold=100,
+        baseline_value=50,
+        window_utc={"start_utc": "2026-11-15T00:00:00Z", "end_utc": "2026-11-30T23:59:59Z"},
+        source_authority_domain="telemetry.internal.example",
+        description="Companion tamper probe predicate.",
+    )
+    conc = SealedConcession(
+        concession_id="tamper-companion-concession",
+        predicate_sha256=pred.predicate_sha256(),
+        comparison_rules={
+            "tie_policy": "inclusive_triggers",
+            "clauses": {"tamper_companion_metric": {"comparator": ">=", "threshold": "100", "baseline_value": "50", "tie_triggers": True}},
+        },
+        text_falsified="Companion falsified text.",
+        text_survives="Companion survives text.",
+        text_halt="Companion halt text.",
+        pre_committed_at_utc="2026-11-10T00:00:00Z",
+    ).with_commitment()
+    cpath = dest / "companion_sealed_concession.json"
+    atomic_write(cpath, canonical_json(conc.to_dict()))
+    return cpath
+
+
+def _build_companion_audit(dest: Path) -> Path:
+    apath = dest / "companion_audit.jsonl"
+    trail = AuditTrail(apath, "tamper-companion-audit")
+    trail.append("intake", "source_inspected", "tamper-verify", {"status": "CLEAN"})
+    trail.append("publish", "packet_prepared", "tamper-verify", {"status": "COMPLETED", "private_only": True})
+    return apath
+
+
+def _clone_target(target: Path, clone_dest: Path) -> Path:
+    if target.is_file():
+        clone_dest.mkdir(parents=True, exist_ok=True)
+        out = clone_dest / target.name
+        atomic_write(out, _read_bounded(target))
+        # Copy companion .head file if cloning a single .jsonl audit file.
+        head_src = target.with_name(target.name + ".head")
+        if target.name.endswith(".jsonl") and head_src.is_file() and not head_src.is_symlink():
+            atomic_write(out.with_name(out.name + ".head"), _read_bounded(head_src))
+        return out
+    shutil.copytree(target, clone_dest, symlinks=False)
+    return clone_dest
+
+
+def _run_tamper_mutations(target: Path, base_checks: list[dict[str, Any]]) -> dict[str, Any]:
+    """Execute 3 isolated 1-byte/1-line tamper drills against temp clones and confirm 3/3 rejection."""
+    mutations: list[dict[str, Any]] = []
+
+    with tempfile.TemporaryDirectory(prefix="frontier-tamper-") as tmp:
+        tmp_root = Path(tmp).resolve()
+
+        # Mutation 1: 1-byte flip in draft.md
+        m1_dir = tmp_root / "m1_draft"
+        cloned_m1 = _clone_target(target, m1_dir / "target")
+        draft_candidates = (
+            [p for p in cloned_m1.rglob("draft.md") if p.is_file() and (p.parent / "receipt.json").is_file()]
+            if cloned_m1.is_dir()
+            else []
+        )
+        if draft_candidates:
+            origin = "cloned_target"
+            draft_path = sorted(draft_candidates)[0]
+            packet_dir = draft_path.parent
+            orig_bytes = _read_bounded(draft_path)
+            atomic_write(draft_path, _flip_one_ascii_byte(orig_bytes))
+            post_check = _verify_packet_dir(packet_dir, cloned_m1)
+        else:
+            origin = "companion_probe"
+            packet_dir = _build_companion_packet(m1_dir / "companion")
+            draft_path = packet_dir / "draft.md"
+            orig_bytes = _read_bounded(draft_path)
+            atomic_write(draft_path, _flip_one_ascii_byte(orig_bytes))
+            post_check = _verify_packet_dir(packet_dir, m1_dir / "companion")
+        mutations.append({
+            "mutation": "draft_md_1byte_flip",
+            "origin": origin,
+            "target_file": draft_path.name,
+            "rejected": not post_check["ok"],
+            "error": post_check["errors"][0] if post_check["errors"] else "",
+        })
+
+        # Mutation 2: 1-byte flip in claims.lock or sealed_concession.json
+        m2_dir = tmp_root / "m2_seal"
+        cloned_m2 = _clone_target(target, m2_dir / "target")
+        m2_base_locks = [c for c in base_checks if c["kind"] in {"claims_lock", "sealed_concession"}]
+        if m2_base_locks:
+            origin = "cloned_target"
+            chosen_kind = m2_base_locks[0]["kind"]
+            orig_path = Path(m2_base_locks[0]["path"])
+            if target.is_file():
+                mut_path = cloned_m2
+            else:
+                mut_path = cloned_m2 / orig_path.relative_to(target.absolute())
+            obj = strict_json(_read_bounded(mut_path))
+            if chosen_kind == "claims_lock":
+                if isinstance(obj.get("claims"), list) and obj["claims"] and isinstance(obj["claims"][0], dict):
+                    sent = str(obj["claims"][0].get("sentence") or "claim")
+                    obj["claims"][0]["sentence"] = _flip_one_json_string_char(sent)
+                else:
+                    obj["draft_sha256"] = _flip_one_json_string_char(str(obj.get("draft_sha256") or "a" * 64))
+                atomic_write(mut_path, canonical_json(obj))
+                post_check = _verify_claims_lock_file(mut_path)
+            else:
+                obj["text_falsified"] = _flip_one_json_string_char(str(obj.get("text_falsified") or "retraction"))
+                atomic_write(mut_path, canonical_json(obj))
+                post_check = _verify_sealed_concession_file(mut_path)
+        else:
+            origin = "companion_probe"
+            mut_path = _build_companion_concession(m2_dir / "companion")
+            obj = strict_json(_read_bounded(mut_path))
+            obj["text_falsified"] = _flip_one_json_string_char(str(obj["text_falsified"]))
+            atomic_write(mut_path, canonical_json(obj))
+            post_check = _verify_sealed_concession_file(mut_path)
+        mutations.append({
+            "mutation": "lock_or_concession_1byte_flip",
+            "origin": origin,
+            "target_file": mut_path.name,
+            "rejected": not post_check["ok"],
+            "error": post_check["errors"][0] if post_check["errors"] else "",
+        })
+
+        # Mutation 3: 1-line tamper in hash-chained .jsonl
+        m3_dir = tmp_root / "m3_jsonl"
+        cloned_m3 = _clone_target(target, m3_dir / "target")
+        m3_base_chains = [c for c in base_checks if c["kind"] in {"audit_chain", "lessons_chain"}]
+        if m3_base_chains:
+            origin = "cloned_target"
+            chosen_kind = m3_base_chains[0]["kind"]
+            orig_path = Path(m3_base_chains[0]["path"])
+            mut_path = cloned_m3 if target.is_file() else (cloned_m3 / orig_path.relative_to(target.absolute()))
+            chain_kind = "lessons" if chosen_kind == "lessons_chain" else "audit"
+        else:
+            origin = "companion_probe"
+            mut_path = _build_companion_audit(m3_dir / "companion")
+            chain_kind = "audit"
+        lines = _read_bounded(mut_path).decode("utf-8").splitlines()
+        row0 = strict_json(lines[0].encode("utf-8"))
+        if chain_kind == "lessons" and "counter_rule" in row0:
+            row0["counter_rule"] = _flip_one_json_string_char(str(row0["counter_rule"]))
+        elif "event" in row0:
+            row0["event"] = _flip_one_json_string_char(str(row0["event"]))
+        elif "stage" in row0:
+            row0["stage"] = _flip_one_json_string_char(str(row0["stage"]))
+        lines[0] = canonical_json(row0).decode("utf-8")
+        atomic_write(mut_path, ("\n".join(lines) + "\n").encode("utf-8"))
+        post_check = _verify_jsonl_chain_file(mut_path, chain_kind)
+        mutations.append({
+            "mutation": "jsonl_1line_tamper",
+            "origin": origin,
+            "target_file": mut_path.name,
+            "rejected": not post_check["ok"],
+            "error": post_check["errors"][0] if post_check["errors"] else "",
+        })
+
+    rejected_count = sum(1 for m in mutations if m["rejected"])
+    target_origin_count = sum(1 for m in mutations if m["origin"] == "cloned_target")
+    return {
+        "ok": rejected_count == len(mutations) and len(mutations) == 3,
+        "rejected": rejected_count,
+        "total": len(mutations),
+        "summary": f"TAMPER_REJECTED: {rejected_count}/{len(mutations)}",
+        "target_origin_mutations": target_origin_count,
+        "mutations": mutations,
+    }
+
+
+def verify_target(target_path: Path, *, tamper_test: bool = False) -> dict[str, Any]:
+    """Verify all cryptographic artifacts at ``target_path`` and optionally run isolated 1-byte tamper drills."""
+    target = Path(target_path).absolute()
+    if not target.exists() and not target.is_symlink():
+        return {
+            "schema_version": "frontier-tamper-verify-v1",
+            "ok": False,
+            "target": str(target),
+            "checks_passed": 0,
+            "checks_total": 0,
+            "checks": [],
+            "tamper_test": None,
+            "source_untouched": True,
+            "errors": [f"Target path does not exist: {target}"],
+        }
+
+    try:
+        with _pinned_external_tempdir(target if target.is_dir() else target.parent):
+            before_hashes = _snapshot_tree_hashes(target)
+            checks = _discover_and_verify(target)
+            base_errors: list[str] = []
+            if not checks:
+                base_errors.append(f"No verifiable artifacts found under {target.name}")
+            for chk in checks:
+                base_errors.extend(chk.get("errors") or [])
+
+            tamper_result: dict[str, Any] | None = None
+            if tamper_test and checks:
+                tamper_result = _run_tamper_mutations(target, checks)
+
+            after_hashes = _snapshot_tree_hashes(target)
+            source_untouched = before_hashes == after_hashes
+            if not source_untouched:
+                base_errors.append("Source target changed during read-only verification")
+    except (OSError, ValueError, RecursionError) as exc:
+        return {
+            "schema_version": "frontier-tamper-verify-v1",
+            "ok": False,
+            "target": str(target),
+            "checks_passed": 0,
+            "checks_total": 0,
+            "checks": [],
+            "tamper_test": None,
+            "source_untouched": True,
+            "errors": [_safe_err(exc)],
+        }
+
+    checks_passed = sum(1 for c in checks if c["ok"])
+    base_ok = bool(checks) and checks_passed == len(checks) and source_untouched
+    overall_ok = base_ok and (bool(tamper_result["ok"]) if tamper_test else True)
+
+    return {
+        "schema_version": "frontier-tamper-verify-v1",
+        "ok": bool(overall_ok),
+        "target": str(target),
+        "checks_passed": checks_passed,
+        "checks_total": len(checks),
+        "checks": checks,
+        "tamper_test": tamper_result,
+        "source_untouched": source_untouched,
+        "errors": base_errors,
+    }
+
+
+def format_verify_report(report: dict[str, Any]) -> str:
+    """Format a concise human-readable verification and tamper-test summary."""
+    status = "VERIFIED" if report.get("ok") else "FAILED"
+    lines = [
+        f"VERIFY {status} · {report.get('checks_passed', 0)}/{report.get('checks_total', 0)} artifacts · "
+        f"source_untouched={report.get('source_untouched', False)} · {Path(report.get('target', '')).name}"
+    ]
+    for chk in report.get("checks", []):
+        tag = "OK" if chk["ok"] else "FAIL"
+        extra = ""
+        if chk["kind"] == "sealed_concession" and chk.get("temporal_order_checked"):
+            extra = f" (seal_ts<release_ts={'OK' if chk.get('temporal_order_ok') else 'FAIL'})"
+        lines.append(f"  [{tag}] {chk['kind']}: {Path(chk['path']).name}{extra}")
+        for err in chk.get("errors") or []:
+            lines.append(f"       error: {err}")
+    tamper = report.get("tamper_test")
+    if isinstance(tamper, dict):
+        lines.append(f"  {tamper.get('summary', 'TAMPER_REJECTED: 0/3')}")
+        for m in tamper.get("mutations", []):
+            state = "REJECTED" if m["rejected"] else "MISSED"
+            lines.append(f"    - [{state}] {m['mutation']} ({m['origin']}: {m['target_file']})")
+    for err in report.get("errors") or []:
+        if not any(err in (c.get("errors") or []) for c in report.get("checks", [])):
+            lines.append(f"  error: {err}")
+    return "\n".join(lines)
+
+
+def run_verify_cli(argv: list[str] | None = None) -> int:
+    """Entrypoint for `python3 -m frontier.tamper_verify` and `frontier verify`."""
+    parser = argparse.ArgumentParser(
+        prog="frontier verify",
+        description="Unified offline verifier for packets, claims.lock, SealedConcession, and .jsonl hash chains.",
+    )
+    parser.add_argument("path", type=Path, help="Packet directory, showcase bundle, or artifact file to verify.")
+    parser.add_argument(
+        "--tamper-test",
+        action="store_true",
+        help="Clone target into an isolated temp dir and prove 1-byte/1-line tampering is rejected (3/3).",
+    )
+    parser.add_argument("--json", action="store_true", help="Emit canonical JSON report.")
+    args = parser.parse_args(argv)
+
+    report = verify_target(args.path, tamper_test=bool(args.tamper_test))
+    if args.json:
+        print(json.dumps(report, ensure_ascii=True, sort_keys=True))
+    else:
+        print(format_verify_report(report))
+    return 0 if report["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(run_verify_cli())

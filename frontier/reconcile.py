@@ -525,6 +525,10 @@ def _stage_intake(
         target_path = assert_path_within(Path(rel_path), stage_root)
         if target_path.is_dir():
             place(f"{rel_path}/__withheld_dir_{uuid4().hex[:8]}.txt", "feed", b"")
+        elif rel_path in staged or rel_path.casefold() in folded:
+            parent_dir = Path(rel_path).parent
+            prefix = f"{parent_dir.as_posix()}/" if parent_dir != Path(".") else ""
+            place(f"{prefix}__withheld_entry_{uuid4().hex[:8]}.txt", "feed", b"")
         else:
             place(rel_path, "feed", b"")
 
@@ -770,6 +774,23 @@ def _parse_manifest_bytes(raw: bytes) -> list[tuple[str, str]]:
     text = raw.decode("utf-8", errors="strict")
     matches = (_MANIFEST_LINE_RE.match(line) for line in text.splitlines())
     return [(match.group(2), match.group(1).lower()) for match in matches if match is not None]
+
+
+def _is_valid_manifest_bytes(raw: bytes) -> bool:
+    """Strictly verify a source manifest has UTF-8 text, >=1 valid checksum line, and zero malformed lines."""
+    try:
+        text = raw.decode("utf-8", errors="strict")
+    except UnicodeDecodeError:
+        return False
+    rows = 0
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if _MANIFEST_LINE_RE.match(line) is None:
+            return False
+        rows += 1
+    return rows > 0
 
 
 def _manifest_entries(path: Path) -> list[tuple[str, str]] | None:
@@ -1300,6 +1321,7 @@ def _prior_blocker_resolved(
     checked_feed_rels: set[str] | frozenset[str] = frozenset(),
     checked_feed_dirs: set[str] | frozenset[str] = frozenset(),
     parent_manifest_verified: bool = False,
+    in_feed_manifest_verified: bool = False,
     feed_scope_hash: str = "",
 ) -> bool:
     """Whether this run positively resolved one blocker of an active warrant. Absence of a check never does."""
@@ -1364,7 +1386,10 @@ def _prior_blocker_resolved(
                 return False
         elif target.startswith("file:"):
             target_rel = target.removeprefix("file:")
-            if target_rel not in checked_feed_rels:
+            if target_rel == _MANIFEST_NAME:
+                if not in_feed_manifest_verified:
+                    return False
+            elif target_rel not in checked_feed_rels:
                 return False
         elif target.startswith("dir:"):
             target_rel = target.removeprefix("dir:")
@@ -2487,8 +2512,8 @@ def run_reconcile(
             captured_manifests = None
             if parent_manifest is not None and parent_manifest_is_regular and not feed_lookup_error and not feed_manifest_error:
                 try:
-                    _parse_manifest_bytes(_read_bounded(parent_manifest, _MANIFEST_NAME))
-                    parent_manifest_verified = True
+                    pm_bytes = _read_bounded(parent_manifest, _MANIFEST_NAME)
+                    parent_manifest_verified = _is_valid_manifest_bytes(pm_bytes)
                 except (TimeoutError, OSError) as exc:
                     feed_manifest_error = f"feed_manifest_error: {redact_secrets(str(exc) or type(exc).__name__)}"
                     audit.append("reconcile", "feed_intake_failed", "reconcile", {
@@ -2502,8 +2527,14 @@ def run_reconcile(
         else:
             try:
                 captured_manifests = _load_source_manifests(resolved_feed, feed_files, feed_skipped)
+                pm_valid = False
+                if parent_manifest is not None and parent_manifest_is_regular:
+                    try:
+                        pm_valid = _is_valid_manifest_bytes(_read_bounded(parent_manifest, _MANIFEST_NAME))
+                    except (OSError, ValueError):
+                        pm_valid = False
                 parent_manifest_verified = bool(
-                    captured_manifests.parent_present and parent_manifest_is_regular and not captured_manifests.conflict
+                    captured_manifests.parent_present and pm_valid and not captured_manifests.conflict
                 )
             except (TimeoutError, OSError) as exc:
                 feed_manifest_error = f"feed_manifest_error: {redact_secrets(str(exc) or type(exc).__name__)}"
@@ -2789,14 +2820,13 @@ def run_reconcile(
         for row in unresolved
     ]
     checked_feed_rels = {item["rel_path"] for item in admitted if item["origin"] == "feed"}
-    # An in-feed SOURCE_MANIFEST.sha256 is skipped by corpus text ingestion (.sha256), so validate it directly.
+    # An in-feed SOURCE_MANIFEST.sha256 is validated strictly and tracked separately from admitted feed filings.
     in_feed_manifest = next((item for item in feed_files if item["rel_path"] == _MANIFEST_NAME), None)
-    if in_feed_manifest is not None and not (captured_manifests is not None and captured_manifests.conflict):
-        try:
-            _parse_manifest_bytes(in_feed_manifest["bytes"])
-            checked_feed_rels.add(_MANIFEST_NAME)
-        except ValueError:
-            pass
+    in_feed_manifest_verified = bool(
+        in_feed_manifest is not None
+        and not (captured_manifests is not None and captured_manifests.conflict)
+        and _is_valid_manifest_bytes(in_feed_manifest["bytes"])
+    )
     checked_feed_dirs = set(feed_intake_meta["dirs"])
     reg_failed_rels = feed_intake_meta["reg_failed"]
     dir_failed_rels = feed_intake_meta["dir_failed"]
@@ -2947,6 +2977,7 @@ def run_reconcile(
                     checked_feed_rels=checked_feed_rels,
                     checked_feed_dirs=checked_feed_dirs,
                     parent_manifest_verified=parent_manifest_verified,
+                    in_feed_manifest_verified=in_feed_manifest_verified,
                     feed_scope_hash=feed_scope_hash,
                 )
                 if resolved:

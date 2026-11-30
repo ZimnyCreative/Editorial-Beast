@@ -770,7 +770,8 @@ class CsvBinaryReconcileAndExitCodeTests(unittest.TestCase):
                 encoding="utf-8",
             )
             manifest = feed_parent / reconcile_mod._MANIFEST_NAME
-            manifest.write_text("# original manifest\n", encoding="utf-8")
+            manifest_line = f"{'a' * 64}  feed/01_filing.txt\n"
+            manifest.write_text(manifest_line, encoding="utf-8")
             out_report = root / "reconcile.json"
             warrant_out = root / "warrant.json"
 
@@ -789,7 +790,7 @@ class CsvBinaryReconcileAndExitCodeTests(unittest.TestCase):
                 ])
             self.assertEqual(code_m, 1)
             self.assertIn("must not overwrite input file", err_m)
-            self.assertEqual(manifest.read_text(encoding="utf-8"), "# original manifest\n")
+            self.assertEqual(manifest.read_text(encoding="utf-8"), manifest_line)
 
             # (3a) Feed lookup PermissionError(EACCES) fails closed at exit 4 + warrant + replaces report.
             def _eacces_feed(path, label):
@@ -1280,7 +1281,9 @@ class CsvBinaryReconcileAndExitCodeTests(unittest.TestCase):
             feed.mkdir(parents=True)
             (feed / "01_filing.txt").write_text(filing, encoding="utf-8")
             manifest = pinned / reconcile_mod._MANIFEST_NAME
-            manifest.write_text("# manifest\n", encoding="utf-8")
+            import hashlib as _hl
+            valid_pm_line = f"{_hl.sha256(filing.encode('utf-8')).hexdigest()}  feed/01_filing.txt\n"
+            manifest.write_text(valid_pm_line, encoding="utf-8")
 
             # (1) Unknown/legacy entry:<path> blocker cannot be lifted by an empty directory!
             unknown_path = feed / "02_mystery.txt"
@@ -1373,7 +1376,7 @@ class CsvBinaryReconcileAndExitCodeTests(unittest.TestCase):
             ])
             self.assertEqual(code_pm2, 4)
             self.assertFalse(json.loads(out_pm2)["warrant_lifted"])
-            manifest.write_text("# manifest\n", encoding="utf-8")
+            manifest.write_text(valid_pm_line, encoding="utf-8")
             code_pm3, out_pm3, _ = _run_cli([
                 "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
                 "--state-dir", str(state_dir), "--json",
@@ -1582,8 +1585,10 @@ class CsvBinaryReconcileAndExitCodeTests(unittest.TestCase):
             self.assertTrue(json.loads(out_ok)["warrant_lifted"])
 
             # (2) Read timeout on in-feed SOURCE_MANIFEST.sha256 lifts cleanly once valid manifest is restored.
+            import hashlib as _hl2
+            valid_in_line = f"{_hl2.sha256(filing.encode('utf-8')).hexdigest()}  01_filing.txt\n"
             in_manifest = feed / reconcile_mod._MANIFEST_NAME
-            in_manifest.write_text("# valid in-feed manifest\n", encoding="utf-8")
+            in_manifest.write_text(valid_in_line, encoding="utf-8")
             real_open = reconcile_mod.open_regular_at
 
             def _timeout_in_manifest(fd, name, flags, *a, **kw):
@@ -1613,6 +1618,117 @@ class CsvBinaryReconcileAndExitCodeTests(unittest.TestCase):
             ):
                 with self.assertRaisesRegex(ValueError, "No writable temporary directory"):
                     cli_mod._external_temp_root(root)
+
+    def test_g6_r8_regressions_challenge_prefix_collision_malformed_manifest_and_manifest_only_all(self) -> None:
+        import hashlib as _hl3
+        with tempfile.TemporaryDirectory(prefix="eb-ws1-g6r8-") as tmp:
+            root = Path(tmp)
+            receipts = root / "receipts"
+            receipts.mkdir()
+            filing = (
+                "Published: 2026-10-01T12:00:00Z\n"
+                "The agency reported 420 inspected sites across 14 districts in October.\n"
+            )
+            (receipts / "01_filing.txt").write_text(filing, encoding="utf-8")
+            draft = root / "draft.md"
+            draft.write_text(
+                "The agency reported 420 inspected sites across 14 districts in October [S001].\n",
+                encoding="utf-8",
+            )
+            lock_path = root / "draft.claims.lock"
+            state_dir = root / "state"
+            run_redline(draft, receipts_dir=receipts, lock_path=lock_path, killswitch=KillSwitch(state_dir, root))
+
+            # (1) feed/challenge__batch.txt/ timing out while challenge/batch.txt stages as challenge__batch.txt!
+            feed = root / "feed"
+            (feed / "challenge__batch.txt").mkdir(parents=True)
+            (feed / "01_filing.txt").write_text(filing, encoding="utf-8")
+            (feed / "challenge__batch.txt" / "extra.txt").write_text(filing, encoding="utf-8")
+            challenge = root / "challenge"
+            challenge.mkdir()
+            (challenge / "batch.txt").write_text("Published: 2026-10-02T00:00:00Z\nNote.\n", encoding="utf-8")
+            out_report = root / "reconcile.json"
+            warrant_out = root / "warrant.json"
+            real_dir_fd = reconcile_mod.directory_fd
+
+            def _timeout_colliding_dir(path, *a, **kw):
+                if Path(path) == feed / "challenge__batch.txt":
+                    raise TimeoutError(errno.ETIMEDOUT, "colliding dir timed out")
+                return real_dir_fd(path, *a, **kw)
+
+            with mock.patch.object(reconcile_mod, "directory_fd", side_effect=_timeout_colliding_dir):
+                code_c, out_c, err_c = _run_cli([
+                    "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                    "--challenge", str(challenge), "--out", str(out_report),
+                    "--warrant-out", str(warrant_out), "--state-dir", str(state_dir), "--json",
+                ])
+            self.assertEqual(code_c, 4, err_c)
+            self.assertEqual(json.loads(out_c)["disposition"], "UNDER_REVIEW")
+            self.assertTrue(warrant_out.is_file())
+
+            # (2) Malformed in-feed manifest cannot lift file:SOURCE_MANIFEST.sha256 warrant!
+            state2 = root / "state2"
+            feed2 = root / "feed2"
+            feed2.mkdir()
+            (feed2 / "01_filing.txt").write_text(filing, encoding="utf-8")
+            man2 = feed2 / reconcile_mod._MANIFEST_NAME
+            valid_line = f"{_hl3.sha256(filing.encode('utf-8')).hexdigest()}  01_filing.txt\n"
+            man2.write_text(valid_line, encoding="utf-8")
+            real_open = reconcile_mod.open_regular_at
+
+            def _timeout_man(fd, name, flags, *a, **kw):
+                if name == reconcile_mod._MANIFEST_NAME:
+                    raise TimeoutError("manifest read timed out")
+                return real_open(fd, name, flags, *a, **kw)
+
+            with mock.patch.object(reconcile_mod, "open_regular_at", side_effect=_timeout_man):
+                code_m1, _, _ = _run_cli([
+                    "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed2),
+                    "--state-dir", str(state2), "--json",
+                ])
+            self.assertEqual(code_m1, 4)
+            man2.write_text("this is no checksum line\n", encoding="utf-8")
+            code_bad, out_bad, _ = _run_cli([
+                "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed2),
+                "--state-dir", str(state2), "--json",
+            ])
+            self.assertEqual(code_bad, 4)
+            self.assertFalse(json.loads(out_bad)["warrant_lifted"])
+            man2.write_text(valid_line, encoding="utf-8")
+            code_good, out_good, _ = _run_cli([
+                "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed2),
+                "--state-dir", str(state2), "--json",
+            ])
+            self.assertEqual(code_good, 0)
+            self.assertTrue(json.loads(out_good)["warrant_lifted"])
+
+            # (3) A manifest alone in an empty feed (even with matching challenge) CANNOT lift :all warrant!
+            state3 = root / "state3"
+            feed3 = root / "feed3"
+            feed3.mkdir()
+            ch3 = root / "challenge3"
+            ch3.mkdir()
+            (ch3 / "01_filing.txt").write_text(filing, encoding="utf-8")
+            real_in = reconcile_mod._input_dir
+
+            def _timeout_feed3(path, label):
+                if label == "feed":
+                    raise TimeoutError("feed open timed out")
+                return real_in(path, label)
+
+            with mock.patch.object(reconcile_mod, "_input_dir", side_effect=_timeout_feed3):
+                code_a1, _, _ = _run_cli([
+                    "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed3),
+                    "--challenge", str(ch3), "--state-dir", str(state3), "--json",
+                ])
+            self.assertEqual(code_a1, 4)
+            (feed3 / reconcile_mod._MANIFEST_NAME).write_text(valid_line, encoding="utf-8")
+            code_a2, out_a2, _ = _run_cli([
+                "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed3),
+                "--challenge", str(ch3), "--state-dir", str(state3), "--json",
+            ])
+            self.assertEqual(code_a2, 4)
+            self.assertFalse(json.loads(out_a2)["warrant_lifted"])
 
 
 if __name__ == "__main__":

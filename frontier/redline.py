@@ -62,7 +62,7 @@ from frontier.learning import (
     record_lessons_from_redline,
 )
 from frontier.safety.audit import AuditTrail, GENESIS, has_secret_text, redact_secrets, utc_now
-from frontier.safety.guardrails import ExecutionGuard, inspect_untrusted_text
+from frontier.safety.guardrails import ExecutionGuard, _without_format_chars, inspect_untrusted_text
 from frontier.safety.killswitch import KillSwitch
 from frontier.safety.monitor import LiveMonitor
 
@@ -2066,21 +2066,19 @@ def detect_quant_unit_defects(sentences: list[DraftSentence]) -> list[Finding]:
     return findings
 
 
-def _sanitize_preserving_raw_fences(raw_text: str, effective_text: str) -> str:
-    """Return LF-normalized sanitized text whose fenced blocks follow ``raw_text`` strictly.
+def _sanitize_preserving_raw_fences(raw_text: str, *, strip_invisible: bool = True) -> str:
+    """Return LF-normalized text with per-line invisible-char stripping and raw-text fence tracking.
 
-    Prevents an invisible character before a fake fence (e.g. U+200B before triple backticks)
-    from turning a non-fence raw line into a code fence after sanitization, while preserving
-    1:1 physical line numbers and stripping invisible characters from prose lines before linting.
+    Splits ``raw_text`` into lines *before* removing invisible characters so odd line endings
+    like ``CR + U+200B + LF`` never shift line counts. Tracks CommonMark code fences strictly
+    from raw lines (ignoring a line-1 BOM) and neutralizes any fake fence tokens exposed by
+    sanitization so no downstream detector can be blinded by an invisible-prefixed fence.
     """
     raw_lines = raw_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    eff_lines = effective_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    if len(eff_lines) != len(raw_lines):
-        eff_lines = raw_lines
     out: list[str] = []
     in_fence = False
     fence_marker = ""
-    for idx, (raw_line, eff_line) in enumerate(zip(raw_lines, eff_lines)):
+    for idx, raw_line in enumerate(raw_lines):
         probe = raw_line[1:] if idx == 0 and raw_line.startswith("\ufeff") else raw_line
         raw_stripped = probe.strip()
         if raw_stripped.startswith(("```", "~~~")):
@@ -2096,31 +2094,27 @@ def _sanitize_preserving_raw_fences(raw_text: str, effective_text: str) -> str:
         if in_fence:
             out.append(probe)
             continue
-        if eff_line.strip().startswith(("```", "~~~")):
-            # Raw line was not a CommonMark fence; neutralize post-sanitization fence tokens.
-            out.append(eff_line.replace("```", "   ").replace("~~~", "   "))
-        else:
-            out.append(eff_line)
+        cleaned = _without_format_chars(probe) if strip_invisible else probe
+        if cleaned.strip().startswith(("```", "~~~")):
+            cleaned = cleaned.replace("```", "   ").replace("~~~", "   ")
+        out.append(cleaned)
     return "\n".join(out)
 
 
 def detect_unicode_numeric_hazards(raw_text: str, effective_text: str | None = None) -> list[Finding]:
     """Tier 1F: Physical-line scan for Unicode numeric hazards (includes headings & tables, skips raw fences)."""
+    safe_text = (
+        effective_text
+        if effective_text is not None
+        else _sanitize_preserving_raw_fences(raw_text, strip_invisible=True)
+    )
     findings: list[Finding] = []
-    raw_lines = raw_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    if effective_text is None:
-        eff_lines = raw_lines
-    else:
-        eff_lines = effective_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-        if len(eff_lines) != len(raw_lines):
-            eff_lines = raw_lines
     in_fence = False
     fence_marker = ""
-    for line_no, (raw_line, eff_line) in enumerate(zip(raw_lines, eff_lines), start=1):
-        probe = raw_line[1:] if line_no == 1 and raw_line.startswith("\ufeff") else raw_line
-        raw_stripped = probe.strip()
-        if raw_stripped.startswith(("```", "~~~")):
-            marker = raw_stripped[:3]
+    for line_no, line in enumerate(safe_text.replace("\r\n", "\n").replace("\r", "\n").split("\n"), start=1):
+        stripped = line.strip()
+        if stripped.startswith(("```", "~~~")):
+            marker = stripped[:3]
             if not in_fence:
                 in_fence = True
                 fence_marker = marker
@@ -2128,9 +2122,9 @@ def detect_unicode_numeric_hazards(raw_text: str, effective_text: str | None = N
                 in_fence = False
                 fence_marker = ""
             continue
-        if in_fence or not eff_line.strip():
+        if in_fence or not stripped:
             continue
-        for item in lint_unicode_numeric_hazards(eff_line):
+        for item in lint_unicode_numeric_hazards(line):
             details = item.to_dict()
             details["code"] = item.code
             findings.append(
@@ -4536,10 +4530,9 @@ def run_redline(
             "Draft quarantined by fail-closed guardrail: "
             + "; ".join(redact_secrets(f) for f in draft_guardrail_findings)
         )
-    effective_text = (
-        draft_inspection.sanitized_text
-        if draft_inspection.status == "SANITIZED" and draft_inspection.sanitized_text
-        else raw_text
+    effective_text = _sanitize_preserving_raw_fences(
+        raw_text,
+        strip_invisible=(draft_inspection.status == "SANITIZED"),
     )
 
     total_lines = len(effective_text.splitlines())
@@ -4605,12 +4598,11 @@ def run_redline(
         top_counter = find_top_uncited_counter_evidence(effective_text, sentences, eligible_sources)
 
     if check_arithmetic:
-        norm_arith_text = _sanitize_preserving_raw_fences(raw_text, effective_text)
-        for item in lint_draft_arithmetic(norm_arith_text):
+        for item in lint_draft_arithmetic(effective_text):
             if item.code in (BPS_PP_RELATIVE_PCT_CONFLATION, POWER_ENERGY_UNIT_MISMATCH, UNICODE_NUMERIC_HAZARD):
                 continue
-            for line_no in _locate_excerpt_lines(norm_arith_text, item.excerpt):
-                findings.append(_arithmetic_finding(item, norm_arith_text, line_no=line_no))
+            for line_no in _locate_excerpt_lines(effective_text, item.excerpt):
+                findings.append(_arithmetic_finding(item, effective_text, line_no=line_no))
 
     raw_advisories = detect_universal_negatives(
         sentences,

@@ -86,7 +86,7 @@ class NoDriftLockTests(unittest.TestCase):
                 self.assertIn(cmd, subcommands, f"{doc.name}: unknown frontier subcommand {cmd!r}")
                 flags, nested = subcommands[cmd]
                 checked_commands += 1
-                active_flags = set(flags) | top_flags
+                active_flags = set(flags)
                 start_idx = 1
                 if len(tokens) > 1 and tokens[1] in nested:
                     active_flags |= nested[tokens[1]]

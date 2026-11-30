@@ -524,6 +524,55 @@ class TestUnicodeNumericHazardGuard(unittest.TestCase):
             arith_kinds = {f["kind"] for f in arith_rep["findings"]}
             self.assertIn("ARITHMETIC_DRIFT", arith_kinds, msg=arith_rep)
 
+            # G6-R5 P2-1: CR + U+200B + LF must NOT disable sanitization across the file.
+            crlf_dp = Path(tmp) / "crlf_inv.md"
+            crlf_dp.write_text("Throughput hit 10\u200b⁶ requests.\n\r\u200b\n", encoding="utf-8")
+            crlf_rep = run_redline(crlf_dp, strict=True, check_arithmetic=True)
+            self.assertFalse(crlf_rep["ok"], msg=crlf_rep)
+            self.assertEqual(
+                {f["line_no"] for f in crlf_rep["findings"] if f["kind"] == UNICODE_NUMERIC_HAZARD},
+                {1},
+                msg=crlf_rep,
+            )
+
+            arith_crlf_dp = Path(tmp) / "arith_crlf.md"
+            arith_crlf_dp.write_text(
+                "The initial October 2026 estimate of +165,000 stands. If the next release subtra\u200bcts at least "
+                "85,000 jobs from October 2026, pulling October's revised print below +48,000, the thesis collapses.\n\r\u200b\n",
+                encoding="utf-8",
+            )
+            arith_crlf_rep = run_redline(arith_crlf_dp, strict=True, check_arithmetic=True)
+            self.assertIn("ARITHMETIC_DRIFT", {f["kind"] for f in arith_crlf_rep["findings"]}, msg=arith_crlf_rep)
+
+            # G6-R5 P2-2: same-line fake fence + hazard must still be caught on line 1.
+            same_dp = Path(tmp) / "fake_fence_sameline.md"
+            same_dp.write_text("\u200b``` Throughput hit 10⁶ requests.\n", encoding="utf-8")
+            same_rep = run_redline(same_dp, strict=True, check_arithmetic=True)
+            self.assertFalse(same_rep["ok"], msg=same_rep)
+            self.assertEqual(
+                {f["line_no"] for f in same_rep["findings"] if f["kind"] == UNICODE_NUMERIC_HAZARD},
+                {1},
+                msg=same_rep,
+            )
+
+            # G6-R5 P2-3: fake fence must NOT blind math inversion, meta-narration, or quote verification.
+            receipts = Path(tmp) / "r5_receipts"
+            receipts.mkdir()
+            (receipts / "filing.txt").write_text("Official report confirmed steady output of 500 units.\n", encoding="utf-8")
+            blind_dp = Path(tmp) / "fake_fence_detectors.md"
+            blind_dp.write_text(
+                "\u200b```\n"
+                "Delays fell from 40 to 30 while total trips fell from 1,000 to 500 across the network.\n"
+                "In this run, I can inspect only the prompt JSON and the token sequence I generate.\n"
+                'The director declared "totally fabricated quote never in the filing" [S001:L1].\n',
+                encoding="utf-8",
+            )
+            blind_rep = run_redline(blind_dp, receipts_dir=receipts, strict=True, check_arithmetic=True)
+            blind_kinds = {f["kind"] for f in blind_rep["findings"]}
+            self.assertIn("MATH_INVERSION", blind_kinds, msg=blind_rep)
+            self.assertIn("AI_META_NARRATION", blind_kinds, msg=blind_rep)
+            self.assertIn("QUOTE_UNSOURCED", blind_kinds, msg=blind_rep)
+
 
 if __name__ == "__main__":
     unittest.main()

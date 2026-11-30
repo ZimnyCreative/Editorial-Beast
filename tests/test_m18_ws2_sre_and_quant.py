@@ -1428,6 +1428,93 @@ class TestQuantG6Regressions(unittest.TestCase):
         self.assertEqual(classify_cell_claim_against_receipt("250 MW", "250 mW"), "MAGNITUDE_DRIFT")
         self.assertEqual(classify_cell_claim_against_receipt("1 W", "1000 mW"), "HELD")
 
+    def test_r7_all_six_regressions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            # R7 P1 #1: Revisions to 'n.a.' and '— jobs' return UNVERIFIABLE (never HELD)
+            for idx_tok, rev_tok in enumerate(("n.a.", "— jobs")):
+                r1 = t / f"rs1_{idx_tok}"
+                r2 = t / f"rs2_{idx_tok}"
+                r1.mkdir()
+                r2.mkdir()
+                (r1 / "e.md").write_text(
+                    "# Employment (in thousands)\n\nAlpine County semiconductor employment was 31 in October 2026.\n",
+                    encoding="utf-8",
+                )
+                (r2 / "e.md").write_text(
+                    f"# Employment (in thousands)\n\nAlpine County semiconductor employment was revised from 31 to {rev_tok} in October 2026.\n",
+                    encoding="utf-8",
+                )
+                d_s = t / f"ds_{idx_tok}.md"
+                d_s.write_text("Alpine County semiconductor employment was 31,000 in October 2026 [S001].\n", encoding="utf-8")
+                l_s = t / f"ls_{idx_tok}.lock"
+                self.assertTrue(run_redline(d_s, receipts_dir=r1, lock_path=l_s, strict=True)["ok"])
+                rec = run_recheck(l_s, r2)
+                self.assertFalse(rec["ok"], rev_tok)
+                self.assertEqual(rec["claims"][0]["status"], "UNVERIFIABLE", rev_tok)
+
+            # R7 P1 #2: mW / mWh parsed cleanly in redline & recheck (250 W -> 250 mWh triggers MAGNITUDE_DRIFT; 250 mW vs 250 mWh triggers UNIT_MISMATCH)
+            r_mw1 = t / "r_mw1"
+            r_mw2 = t / "r_mw2"
+            r_mw1.mkdir()
+            r_mw2.mkdir()
+            (r_mw1 / "g.md").write_text("# Grid Spec\n\nGrid battery power rating was 250 W in Q3.\n", encoding="utf-8")
+            (r_mw2 / "g.md").write_text("# Grid Spec\n\nGrid battery power rating was revised from 250 W to 250 mWh in Q3.\n", encoding="utf-8")
+            d_mw = t / "d_mw.md"
+            d_mw.write_text("Grid battery power rating was 250 W in Q3 [S001].\n", encoding="utf-8")
+            l_mw = t / "mw.lock"
+            self.assertEqual(run_redline(d_mw, receipts_dir=r_mw1, lock_path=l_mw, strict=True)["locked_claims_count"], 1)
+            rec_mw = run_recheck(l_mw, r_mw2)
+            self.assertFalse(rec_mw["ok"])
+            self.assertEqual(rec_mw["claims"][0]["status"], "MAGNITUDE_DRIFT")
+
+            r_mm = t / "r_mm"
+            r_mm.mkdir()
+            (r_mm / "m.md").write_text("# Sensor Spec\n\nThe sensor consumed 250 mWh in standby.\n", encoding="utf-8")
+            d_mm = t / "d_mm.md"
+            d_mm.write_text("The sensor consumed 250 mW in standby [S001].\n", encoding="utf-8")
+            rep_mm = run_redline(d_mm, receipts_dir=r_mm, strict=True)
+            self.assertFalse(rep_mm["ok"])
+            self.assertIn("UNIT_MISMATCH", [f["kind"] for f in rep_mm["findings"]])
+
+            # R7 P1 #3: Single-target correction to incompatible unit ('corrected to 250 Wh ... previously 250 W') triggers MAGNITUDE_DRIFT
+            r_c2 = t / "r_c2"
+            r_c2.mkdir()
+            (r_c2 / "g.md").write_text(
+                "# Grid Spec\n\nGrid battery power rating was corrected to 250 Wh in Q3 (previously reported as 250 W).\n",
+                encoding="utf-8",
+            )
+            rec_c2 = run_recheck(l_mw, r_c2)
+            self.assertFalse(rec_c2["ok"])
+            self.assertEqual(rec_c2["claims"][0]["status"], "MAGNITUDE_DRIFT")
+
+            # R7 P1 #4: Explicit suffix ($31M for Cloud and $42M for Retail) still isolates subject in strict redline
+            r_ex = t / "r_ex"
+            r_ex.mkdir()
+            (r_ex / "inc.md").write_text(
+                "# Income ($ in millions)\n\nOperating income was $31M for Cloud and $42M for Retail in Q3 2026.\n",
+                encoding="utf-8",
+            )
+            d_ex = t / "d_ex.md"
+            d_ex.write_text("Retail division operating income was $31M in Q3 2026 [S001].\n", encoding="utf-8")
+            rep_ex = run_redline(d_ex, receipts_dir=r_ex, strict=True)
+            self.assertFalse(rep_ex["ok"])
+            self.assertIn("NUMERIC_DRIFT", [f["kind"] for f in rep_ex["findings"]])
+
+            # R7 P2 #5: 'and the relative increase was 25%' caught by strict arithmetic redline
+            d_cop = t / "d_cop.md"
+            d_cop.write_text(
+                "The default rate moved from 4.5% to 4.75% and the relative increase was 25%.\n",
+                encoding="utf-8",
+            )
+            rep_cop = run_redline(d_cop, strict=True, check_arithmetic=True)
+            self.assertFalse(rep_cop["ok"])
+            self.assertIn("UNIT_MISMATCH", [f["kind"] for f in rep_cop["findings"]])
+
+        # R7 P2 #6: reconcile_table_value rejects bare count vs Wh and accepts SI-equivalent 1 W == 1000 mW
+        self.assertEqual(reconcile_table_value("250", "250 Wh"), (False, Decimal("250"), "UNIT_MISMATCH"))
+        self.assertEqual(reconcile_table_value("1 W", "1000 mW"), (True, Decimal("1000"), "HELD"))
+
 
 if __name__ == "__main__":
     unittest.main()

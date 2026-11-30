@@ -928,9 +928,9 @@ _ACCOUNTING_BODY_RE = re.compile(
     r"^(?P<num>" + _QUANT_DEC_RE + r")"
     r"(?:[ \t]{0,4}(?P<suffix>%|(?i:percent|percentage[ \t]+points?|basis[ \t]+points?|bps|pp|"
     r"thousand|million|billion|trillion|"
-    r"kWh|MWh|GWh|TWh|Wh|kW|MW|GW|TW|W|"
-    r"kilowatt[- ]hours?|megawatt[- ]hours?|gigawatt[- ]hours?|terawatt[- ]hours?|watt[- ]hours?|"
-    r"kilowatts?|megawatts?|gigawatts?|terawatts?|watts?)|[kKMBTm]))?$"
+    r"kWh|MWh|GWh|TWh|mWh|Wh|kW|MW|GW|TW|mW|W|"
+    r"kilowatt[- ]hours?|megawatt[- ]hours?|gigawatt[- ]hours?|terawatt[- ]hours?|milliwatt[- ]hours?|watt[- ]hours?|"
+    r"kilowatts?|megawatts?|gigawatts?|terawatts?|milliwatts?|watts?)|[kKMBTm]))?$"
 )
 
 _PAREN_SPAN_RE = re.compile(r"\([^()\r\n]{1,64}\)")
@@ -946,8 +946,9 @@ _RATE_SHARED_SUBJ_AND_RE = re.compile(
     r"decreased|decreasing|cut|cutting|slipped|slipping|lost|losing|shed|shedding|up|down|"
     r"was|were|is|are|marked|marking|represented|representing|equaled|equaling|"
     r"(?:a|an)\s+[+\-−]?\d|"
-    r"(?:a|an)\s+(?:relative\s+)?(?:rise|increase|gain|jump|hike|uptick|expansion|widening|"
-    r"drop|decline|decrease|fall|cut|reduction|slip|contraction|narrowing)\s+(?:of|by)\s+[+\-−]?\d|"
+    r"(?:a|an|the)\s+(?:relative\s+)?(?:rise|increase|gain|jump|hike|uptick|expansion|widening|"
+    r"drop|decline|decrease|fall|cut|reduction|slip|contraction|narrowing)\s+"
+    r"(?:of|by|was|were|is|are|reached|totaled|equaled|stood\s+at)\b|"
     r"by\b|[+\-−]\d)",
     re.I,
 )
@@ -1011,6 +1012,15 @@ _RATE_NOUN_OF_CLAIM_RE = re.compile(
     r"(?P<rel_after>\s+relative(?:ly)?)?",
     re.I,
 )
+_RATE_NOUN_COPULA_CLAIM_RE = re.compile(
+    rf"(?:\ba\b|\ban\b|\bthe\b|[,;(—-])\s*"
+    rf"(?:(?P<rel>relative)\s+)?"
+    rf"(?P<dir>{_RATE_UP_NOUNS}|{_RATE_DOWN_NOUNS})\s+"
+    rf"(?:was|were|is|are|reached|totaled|equaled|stood\s+at)\s+"
+    rf"(?P<val>[+\-−]?{_QUANT_DEC_RE})\s*(?P<unit>{_RATE_UNIT_EXPR})(?![A-Za-z0-9])"
+    r"(?P<rel_after>\s+relative(?:ly)?)?",
+    re.I,
+)
 _RATE_SIGNED_APPOSITIVE_RE = re.compile(
     rf"(?:(?:\bor\b|\bequal\s+to\b|\bi\.e\.?\b|[,;(—=]))\s*"
     rf"(?P<val>[+\-−]{_QUANT_DEC_RE})\s*(?P<unit>{_RATE_UNIT_EXPR})(?![A-Za-z0-9])"
@@ -1020,13 +1030,13 @@ _RATE_SIGNED_APPOSITIVE_RE = re.compile(
 
 _POWER_ENERGY_TOKEN_RE = re.compile(
     r"(?<![A-Za-z0-9.])(?P<val>" + _QUANT_DEC_RE + r")\s*"
-    r"(?P<unit>(?:kWh|MWh|GWh|TWh|Wh|kW|MW|GW|TW|W|"
-    r"(?i:kilowatt[-\s]+hours?|megawatt[-\s]+hours?|gigawatt[-\s]+hours?|terawatt[-\s]+hours?|watt[-\s]+hours?|"
-    r"kilowatts?|megawatts?|gigawatts?|terawatts?|watts?)))\b"
+    r"(?P<unit>(?:kWh|MWh|GWh|TWh|mWh|Wh|kW|MW|GW|TW|mW|W|"
+    r"(?i:kilowatt[-\s]+hours?|megawatt[-\s]+hours?|gigawatt[-\s]+hours?|terawatt[-\s]+hours?|milliwatt[-\s]+hours?|watt[-\s]+hours?|"
+    r"kilowatts?|megawatts?|gigawatts?|terawatts?|milliwatts?|watts?)))\b"
 )
 _DUAL_POWER_ENERGY_RE = re.compile(
-    r"\b(?:kW|MW|GW|TW|W)\s*/\s*\d+(?:[.,]\d+)?\s*(?:kWh|MWh|GWh|TWh|Wh)\b"
-    r"|\b(?:kWh|MWh|GWh|TWh|Wh)\s*/\s*\d+(?:[.,]\d+)?\s*(?:kW|MW|GW|TW|W)\b"
+    r"\b(?:kW|MW|GW|TW|mW|W)\s*/\s*\d+(?:[.,]\d+)?\s*(?:kWh|MWh|GWh|TWh|mWh|Wh)\b"
+    r"|\b(?:kWh|MWh|GWh|TWh|mWh|Wh)\s*/\s*\d+(?:[.,]\d+)?\s*(?:kW|MW|GW|TW|mW|W)\b"
 )
 _DURATION_UNIT_EXPR = r"(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?)"
 _DURATION_QUALIFIER_RE = re.compile(
@@ -1366,12 +1376,20 @@ def reconcile_table_value(
         if scaled_default == prose_dec:
             return True, scaled_default, "HELD"
     else:
-        units_match = (
-            prose_unit == eff_cell_unit
-            or (prose_unit == "count" and eff_cell_unit not in ("$", "%"))
-            or (eff_cell_unit == "count" and prose_unit not in ("$", "%"))
-        )
-        if not units_match:
+        pa = normalize_power_energy_unit(prose_unit)
+        pb = normalize_power_energy_unit(eff_cell_unit)
+        if pa is not None or pb is not None:
+            if pa is None or pb is None or pa[0] != pb[0]:
+                return False, cell.value, "UNIT_MISMATCH"
+            with _exact_decimal_context(prose_dec, pa[2], cell.value, pb[2]):
+                prose_base = prose_dec * pa[2]
+                cell_base = cell.value * pb[2]
+            if prose_base == cell_base:
+                return True, cell.value, "HELD"
+            if prose_base != 0 and cell_base != 0 and (prose_base > 0) != (cell_base > 0):
+                return False, cell.value, "SIGN_FLIP"
+            return False, cell.value, "MAGNITUDE_DRIFT"
+        if prose_unit != eff_cell_unit:
             return False, cell.value, "UNIT_MISMATCH"
         if cell.value == prose_dec:
             return True, cell.value, "HELD"
@@ -1642,6 +1660,7 @@ def lint_rate_delta_units(draft_text: str) -> list[ArithmeticFinding]:
                 (_RATE_VERB_CLAIM_RE, "verb"),
                 (_RATE_NOUN_CLAIM_RE, "noun"),
                 (_RATE_NOUN_OF_CLAIM_RE, "noun"),
+                (_RATE_NOUN_COPULA_CLAIM_RE, "noun"),
                 (_RATE_SIGNED_APPOSITIVE_RE, "appositive"),
             ):
                 for match in pat.finditer(clause):

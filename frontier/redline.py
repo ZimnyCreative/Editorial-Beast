@@ -225,9 +225,9 @@ _PART_WHOLE_CUE_RE = re.compile(
 
 # Numeric extraction: strict left boundary, no quadratic sign-space backtracking, scoped case-insensitive units.
 _UNIT_ALT = (
-    r"(?:%|(?:kWh|MWh|GWh|TWh|Wh|kW|MW|GW|TW|W|"
-    r"(?i:kilowatt[-\s]+hours?|megawatt[-\s]+hours?|gigawatt[-\s]+hours?|terawatt[-\s]+hours?|watt[-\s]+hours?|"
-    r"kilowatts?|megawatts?|gigawatts?|terawatts?|watts?|"
+    r"(?:%|(?:kWh|MWh|GWh|TWh|mWh|Wh|kW|MW|GW|TW|mW|W|"
+    r"(?i:kilowatt[-\s]+hours?|megawatt[-\s]+hours?|gigawatt[-\s]+hours?|terawatt[-\s]+hours?|milliwatt[-\s]+hours?|watt[-\s]+hours?|"
+    r"kilowatts?|megawatts?|gigawatts?|terawatts?|milliwatts?|watts?|"
     r"basis\s+points?|bps|percentage\s+points?|pp|percent|k|thousand|million|billion|trillion|"
     r"days?|hours?|minutes?|weeks?|months?|years?|copies|books|items|readers|accounts|sites|trips|delays|jobs|ms)|M|B|T|m)\b)"
 )
@@ -1519,9 +1519,10 @@ _EXPLICIT_MAG_SUFFIX_RE = re.compile(
 _INLINE_SUPPRESSION_RE = re.compile(
     r"(?:"
     r"(?P<tok_paren>(?i:\((?:NA|N/A|N\.A\.|D|S)\)))"
-    r"|(?P<tok_na>(?i:(?<![A-Za-z0-9/])N/A(?![A-Za-z0-9/]))|(?<![A-Za-z0-9/])NA(?![A-Za-z0-9/]))"
+    r"|(?P<tok_na>(?i:(?<![A-Za-z0-9/])(?:N/A|N\.A\.)(?![A-Za-z0-9/]))|(?<![A-Za-z0-9/])NA(?![A-Za-z0-9/]))"
     r"|(?:^|[|,:=\t])[ \t]{0,4}(?P<tok_cell>---|--|—|–|−|-|\*\*|\*|\.\.\.|\.\.)[ \t]{0,4}(?:$|[|,;\t.])"
     r"|(?:\b(?:to|with|as|was|were|is|are|at|of)[ \t]+)(?P<tok_prose>---|--|—|–|−|-|\*\*|\*|\.\.\.|\.\.)"
+    r"(?:[ \t]+(?:(?i:jobs?|workers?|employees?|dollars?|units?|people|persons?|bps|pp|percent|ms)|%|kWh|MWh|GWh|TWh|mWh|Wh|kW|MW|GW|TW|mW|W))?"
     r"(?:$|[|,;\t.]|[ \t]+(?:in|for|on|during|across|from|per|as|while|whereas|and|but|by)\b)"
     r")"
 )
@@ -1908,7 +1909,7 @@ def _check_numeric_alignment(
                             and num.unit in ("count", "job", "$")
                             and ((num.unit == "$") == (sn.unit == "$" or governing_hdr.currency == "$"))
                         )
-                        if is_scale_eligible and not _source_num_matches_draft_subject(
+                        if (governing_hdr is not None or _has_explicit_magnitude_suffix(sn)) and not _source_num_matches_draft_subject(
                             sent_subject_words, sent_series_tokens, vq_norm_q, sn, all_src_spans
                         ):
                             continue
@@ -5281,6 +5282,38 @@ def run_recheck(
                                     f"Magnitude drifted: {old_val:f} -> {cand.value:f} ({old_unit}, delta {(cand.value - old_val):+f}).",
                                     vq,
                                 )
+                                break
+                        if not confirmed_as_new_target and in_scope_rev_clauses:
+                            for sn in in_scope_passage_nums:
+                                if vq_pieces[_piece_at(vq_pieces, sn.span[0])][3] not in in_scope_rev_clauses:
+                                    continue
+                                if not re.search(
+                                    r"\b(?:corrected|revised|amended|restated|updated|changed|adjusted)\s+"
+                                    r"(?:upward\s+|downward\s+|up\s+|down\s+)?to\s*$",
+                                    vq_norm[: sn.span[0]],
+                                    re.I,
+                                ):
+                                    continue
+                                eff_u = (
+                                    "$"
+                                    if (governing_hdr is not None and governing_hdr.currency == "$" and sn.unit == "count")
+                                    else sn.unit
+                                )
+                                sn_scaled = _apply_governing_table_scale(sn, old_unit, governing_hdr, source_text=vq_norm)
+                                sn_pe_conv = (
+                                    _convert_power_energy_to_unit(sn, old_unit)
+                                    if (old_pe is not None and sn.unit != old_unit)
+                                    else None
+                                )
+                                if sn_scaled is None and eff_u != old_unit and sn_pe_conv is None:
+                                    found_rev_conflict = (
+                                        "MAGNITUDE_DRIFT",
+                                        f"Explicit correction changed unit from {old_unit} to incompatible unit "
+                                        f"{eff_u}: {sn.raw}.",
+                                        vq,
+                                    )
+                                    break
+                            if found_rev_conflict is not None:
                                 break
 
                         # 3) Fail closed on ANY in-clause revision cue + old_val + different same-unit value

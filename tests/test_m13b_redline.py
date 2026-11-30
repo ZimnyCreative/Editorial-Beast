@@ -22,7 +22,7 @@ from frontier.redline import (
     run_redline,
     verify_claims_lock,
 )
-from frontier.safety.killswitch import KillSwitch
+from frontier.safety.killswitch import KillSwitch, KillSwitchTripped
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FLAGSHIP_1 = REPO_ROOT / "examples" / "showcase" / "flagship-01-mechanism-not-plea" / "draft.md"
@@ -94,17 +94,13 @@ class TestM13BRedlineAndDiff(unittest.TestCase):
         self.assertEqual([f for f in rep4["findings"] if f["kind"] == "PROSE_CRAFT_TELL"], [])
         self.assertEqual([f for f in rep4["findings"] if f["kind"] == "RHYTHM_MONOTONY"], [])
 
-        # Verify CLI alias `frontier spike` works identically and exits 0 by default
-        proc = subprocess.run(
-            [sys.executable, "-m", "frontier", "spike", str(FLAGSHIP_1), "--json"],
-            cwd=str(REPO_ROOT),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        payload = json.loads(proc.stdout)
-        self.assertGreaterEqual(payload["finding_counts"].get("AI_META_NARRATION", 0), 1)
+        # `frontier spike` is strict by default; `--report-only` and `frontier redline` stay advisory.
+        for argv, code in ((["spike"], 1), (["spike", "--report-only"], 0), (["redline"], 0)):
+            cmd = [sys.executable, "-m", "frontier", argv[0], str(FLAGSHIP_1), *argv[1:], "--json"]
+            proc = subprocess.run(cmd, cwd=str(REPO_ROOT), capture_output=True, text=True, check=False)
+            self.assertEqual(proc.returncode, code, f"{argv}: {proc.stderr}")
+            payload = json.loads(proc.stdout)
+            self.assertGreaterEqual(payload["finding_counts"].get("AI_META_NARRATION", 0), 1)
 
     def test_tier1_claude_seq23475_prose_craft_rhythm_and_cross_essay_ngrams(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -495,9 +491,9 @@ class TestM13BRedlineAndDiff(unittest.TestCase):
             state_dir.mkdir()
             ks = KillSwitch(state_dir, t)
             ks.trip("operator halt test")
-            with self.assertRaises(Exception):
+            with self.assertRaises(KillSwitchTripped):
                 run_redline(tiny_draft, killswitch=ks)
-            self.assertEqual(cli_main(["redline", str(tiny_draft), "--state-dir", str(state_dir)]), 1)
+            self.assertEqual(cli_main(["redline", str(tiny_draft), "--state-dir", str(state_dir)]), 130)
 
             # P2-10: CLI flag conflict rejections
             self.assertEqual(cli_main(["redline", str(tiny_draft), "--correction-html", str(t / "c.html")]), 1)

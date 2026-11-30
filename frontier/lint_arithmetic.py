@@ -989,16 +989,18 @@ _RATE_DOWN_VERBS = r"fell|falling|dropped|dropping|declined|declining|decreased|
 _RATE_UP_NOUNS = r"rise|increase|gain|jump|hike|uptick|expansion|widening"
 _RATE_DOWN_NOUNS = r"drop|decline|decrease|fall|cut|reduction|slip|contraction|narrowing"
 
+_RATE_APPROX_EXPR = r"(?:(?:approximately|approx\.?|about|roughly|nearly|around|almost)\s+)?"
+
 _RATE_VERB_CLAIM_RE = re.compile(
     rf"\b(?P<dir>{_RATE_UP_VERBS}|{_RATE_DOWN_VERBS})\s+"
     rf"(?:by\s+)?(?P<rel>relatively\s+)?"
-    rf"(?P<val>[+\-−]?{_QUANT_DEC_RE})\s*(?P<unit>{_RATE_UNIT_EXPR})(?![A-Za-z0-9])"
+    rf"{_RATE_APPROX_EXPR}(?P<val>[+\-−]?{_QUANT_DEC_RE})\s*(?P<unit>{_RATE_UNIT_EXPR})(?![A-Za-z0-9])"
     r"(?P<rel_after>\s+relative(?:ly)?)?",
     re.I,
 )
 _RATE_NOUN_CLAIM_RE = re.compile(
     rf"(?:\ba\b|\ban\b|\bby\b|\bof\b|[,;(—-])\s*"
-    rf"(?P<val>[+\-−]?{_QUANT_DEC_RE})\s*(?P<unit>{_RATE_UNIT_EXPR})(?![A-Za-z0-9])\s+"
+    rf"{_RATE_APPROX_EXPR}(?P<val>[+\-−]?{_QUANT_DEC_RE})\s*(?P<unit>{_RATE_UNIT_EXPR})(?![A-Za-z0-9])\s+"
     rf"(?:(?P<rel>relative)\s+)?"
     rf"(?P<dir>{_RATE_UP_NOUNS}|{_RATE_DOWN_NOUNS})\b",
     re.I,
@@ -1008,7 +1010,7 @@ _RATE_NOUN_OF_CLAIM_RE = re.compile(
     rf"(?:(?P<rel>relative)\s+)?"
     rf"(?P<dir>{_RATE_UP_NOUNS}|{_RATE_DOWN_NOUNS})\s+"
     rf"(?:of|by)\s+"
-    rf"(?P<val>[+\-−]?{_QUANT_DEC_RE})\s*(?P<unit>{_RATE_UNIT_EXPR})(?![A-Za-z0-9])"
+    rf"{_RATE_APPROX_EXPR}(?P<val>[+\-−]?{_QUANT_DEC_RE})\s*(?P<unit>{_RATE_UNIT_EXPR})(?![A-Za-z0-9])"
     r"(?P<rel_after>\s+relative(?:ly)?)?",
     re.I,
 )
@@ -1017,13 +1019,13 @@ _RATE_NOUN_COPULA_CLAIM_RE = re.compile(
     rf"(?:(?P<rel>relative)\s+)?"
     rf"(?P<dir>{_RATE_UP_NOUNS}|{_RATE_DOWN_NOUNS})\s+"
     rf"(?:was|were|is|are|reached|totaled|equaled|stood\s+at)\s+"
-    rf"(?P<val>[+\-−]?{_QUANT_DEC_RE})\s*(?P<unit>{_RATE_UNIT_EXPR})(?![A-Za-z0-9])"
+    rf"{_RATE_APPROX_EXPR}(?P<val>[+\-−]?{_QUANT_DEC_RE})\s*(?P<unit>{_RATE_UNIT_EXPR})(?![A-Za-z0-9])"
     r"(?P<rel_after>\s+relative(?:ly)?)?",
     re.I,
 )
 _RATE_SIGNED_APPOSITIVE_RE = re.compile(
     rf"(?:(?:\bor\b|\bequal\s+to\b|\bi\.e\.?\b|[,;(—=]))\s*"
-    rf"(?P<val>[+\-−]{_QUANT_DEC_RE})\s*(?P<unit>{_RATE_UNIT_EXPR})(?![A-Za-z0-9])"
+    rf"{_RATE_APPROX_EXPR}(?P<val>[+\-−]{_QUANT_DEC_RE})\s*(?P<unit>{_RATE_UNIT_EXPR})(?![A-Za-z0-9])"
     r"(?P<rel_after>\s+relative(?:ly)?)?",
     re.I,
 )
@@ -1567,7 +1569,10 @@ def check_rate_delta_units(
         breakdown.delta_pp != 0
         and diff_vs_pp <= Decimal("0.02")
         and not explicit_relative
-        and (rel_frac is None or claimed_frac != rel_frac)
+        and (
+            rel_frac is None
+            or (claimed_frac != rel_frac and Fraction(diff_vs_pp) <= abs(claimed_frac - rel_frac))
+        )
         and (
             rel_frac is None
             or abs(Fraction(breakdown.delta_pp) - rel_frac) > Fraction(Decimal("0.05"))

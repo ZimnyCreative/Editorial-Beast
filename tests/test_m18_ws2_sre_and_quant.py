@@ -1592,6 +1592,81 @@ class TestQuantG6Regressions(unittest.TestCase):
             rep_rnd = run_redline(d_rnd, strict=True, check_arithmetic=True)
             self.assertTrue(rep_rnd["ok"], rep_rnd["findings"])
 
+    def test_r9_all_six_regressions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            # R9 P1 #1: Qualifier ('approximately') before incompatible correction target triggers MAGNITUDE_DRIFT
+            r_q1 = t / "r_q1"
+            r_q2 = t / "r_q2"
+            r_q1.mkdir()
+            r_q2.mkdir()
+            (r_q1 / "g.md").write_text("# Grid Spec\n\nGrid battery power rating was 250 W in Q3.\n", encoding="utf-8")
+            (r_q2 / "g.md").write_text(
+                "# Grid Spec\n\nGrid battery power rating was corrected to approximately 250 Wh in Q3 (previously reported as 250 W).\n",
+                encoding="utf-8",
+            )
+            d_q = t / "d_q.md"
+            d_q.write_text("Grid battery power rating was 250 W in Q3 [S001].\n", encoding="utf-8")
+            l_q = t / "q.lock"
+            self.assertEqual(run_redline(d_q, receipts_dir=r_q1, lock_path=l_q, strict=True)["locked_claims_count"], 1)
+            rec_q = run_recheck(l_q, r_q2)
+            self.assertFalse(rec_q["ok"])
+            self.assertEqual(rec_q["claims"][0]["status"], "MAGNITUDE_DRIFT")
+
+            # R9 P1 #2: Strict redline refuses to seal superseded old value from 'revised from 250 W to 250 Wh'
+            r_old = t / "r_old"
+            r_old.mkdir()
+            (r_old / "g.md").write_text(
+                "# Grid Spec\n\nGrid battery power rating was revised from 250 W to 250 Wh in Q3.\n",
+                encoding="utf-8",
+            )
+            rep_old = run_redline(d_q, receipts_dir=r_old, strict=True)
+            self.assertFalse(rep_old["ok"])
+            self.assertEqual(rep_old["locked_claims_count"], 0)
+            self.assertIn("UNIT_MISMATCH", [f["kind"] for f in rep_old["findings"]])
+
+            # R9 P1 #3: Uncited power figure does NOT match sibling equipment (500 mW battery vs 250 W solar)
+            r_unc = t / "r_unc"
+            r_unc.mkdir()
+            (r_unc / "g.md").write_text(
+                "# Primary Filing\n\nGrid battery power rating was 500 mW and solar array power rating was 250 W in Q3.\n",
+                encoding="utf-8",
+            )
+            d_unc = t / "d_unc.md"
+            d_unc.write_text("The grid battery power rating was 250 W in Q3.\n", encoding="utf-8")
+            rep_unc = run_redline(d_unc, receipts_dir=r_unc, strict=True)
+            self.assertFalse(rep_unc["ok"])
+            self.assertIn("NUMERIC_DRIFT", [f["kind"] for f in rep_unc["findings"]])
+
+            # R9 P2 #4: Prior suppression '(previously reported as n.a.)' does NOT reject new valid 31,000 claim
+            r_prev = t / "r_prev"
+            r_prev.mkdir()
+            (r_prev / "e.md").write_text(
+                "# Employment (in thousands)\n\nAlpine County semiconductor employment was revised to 31 in October 2026 (previously reported as n.a.).\n",
+                encoding="utf-8",
+            )
+            d_prev = t / "d_prev.md"
+            d_prev.write_text("Alpine County semiconductor employment was 31,000 in October 2026 [S001].\n", encoding="utf-8")
+            rep_prev = run_redline(d_prev, receipts_dir=r_prev, strict=True)
+            self.assertTrue(rep_prev["ok"], rep_prev["findings"])
+            self.assertEqual(rep_prev["locked_claims_count"], 1)
+
+            # R9 P2 #5: 'an increase of approximately 25% relative' is caught on 4.5% -> 4.75%
+            d_apx = t / "d_apx.md"
+            d_apx.write_text(
+                "The default rate rose from 4.5% to 4.75%, an increase of approximately 25% relative.\n",
+                encoding="utf-8",
+            )
+            rep_apx = run_redline(d_apx, strict=True, check_arithmetic=True)
+            self.assertFalse(rep_apx["ok"])
+            self.assertIn("UNIT_MISMATCH", [f["kind"] for f in rep_apx["findings"]])
+
+            # R9 P2 #6: Correctly rounded relative increase '98% to 99%, an increase of 1.02%' passes cleanly
+            d_98 = t / "d_98.md"
+            d_98.write_text("The default rate rose from 98% to 99%, an increase of 1.02%.\n", encoding="utf-8")
+            rep_98 = run_redline(d_98, strict=True, check_arithmetic=True)
+            self.assertTrue(rep_98["ok"], rep_98["findings"])
+
 
 if __name__ == "__main__":
     unittest.main()

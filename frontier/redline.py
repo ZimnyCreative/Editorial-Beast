@@ -1528,6 +1528,20 @@ _INLINE_SUPPRESSION_RE = re.compile(
 )
 
 
+_PRIOR_REPORTED_AS_RE = re.compile(
+    r"\b(?:previously|formerly|earlier|originally|initially)\s+"
+    r"(?:reported|listed|shown|recorded|estimated|published|stated)\s+as\s*$",
+    re.I,
+)
+_DIRECT_REV_TO_END_RE = re.compile(
+    r"\b(?:corrected|revised|amended|restated|updated|changed|adjusted)\s+"
+    r"(?:upward\s+|downward\s+|up\s+|down\s+)?to\s+"
+    r"(?:(?:approximately|approx\.?|about|roughly|nearly|around|almost|over|under|"
+    r"at\s+least|at\s+most|more\s+than|less\s+than)\s+)?$",
+    re.I,
+)
+
+
 def _find_suppression_matches(text: str) -> list[tuple[str, int]]:
     """Return all ``(token, start_offset)`` statistical suppression / missing-value hits in ``text``."""
     stripped = text.strip()
@@ -1977,23 +1991,76 @@ def _check_numeric_alignment(
                             if sn.unit == "count" and sn.value == num.value:
                                 exact_hits.append(sn)
                     if exact_hits and len(shared) >= 2 and _ANY_REVISION_CUE_RE.search(vq_norm_q):
+                        vq_q_pieces = _scope_pieces(vq_norm_q)
+                        ex_clauses = {vq_q_pieces[_piece_at(vq_q_pieces, ex.span[0])][3] for ex in exact_hits}
                         vq_sup_hits = _find_suppression_matches(vq_norm_q)
-                        if vq_sup_hits:
-                            vq_q_pieces = _scope_pieces(vq_norm_q)
-                            ex_clauses = {vq_q_pieces[_piece_at(vq_q_pieces, ex.span[0])][3] for ex in exact_hits}
-                            for s_tok, s_pos in vq_sup_hits:
-                                s_piece = vq_q_pieces[_piece_at(vq_q_pieces, s_pos)]
-                                if s_piece[3] not in ex_clauses:
-                                    continue
-                                if not _same_subject_series(sent_subject_words, vq_norm_q, s_pos):
-                                    continue
-                                before_s = vq_norm_q[s_piece[0] : s_pos]
-                                if _EXPLICIT_REV_TO_RE.search(before_s) or re.search(
-                                    r"\b(?:to|with|as)\s*$", before_s, re.I
-                                ):
-                                    exact_hits = []
-                                    cited_suppressed.append((scores[idx], src, vq, s_tok, shared))
+                        for s_tok, s_pos in vq_sup_hits:
+                            s_piece = vq_q_pieces[_piece_at(vq_q_pieces, s_pos)]
+                            if s_piece[3] not in ex_clauses:
+                                continue
+                            if not _same_subject_series(sent_subject_words, vq_norm_q, s_pos):
+                                continue
+                            before_s = vq_norm_q[s_piece[0] : s_pos]
+                            if _PRIOR_REPORTED_AS_RE.search(before_s):
+                                continue
+                            if _EXPLICIT_REV_TO_RE.search(before_s) or re.search(
+                                r"\b(?:to|with|as)\s*$", before_s, re.I
+                            ):
+                                exact_hits = []
+                                cited_suppressed.append((scores[idx], src, vq, s_tok, shared))
+                                break
+                        if exact_hits:
+                            rev_q_text = _strip_stat_method_phrases(vq_norm_q)
+                            superseded_unit_sn: ExtractedNumber | None = None
+                            for pat in (_REVISION_FROM_TO_RE, _REVISION_TO_FROM_RE):
+                                for rm in pat.finditer(rev_q_text):
+                                    if _SCOPE_CLAUSE_SPLIT_RE.search(rev_q_text[rm.start() : rm.end()]):
+                                        continue
+                                    old_ns = extract_numbers(rm.group("old"))
+                                    new_ns = extract_numbers(rm.group("new"))
+                                    if not old_ns or not new_ns:
+                                        continue
+                                    on, nn = old_ns[0], new_ns[0]
+                                    if governing_hdr is not None:
+                                        on = _apply_governing_table_scale(on, num.unit, governing_hdr, source_text=rm.group("old")) or on
+                                        nn = _apply_governing_table_scale(nn, num.unit, governing_hdr, source_text=rm.group("new")) or nn
+                                    on_cmp = _convert_power_energy_to_unit(on, num.unit) if (num_is_pe and on.unit != num.unit) else on
+                                    nn_cmp = _convert_power_energy_to_unit(nn, num.unit) if (num_is_pe and nn.unit != num.unit) else nn
+                                    on_is_num = (
+                                        on_cmp is not None
+                                        and on_cmp.unit == num.unit
+                                        and on_cmp.value == num.value
+                                    )
+                                    nn_incompat = nn_cmp is None or not _units_compatible(nn_cmp.unit, num.unit)
+                                    if on_is_num and nn_incompat:
+                                        superseded_unit_sn = nn
+                                        break
+                                if superseded_unit_sn is not None:
                                     break
+                            if superseded_unit_sn is None:
+                                for cand_sn in all_src_nums:
+                                    if vq_q_pieces[_piece_at(vq_q_pieces, cand_sn.span[0])][3] not in ex_clauses:
+                                        continue
+                                    if not _DIRECT_REV_TO_END_RE.search(vq_norm_q[: cand_sn.span[0]]):
+                                        continue
+                                    eff_u = (
+                                        "$"
+                                        if (governing_hdr is not None and governing_hdr.currency == "$" and cand_sn.unit == "count")
+                                        else cand_sn.unit
+                                    )
+                                    c_scaled = _apply_governing_table_scale(cand_sn, num.unit, governing_hdr, source_text=vq_norm_q)
+                                    c_pe = _convert_power_energy_to_unit(cand_sn, num.unit) if (num_is_pe and cand_sn.unit != num.unit) else None
+                                    if c_scaled is None and c_pe is None and not _units_compatible(eff_u, num.unit):
+                                        superseded_unit_sn = cand_sn
+                                        break
+                            if superseded_unit_sn is not None:
+                                exact_hits = []
+                                if num_is_pe and normalize_power_energy_unit(superseded_unit_sn.unit) is not None:
+                                    cited_pe_mismatch.append((scores[idx], src, vq, superseded_unit_sn, shared))
+                                else:
+                                    cited_currency_mismatch.append(
+                                        (scores[idx], src, vq, superseded_unit_sn, f"(revised to {superseded_unit_sn.unit})", shared)
+                                    )
                     if not exact_hits and num.value == 0 and len(shared) >= 2 and sup_matches:
                         chosen_tok = subject_sup[0] if subject_sup else sup_matches[0][0]
                         cited_suppressed.append((scores[idx], src, vq, chosen_tok, shared))
@@ -2208,9 +2275,9 @@ def _check_numeric_alignment(
 
         norm_sent_uncited = _normalize_quotes(sent.text)
         for num in nums:
-            sent_subject_words_uncited = _all_normalized_words(
-                _extract_claim_clause(norm_sent_uncited, num.span[0]) or norm_sent_uncited
-            )
+            sent_clause_uncited = _extract_claim_clause(norm_sent_uncited, num.span[0]) or norm_sent_uncited
+            sent_subject_words_uncited = _all_normalized_words(sent_clause_uncited)
+            sent_series_tokens_uncited = _series_tokens(sent_clause_uncited)
             # Uncited sentence: preserve strict top-BM25-quote-only check so lower-ranked coincidences cannot mask conflicts.
             if not ranked_indices or scores[ranked_indices[0]] <= 0.0:
                 continue
@@ -2226,6 +2293,7 @@ def _check_numeric_alignment(
                 if len(shared) < 2:
                     continue
                 vq_norm_q = _normalize_quotes(vq.text)
+                all_src_spans_u = [s_num.span for s_num in docs_filtered_nums[idx]]
                 sup_matches = _find_suppression_matches(vq_norm_q) if num.value == 0 else []
                 subject_sup = [
                     tok for tok, pos in sup_matches if _same_subject_series(sent_subject_words_uncited, vq_norm_q, pos)
@@ -2239,27 +2307,42 @@ def _check_numeric_alignment(
                 for sn in docs_filtered_nums[idx]:
                     if num.value == 0 and not _same_subject_series(sent_subject_words_uncited, vq_norm_q, sn.span[0]):
                         continue
+                    if (
+                        governing_hdr is not None or num_is_pe or _has_explicit_magnitude_suffix(sn)
+                    ) and not _source_num_matches_draft_subject(
+                        sent_subject_words_uncited, sent_series_tokens_uncited, vq_norm_q, sn, all_src_spans_u
+                    ):
+                        continue
                     is_scale_eligible = (
                         governing_hdr is not None
                         and not _has_explicit_magnitude_suffix(sn)
                         and sn.unit in ("count", "$")
                         and num.unit in ("count", "job", "$")
-                        and not (num.unit == "$" and sn.unit != "$" and governing_hdr.currency != "$")
+                        and ((num.unit == "$") == (sn.unit == "$" or governing_hdr.currency == "$"))
                     )
                     scaled_sn = (
                         _apply_governing_table_scale(sn, num.unit, governing_hdr, source_text=vq_norm_q)
                         if is_scale_eligible
                         else None
                     )
+                    eff_sn_unit = (
+                        "$"
+                        if (governing_hdr is not None and governing_hdr.currency == "$" and sn.unit == "count")
+                        else sn.unit
+                    )
                     if scaled_sn is not None:
                         src_nums.append(scaled_sn)
-                    elif not is_scale_eligible and sn.unit == num.unit:
+                    elif not is_scale_eligible and eff_sn_unit == num.unit:
                         src_nums.append(sn)
                 if num_is_pe:
                     for sn in docs_filtered_nums[idx]:
                         if sn.unit == num.unit:
                             continue
                         if num.value == 0 and not _same_subject_series(sent_subject_words_uncited, vq_norm_q, sn.span[0]):
+                            continue
+                        if not _source_num_matches_draft_subject(
+                            sent_subject_words_uncited, sent_series_tokens_uncited, vq_norm_q, sn, all_src_spans_u
+                        ):
                             continue
                         rel = _power_energy_relation(num, sn)
                         if rel is None:
@@ -5157,6 +5240,8 @@ def run_recheck(
                                 ):
                                     continue
                                 before_sup = vq_norm[sup_piece[0] : sup_pos]
+                                if _PRIOR_REPORTED_AS_RE.search(before_sup):
+                                    continue
                                 if _EXPLICIT_REV_TO_RE.search(before_sup) or re.search(
                                     r"\b(?:to|with|as)\s*$", before_sup, re.I
                                 ):
@@ -5320,12 +5405,7 @@ def run_recheck(
                             for sn in in_scope_passage_nums:
                                 if vq_pieces[_piece_at(vq_pieces, sn.span[0])][3] not in in_scope_rev_clauses:
                                     continue
-                                if not re.search(
-                                    r"\b(?:corrected|revised|amended|restated|updated|changed|adjusted)\s+"
-                                    r"(?:upward\s+|downward\s+|up\s+|down\s+)?to\s*$",
-                                    vq_norm[: sn.span[0]],
-                                    re.I,
-                                ):
+                                if not _DIRECT_REV_TO_END_RE.search(vq_norm[: sn.span[0]]):
                                     continue
                                 eff_u = (
                                     "$"

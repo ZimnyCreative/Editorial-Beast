@@ -472,6 +472,34 @@ class TestRedteamHarness(unittest.TestCase):
             self.assertTrue(pkt_checks[0]["ok"], msg=json.dumps(report, indent=2))
             self.assertEqual(Path(pkt_checks[0]["audit_path"]).resolve(), (bundle / f"{run_id}.jsonl").resolve())
 
+            # Tamper-test on a relocated bundle with trace at bundle root must also pass pre-mutation baseline & 3/3 tamper!
+            tamper_report = verify_target(bundle, tamper_test=True)
+            self.assertTrue(tamper_report["ok"], msg=json.dumps(tamper_report, indent=2))
+            self.assertEqual(tamper_report["tamper_test"]["rejected"], 3)
+
+    def test_verify_flagship_06_monitors_jsonl_and_redteam_anomaly_url_scrubbing(self) -> None:
+        # Shipped Flagship #6 with monitors.jsonl must pass cleanly.
+        f06 = REPO_ROOT / "examples" / "showcase" / "06-bls-dissent-correction"
+        r06 = verify_target(f06)
+        self.assertTrue(r06["ok"], msg=json.dumps(r06, indent=2))
+        self.assertTrue(any(c["kind"] == "monitor_log" and c["ok"] for c in r06["checks"]))
+
+        # Redteam custom pack must scrub raw URL credentials/tokens from data_anomalies.
+        with tempfile.TemporaryDirectory(prefix="eb-ws3-scrub-") as tmp:
+            pack_dir = Path(tmp) / "pack"
+            out_dir = Path(tmp) / "out"
+            pack_dir.mkdir()
+            secret_url = "https://alice:supersecretpass@dead.invalid/api/v1/export?token=ghp_1234567890abcdef1234567890abcdef1234"
+            atomic_write(
+                pack_dir / "01_deadlink_doc.md",
+                f"# Note\n\nSee source at {secret_url} for details.\n".encode("utf-8"),
+            )
+            res = evaluate_custom_pack(pack_dir, out_dir=out_dir, repo_root=REPO_ROOT)
+            serialized = json.dumps(res) + (out_dir / "redteam_pack_report.json").read_text(encoding="utf-8")
+            self.assertNotIn("supersecretpass", serialized)
+            self.assertNotIn("ghp_1234567890abcdef", serialized)
+            self.assertNotIn("/api/v1/export", serialized)
+
     def test_run_redteam_full_json(self) -> None:
         report = run_redteam(repo_root=REPO_ROOT)
         self.assertTrue(report["ok"])

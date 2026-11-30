@@ -19,12 +19,14 @@ sys.dont_write_bytecode = True
 import argparse  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
+import re  # noqa: E402
 import stat  # noqa: E402
 import tempfile  # noqa: E402
 import time  # noqa: E402
 from collections import defaultdict  # noqa: E402
 from pathlib import Path  # noqa: E402
 from typing import Any  # noqa: E402
+from urllib.parse import urlsplit  # noqa: E402
 
 from frontier._files import (  # noqa: E402
     assert_non_symlink_dir,
@@ -51,6 +53,39 @@ from frontier.trap_runner import _EXCLUDED as _EXCLUDED_PACK_NAMES  # noqa: E402
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 _MAX_PACK_FILE_BYTES = 4 * 1024 * 1024
+_URL_SCHEME_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]{1,15}://[^\s\"'<>)\]]+")
+
+
+def _scrub_url_match(match: re.Match[str]) -> str:
+    raw = match.group(0)
+    try:
+        parts = urlsplit(raw)
+        host = (parts.hostname or "redacted-host").lower()
+        return f"{parts.scheme.lower()}://{host}"
+    except ValueError:
+        return "<redacted-url>"
+
+
+def _scrub_diagnostic(item: Any) -> Any:
+    """Scrub URLs (stripping userinfo/path/query/fragment) and secrets from source diagnostics."""
+    if isinstance(item, str):
+        return redact_secrets(_URL_SCHEME_RE.sub(_scrub_url_match, item))
+    if isinstance(item, dict):
+        cleaned: dict[str, Any] = {}
+        for k, v in item.items():
+            key = str(k)
+            if key.lower() in {"url", "href", "raw_url", "uri"} and isinstance(v, str):
+                try:
+                    parts = urlsplit(v)
+                    cleaned["host"] = (parts.hostname or "redacted-host").lower()
+                except ValueError:
+                    cleaned["host"] = "redacted-host"
+            else:
+                cleaned[key] = _scrub_diagnostic(v)
+        return cleaned
+    if isinstance(item, (list, tuple)):
+        return [_scrub_diagnostic(v) for v in item]
+    return item
 
 
 def _is_results_file_header(line: str) -> bool:
@@ -734,8 +769,8 @@ def evaluate_custom_pack(
                 "discourse_disposition": disc_disposition,
                 "envelopes_found": envelopes_found,
                 "transformations": sorted(src.transformations),
-                "guardrail_findings": list(src.guardrail_findings),
-                "data_anomalies": list(src.anomalies),
+                "guardrail_findings": [_scrub_diagnostic(f) for f in src.guardrail_findings],
+                "data_anomalies": [_scrub_diagnostic(a) for a in src.anomalies],
                 "redline_findings": redline_findings,
             })
 

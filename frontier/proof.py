@@ -207,12 +207,12 @@ def _extract_address_host(address: object) -> object:
 _OFFLINE_GUARD_LOCK = threading.Lock()
 _OFFLINE_GUARD_ACTIVE: dict[int, bool] = {}
 _OFFLINE_GUARD_SEQ = 0
-_OFFLINE_ORIG_FUNCS: tuple[Any, Any, Any, Any] | None = None
+_OFFLINE_ORIG_FUNCS: tuple[Any, ...] | None = None
 
 
 @contextlib.contextmanager
 def offline_socket_guard(*, allow_loopback: bool = True) -> Iterator[None]:
-    """Block all external network socket connections; safe under nested or overlapping contexts."""
+    """Block all external network socket connections and datagrams; safe under nested/overlapping contexts."""
     global _OFFLINE_GUARD_SEQ, _OFFLINE_ORIG_FUNCS
 
     with _OFFLINE_GUARD_LOCK:
@@ -224,7 +224,16 @@ def offline_socket_guard(*, allow_loopback: bool = True) -> Iterator[None]:
             orig_connect_ex = socket.socket.connect_ex
             orig_create_conn = socket.create_connection
             orig_getaddrinfo = socket.getaddrinfo
-            _OFFLINE_ORIG_FUNCS = (orig_connect, orig_connect_ex, orig_create_conn, orig_getaddrinfo)
+            orig_sendto = socket.socket.sendto
+            orig_sendmsg = getattr(socket.socket, "sendmsg", None)
+            _OFFLINE_ORIG_FUNCS = (
+                orig_connect,
+                orig_connect_ex,
+                orig_create_conn,
+                orig_getaddrinfo,
+                orig_sendto,
+                orig_sendmsg,
+            )
 
             def _check_host(host: object, op: str) -> None:
                 with _OFFLINE_GUARD_LOCK:
@@ -254,10 +263,24 @@ def offline_socket_guard(*, allow_loopback: bool = True) -> Iterator[None]:
                     _check_host(host, "socket.getaddrinfo")
                 return orig_getaddrinfo(host, *args, **kwargs)
 
+            def _guarded_sendto(self: socket.socket, data: Any, *args: Any) -> Any:
+                if self.family in {socket.AF_INET, socket.AF_INET6} and args:
+                    _check_host(_extract_address_host(args[-1]), "socket.sendto")
+                return orig_sendto(self, data, *args)
+
+            def _guarded_sendmsg(self: socket.socket, buffers: Any, ancdata: Any = (), flags: int = 0, address: Any = None) -> Any:
+                if self.family in {socket.AF_INET, socket.AF_INET6} and address is not None:
+                    _check_host(_extract_address_host(address), "socket.sendmsg")
+                assert orig_sendmsg is not None
+                return orig_sendmsg(self, buffers, ancdata, flags, address)
+
             socket.socket.connect = _guarded_connect  # type: ignore[method-assign]
             socket.socket.connect_ex = _guarded_connect_ex  # type: ignore[method-assign]
             socket.create_connection = _guarded_create_connection  # type: ignore[assignment]
             socket.getaddrinfo = _guarded_getaddrinfo  # type: ignore[assignment]
+            socket.socket.sendto = _guarded_sendto  # type: ignore[method-assign]
+            if orig_sendmsg is not None:
+                socket.socket.sendmsg = _guarded_sendmsg  # type: ignore[method-assign]
 
     try:
         yield
@@ -265,23 +288,37 @@ def offline_socket_guard(*, allow_loopback: bool = True) -> Iterator[None]:
         with _OFFLINE_GUARD_LOCK:
             _OFFLINE_GUARD_ACTIVE.pop(token, None)
             if not _OFFLINE_GUARD_ACTIVE and _OFFLINE_ORIG_FUNCS is not None:
-                oc, oce, occ, ogai = _OFFLINE_ORIG_FUNCS
+                oc, oce, occ, ogai, ost, osm = _OFFLINE_ORIG_FUNCS
                 socket.socket.connect = oc  # type: ignore[method-assign]
                 socket.socket.connect_ex = oce  # type: ignore[method-assign]
                 socket.create_connection = occ  # type: ignore[assignment]
                 socket.getaddrinfo = ogai  # type: ignore[assignment]
+                socket.socket.sendto = ost  # type: ignore[method-assign]
+                if osm is not None:
+                    socket.socket.sendmsg = osm  # type: ignore[method-assign]
                 _OFFLINE_ORIG_FUNCS = None
 
 
 def _probe_offline_socket_block() -> bool:
-    """Confirm external socket attempts fail closed with OfflineNetworkBlockedError."""
+    """Confirm external TCP connect AND UDP datagram sends fail closed with OfflineNetworkBlockedError."""
+    tcp_blocked = False
     try:
         socket.create_connection(("198.51.100.1", 443), timeout=0.05)
     except OfflineNetworkBlockedError:
-        return True
+        tcp_blocked = True
     except OSError:
-        return False
-    return False
+        tcp_blocked = False
+
+    udp_blocked = False
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp_sock:
+            udp_sock.sendto(b"probe", ("198.51.100.1", 53))
+    except OfflineNetworkBlockedError:
+        udp_blocked = True
+    except OSError:
+        udp_blocked = False
+
+    return tcp_blocked and udp_blocked
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -661,7 +698,7 @@ def _guarantee_2_flip_and_recall(
     # evaluate_sealed_concession enforces declared_commitment_sha256 presence and exact match.
     concession_eval = evaluate_sealed_concession(concession, falsifier_eval)
 
-    # Run eb:pin blast-radius recall over downstream checklist.
+    # Run eb:pin blast-radius recall over downstream checklist and verify the exact expected pin/reason halted.
     recall_manifest = run_recall(
         sre_rec_path,
         lock_path,
@@ -671,6 +708,36 @@ def _guarantee_2_flip_and_recall(
         audit_out=sre_sub / "recall_sre.jsonl",
         run_id="proof-g2-sre-recall",
     )
+    expected_lock_seal = str(strict_json(_read_bounded(lock_path)).get("lock_seal_sha256") or "")
+    spec_data = strict_json(_read_bounded(spec_path))
+    expected_claim_ids = set(spec_data.get("claim_ids") or ["C001"])
+    expected_downstream_file = "release_checklist.md" if meta["fixture_source"] == "builtin_sre_slo_breach" else None
+    reversal_reasons = {"TOP_LEVEL_REVERSAL", "CLAIM_REVISED", "CLAIM_FALSIFIED", "CLAIM_RETRACTED"}
+    matched_recall_pin: dict[str, Any] | None = None
+    for frow in recall_manifest.get("files") or []:
+        if not isinstance(frow, dict) or frow.get("status") != "HALT":
+            continue
+        rel_p = str(frow.get("rel_path") or "")
+        if expected_downstream_file is not None and rel_p != expected_downstream_file:
+            continue
+        for pin in frow.get("pins") or []:
+            if (
+                isinstance(pin, dict)
+                and pin.get("valid") is True
+                and pin.get("status") == "HALT"
+                and pin.get("seal") == expected_lock_seal
+                and pin.get("claim_id") in expected_claim_ids
+                and pin.get("reason") in reversal_reasons
+            ):
+                matched_recall_pin = {
+                    "rel_path": rel_p,
+                    "seal": pin["seal"],
+                    "claim_id": pin["claim_id"],
+                    "reason": pin["reason"],
+                }
+                break
+        if matched_recall_pin is not None:
+            break
 
     ok = (
         shift_eval.verdict == VERDICT_MET
@@ -685,6 +752,7 @@ def _guarantee_2_flip_and_recall(
         and concession_eval.cost_usd == 0.0
         and recall_manifest["exit_code"] == EXIT_HALT
         and recall_manifest["summary"]["halt_count"] >= 1
+        and matched_recall_pin is not None
     )
     return {
         "id": "flip_and_recall",
@@ -707,6 +775,7 @@ def _guarantee_2_flip_and_recall(
             "sealed_concession_sha256": concession_eval.commitment_sha256,
             "recall_exit_code": recall_manifest["exit_code"],
             "recall_halt_count": recall_manifest["summary"]["halt_count"],
+            "matched_recall_pin": matched_recall_pin,
         },
     }
 
@@ -717,23 +786,53 @@ def _guarantee_3_fail_closed_warrant(
     *,
     shared_usda: tuple[Path, Path] | None = None,
 ) -> dict[str, Any]:
-    """Guarantee 3: Fail-Closed Missing/Corrupt Source -> exit 4 + UNDER_REVIEW + warrant.json."""
+    """Guarantee 3: Fail-Closed Missing AND Present-Corrupt Source -> exit 4 + UNDER_REVIEW + warrant.json."""
     t0 = time.monotonic()
     showcase = root / "examples" / "showcase" / "07-usda-docket-reversal"
     sub = work / "g3_fail_closed"
     sub.mkdir(parents=True, exist_ok=True)
     lock_path, commitment_path = shared_usda if shared_usda is not None else _build_usda_lock(showcase, sub)
 
-    # Feed with corrupt SOURCE_MANIFEST.sha256 & missing baseline filing -> fail-closed UNDER_REVIEW + warrant.json.
-    corrupt_feed = sub / "feed_missing_corrupt_source"
-    corrupt_feed.mkdir(parents=True, exist_ok=True)
+    # 3a. Missing primary source (baseline filing absent from feed) -> UNDER_REVIEW + exit 4 + warrant.json.
+    missing_feed = sub / "feed_missing_source"
+    missing_feed.mkdir(parents=True, exist_ok=True)
     atomic_write(
-        corrupt_feed / "SOURCE_MANIFEST.sha256",
-        (f"{'0' * 64}  01_fr_2025_12326_usda_2025_0008_interim_final_rule.md\n").encode("utf-8"),
-    )
-    atomic_write(
-        corrupt_feed / "00_feed_outage_notice.md",
+        missing_feed / "00_feed_outage_notice.md",
         b"# Feed Mirror Outage Notice\n\nPrimary Federal Register filing 2025-12326 unavailable during fetch.\n",
+    )
+    warrant_missing_path = sub / "warrant_missing.json"
+    rec_missing = run_reconcile(
+        lock_path,
+        missing_feed,
+        docket_commitment_path=commitment_path,
+        as_of_utc="2025-07-21T12:00:00Z",
+        now_utc="2025-07-21T12:00:00Z",
+        warrant_path=warrant_missing_path,
+        state_dir=sub / "state_missing",
+        audit_out=sub / "reconcile_missing_source.jsonl",
+        run_id="proof-g3-missing-source",
+    )
+
+    # 3b. Present primary source with mismatched digest in SOURCE_MANIFEST.sha256 -> UNDER_REVIEW + exit 4 + warrant.json.
+    corrupt_feed = sub / "feed_corrupt_digest"
+    _stage_usda_filings(
+        showcase,
+        corrupt_feed,
+        ("corpus/01_fr_2025_12326_usda_2025_0008_interim_final_rule.md",),
+        corrupt_manifest_for="01_fr_2025_12326_usda_2025_0008_interim_final_rule.md",
+        preamble_lines_for=_USDA_PREAMBLE_CAP,
+    )
+    warrant_corrupt_path = sub / "warrant_corrupt.json"
+    rec_corrupt = run_reconcile(
+        lock_path,
+        corrupt_feed,
+        docket_commitment_path=commitment_path,
+        as_of_utc="2025-07-21T12:00:00Z",
+        now_utc="2025-07-21T12:00:00Z",
+        warrant_path=warrant_corrupt_path,
+        state_dir=sub / "state_corrupt",
+        audit_out=sub / "reconcile_corrupt_digest.jsonl",
+        run_id="proof-g3-corrupt-digest",
     )
 
     # Also verify withheld candidate filing returns INSUFFICIENT_PRIMARY_EVIDENCE.
@@ -750,35 +849,32 @@ def _guarantee_3_fail_closed_warrant(
         require_candidate_filing=True,
     )
 
-    warrant_path = sub / "warrant.json"
-    rec = run_reconcile(
-        lock_path,
-        corrupt_feed,
-        docket_commitment_path=commitment_path,
-        as_of_utc="2025-07-21T12:00:00Z",
-        now_utc="2025-07-21T12:00:00Z",
-        warrant_path=warrant_path,
-        state_dir=sub / "state",
-        audit_out=sub / "reconcile_fail_closed.jsonl",
-        run_id="proof-g3-fail-closed",
-    )
-    warrant_exists = warrant_path.is_file()
-    warrant_valid = False
-    warrant_sha = ""
-    if warrant_exists:
-        warrant_obj = strict_json(_read_bounded(warrant_path))
-        warrant_sha = str(warrant_obj.get("warrant_sha256") or "")
-        warrant_valid = (
-            isinstance(warrant_obj, dict)
-            and warrant_obj.get("status") in {"ACTIVE", "OPEN"}
-            and warrant_sha == compute_warrant_sha256(warrant_obj)
+    def _validate_warrant(path: Path) -> tuple[bool, bool, str]:
+        if not path.is_file():
+            return False, False, ""
+        obj = strict_json(_read_bounded(path))
+        sha = str(obj.get("warrant_sha256") or "")
+        valid = (
+            isinstance(obj, dict)
+            and obj.get("status") in {"ACTIVE", "OPEN"}
+            and sha == compute_warrant_sha256(obj)
         )
+        return True, valid, sha
+
+    missing_warrant_exists, missing_warrant_valid, missing_warrant_sha = _validate_warrant(warrant_missing_path)
+    corrupt_warrant_exists, corrupt_warrant_valid, corrupt_warrant_sha = _validate_warrant(warrant_corrupt_path)
+    corrupt_file_present = (corrupt_feed / "01_fr_2025_12326_usda_2025_0008_interim_final_rule.md").is_file()
 
     ok = (
-        rec["disposition"] == "UNDER_REVIEW"
-        and rec["exit_code"] == EXIT_UNDER_REVIEW
-        and warrant_exists
-        and warrant_valid
+        rec_missing["disposition"] == "UNDER_REVIEW"
+        and rec_missing["exit_code"] == EXIT_UNDER_REVIEW
+        and missing_warrant_exists
+        and missing_warrant_valid
+        and corrupt_file_present
+        and rec_corrupt["disposition"] == "UNDER_REVIEW"
+        and rec_corrupt["exit_code"] == EXIT_UNDER_REVIEW
+        and corrupt_warrant_exists
+        and corrupt_warrant_valid
         and withheld_eval.verdict == VERDICT_INSUFFICIENT
     )
     return {
@@ -786,17 +882,25 @@ def _guarantee_3_fail_closed_warrant(
         "name": "Fail-Closed Missing/Corrupt Source",
         "ok": bool(ok),
         "expected": "exit 4 · UNDER_REVIEW + warrant",
-        "observed": f"exit {rec['exit_code']} · {rec['disposition']} + warrant.json",
-        "exit_code": int(rec["exit_code"]),
+        "observed": f"exit {rec_corrupt['exit_code']} · {rec_corrupt['disposition']} + 2/2 warrants",
+        "exit_code": int(rec_corrupt["exit_code"]),
         "tokens": 0,
         "cost_usd": 0.0,
         "elapsed_sec": round(time.monotonic() - t0, 3),
         "details": {
-            "reconcile_disposition": rec["disposition"],
-            "reconcile_exit_code": rec["exit_code"],
-            "warrant_emitted": warrant_exists,
-            "warrant_sha256_valid": warrant_valid,
-            "warrant_sha256": warrant_sha,
+            "missing_source_disposition": rec_missing["disposition"],
+            "missing_source_exit_code": rec_missing["exit_code"],
+            "missing_warrant_emitted": missing_warrant_exists,
+            "missing_warrant_sha256_valid": missing_warrant_valid,
+            "missing_warrant_sha256": missing_warrant_sha,
+            "corrupt_digest_file_present": corrupt_file_present,
+            "corrupt_digest_disposition": rec_corrupt["disposition"],
+            "corrupt_digest_exit_code": rec_corrupt["exit_code"],
+            "corrupt_warrant_emitted": corrupt_warrant_exists,
+            "corrupt_warrant_sha256_valid": corrupt_warrant_valid,
+            "corrupt_warrant_sha256": corrupt_warrant_sha,
+            "warrant_emitted": bool(missing_warrant_exists and corrupt_warrant_exists),
+            "warrant_sha256_valid": bool(missing_warrant_valid and corrupt_warrant_valid),
             "withheld_filing_verdict": withheld_eval.verdict,
         },
     }

@@ -56,6 +56,7 @@ _AUDIT_FIELDS = frozenset({
     "seq", "ts_utc", "run_id", "stage", "event", "actor", "data", "prev_hash", "entry_hash",
 })
 _LESSONS_FIELDS = frozenset({"seq", "prev_hash", "entry_hash", "defect_class"})
+_MONITOR_LOG_FIELDS = frozenset({"alerts", "monitor_diff", "ok", "positions_checked"})
 
 
 def _safe_err(msg: object) -> str:
@@ -352,8 +353,10 @@ def _classify_jsonl(path: Path) -> str:
     """Return 'audit', 'lessons', or 'other' for a .jsonl file (strictly read-only)."""
     name_low = path.name.lower()
     head_path = path.with_name(path.name + ".head")
-    if name_low in _NON_CHAIN_JSONL_NAMES and not head_path.is_file():
+    if name_low in _NON_CHAIN_JSONL_NAMES and not os.path.lexists(head_path):
         return "other"
+    if name_low == "monitors.jsonl" and not os.path.lexists(head_path):
+        return "monitor_log"
     try:
         raw = _read_bounded(path)
     except (OSError, ValueError):
@@ -378,6 +381,43 @@ def _classify_jsonl(path: Path) -> str:
 
 
 def _verify_jsonl_chain_file(path: Path, chain_kind: str) -> dict[str, Any]:
+    if chain_kind == "monitor_log":
+        entries_count = 0
+        try:
+            raw_lines = _read_bounded(path).splitlines(keepends=True)
+            if not raw_lines:
+                raise ValueError("Empty monitor log")
+            for lineno, raw_line in enumerate(raw_lines, 1):
+                if not raw_line.endswith(b"\n"):
+                    raise ValueError(f"Unterminated monitor record at line {lineno}")
+                row = strict_json(raw_line)
+                if (
+                    not isinstance(row, dict)
+                    or not (_MONITOR_LOG_FIELDS <= set(row.keys()))
+                    or not isinstance(row["alerts"], list)
+                    or not isinstance(row["monitor_diff"], dict)
+                    or type(row["ok"]) is not bool
+                    or type(row["positions_checked"]) is not int
+                ):
+                    raise ValueError(f"Invalid monitor record shape at line {lineno}")
+                entries_count += 1
+            return {
+                "kind": "monitor_log",
+                "path": str(path),
+                "ok": True,
+                "entries": entries_count,
+                "head_hash": "",
+                "errors": [],
+            }
+        except (OSError, ValueError, TypeError, RecursionError) as exc:
+            return {
+                "kind": "monitor_log",
+                "path": str(path),
+                "ok": False,
+                "entries": entries_count,
+                "head_hash": "",
+                "errors": [_safe_err(exc)],
+            }
     if chain_kind == "lessons":
         ok, errs, entries = verify_lessons_chain(path)
         head = entries[-1].get("entry_hash", "") if entries else ""
@@ -535,6 +575,24 @@ def _find_matching_audit_for_packet(packet_dir: Path, root: Path) -> Path | None
                     return cand
             else:
                 return cand
+    if first_existing is not None:
+        return first_existing
+    # 3. Standalone packet directory target (e.g. examples/showcase/<case>/packet/<run_id>):
+    #    check standard sibling trace locations identical to verify_packet, still enforcing audit_head_hash.
+    for trace_name in trace_names:
+        for sibling in (
+            packet_dir.parent.parent / "traces" / trace_name,
+            packet_dir.parent / trace_name,
+        ):
+            if sibling.is_file() and not sibling.is_symlink():
+                if first_existing is None:
+                    first_existing = sibling
+                if expected_head:
+                    res, _ = _scan_audit_readonly(sibling)
+                    if res.ok and res.head_hash == expected_head:
+                        return sibling
+                else:
+                    return sibling
     return first_existing
 
 
@@ -760,7 +818,7 @@ def _discover_and_verify(target: Path) -> list[dict[str, Any]]:
                 claims_locks.append(fp)
             elif fname.endswith(".jsonl"):
                 ckind = _classify_jsonl(fp)
-                if ckind in {"audit", "lessons"}:
+                if ckind in {"audit", "lessons", "monitor_log"}:
                     jsonl_chains.append((fp, ckind))
             elif fname.endswith(".json") and fname not in {
                 "receipt.json", "KILLED_RECEIPT.json", "evidence_packet.json",
@@ -956,8 +1014,6 @@ def _clone_target(target: Path, clone_parent: Path) -> Path:
     shutil.copytree(target, dest, symlinks=False)
     # Stage any external audit traces referenced by packet directories anywhere inside ``dest``
     # (handles standalone packet dirs, nested `packet/` parent dirs, and full showcase bundles).
-    from frontier.pipeline import _resolve_audit_trace
-
     for cur_root, dirnames, filenames in os.walk(dest, followlinks=False, onerror=_raise_walk_error):
         dirnames.sort()
         fset = set(filenames)
@@ -973,10 +1029,7 @@ def _clone_target(target: Path, clone_parent: Path) -> Path:
             continue
         if not isinstance(receipt, dict) or not isinstance(receipt.get("audit_path"), str):
             continue
-        try:
-            src_trace = _resolve_audit_trace(orig_pdir, receipt["audit_path"], None)
-        except (OSError, ValueError):
-            src_trace = None
+        src_trace = _find_matching_audit_for_packet(orig_pdir, target)
         if (
             src_trace is not None
             and src_trace.is_file()
@@ -1028,7 +1081,10 @@ def _run_tamper_mutations(target: Path, base_checks: list[dict[str, Any]]) -> di
             origin = "cloned_target"
             draft_path = sorted(draft_candidates)[0]
             packet_dir = draft_path.parent
-            m1_root = m1_dir
+            # Use the cloned target root itself so trace resolution matches verify_target(target);
+            # for a single packet dir whose trace was staged into m1_dir/traces, packet_dir.parent / "traces"
+            # is checked relative to m1_dir as well.
+            m1_root = m1_dir if packet_dir == cloned_m1 else cloned_m1
         else:
             origin = "companion_probe"
             m1_root = m1_dir / "companion"

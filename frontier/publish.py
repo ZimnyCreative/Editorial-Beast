@@ -84,8 +84,9 @@ _SAFE_UNIT_RE = re.compile(r"^[A-Za-z0-9 %$_./+-]{1,32}$")
 _SAFE_METRIC_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 _FALSIFIED_CLAIM_STATUSES = frozenset({"SIGN_FLIP", "MAGNITUDE_DRIFT", "QUOTE_DRIFTED", "FALSIFIED"})
 _UNVERIFIABLE_CLAIM_STATUSES = frozenset({"UNVERIFIABLE", "SOURCE_QUARANTINED", "UNDER_REVIEW"})
-_MAX_DECIMAL_INPUT_CHARS = 256
-_MAX_DECIMAL_RENDERED_CHARS = 256
+_MAX_DECIMAL_INPUT_CHARS = 512
+_MAX_DECIMAL_SIG_DIGITS = 256
+_MAX_DECIMAL_FIXED_CHARS = 120
 
 _SAFE_ARTICLE_HREF_RE = re.compile(r"[A-Za-z0-9._-]+\.html")
 _HEX64_RE = re.compile(r"[0-9a-f]{64}")
@@ -1565,7 +1566,7 @@ def _dissent_free_text(dissent: dict) -> list[str]:
 
 
 def _parse_bounded_decimal(raw: object) -> Decimal | None:
-    """Parse a finite Decimal whose exact fixed-point string is O(1)-verified <= 256 chars."""
+    """Parse any finite Decimal with bounded significant digits (never drops valid extreme exponents)."""
     if raw is None or isinstance(raw, bool):
         return None
     if isinstance(raw, Decimal):
@@ -1581,25 +1582,31 @@ def _parse_bounded_decimal(raw: object) -> Decimal | None:
     if not dec.is_finite():
         return None
     tup = dec.as_tuple()
-    exp = tup.exponent
-    if not isinstance(exp, int):
-        return None
-    num_digits = len(tup.digits)
-    fixed_len = (num_digits + exp) if exp >= 0 else (max(num_digits, -exp + 1) + 1)
-    if fixed_len > _MAX_DECIMAL_RENDERED_CHARS:
+    if not isinstance(tup.exponent, int) or len(tup.digits) > _MAX_DECIMAL_SIG_DIGITS:
         return None
     return dec
 
 
 def _format_safe_decimal_str(raw: object) -> str | None:
-    """Parse a bounded finite numeric value into a short string without scientific notation or bools."""
+    """Render a finite Decimal exactly without risking unbounded fixed-point memory expansion."""
     dec = _parse_bounded_decimal(raw)
     if dec is None:
         return None
-    rendered = format(dec, "f")
-    if "." in rendered:
-        rendered = rendered.rstrip("0").rstrip(".")
-    return rendered or "0"
+    tup = dec.as_tuple()
+    exp = tup.exponent
+    assert isinstance(exp, int)
+    num_digits = len(tup.digits)
+    fixed_len = (num_digits + exp) if exp >= 0 else (max(num_digits, -exp + 1) + 1)
+    if fixed_len <= _MAX_DECIMAL_FIXED_CHARS:
+        rendered = format(dec, "f")
+        if "." in rendered:
+            rendered = rendered.rstrip("0").rstrip(".")
+        return "0" if rendered in ("", "-0") else rendered
+    # Exact compact scientific notation for extreme exponents (e.g. 1e-260) — bounded length, zero precision loss.
+    normalized = dec.normalize()
+    if normalized == 0:
+        return "0"
+    return str(normalized)
 
 
 def _normalize_disposition_label(
@@ -1886,31 +1893,23 @@ def _render_xray_status_strip(
     report_pred_sha = _extract_reconcile_predicate_sha(report)
     report_fd = _extract_reconcile_flip_distance(report)
 
-    # Validate any standalone flip_distance sidecar against both packet draft and sealed reconcile evaluation.
+    # In multi-packet publish mode (require_sidecar_binding=True), unsealed standalone FlipDistance
+    # can NEVER supply or alter a verdict — only the verified sealed reconcile_report evaluation may.
     standalone_fd: dict | None = None
     supplied_fd_pred = ""
     if isinstance(flip_distance, dict):
         raw_fd_pred = str(flip_distance.get("predicate_sha256") or "").strip().lower()
         if _HEX64_RE.fullmatch(raw_fd_pred):
             supplied_fd_pred = raw_fd_pred
-        fd_draft = str(flip_distance.get("draft_sha256") or "").strip().lower()
-        fd_verdict = str(flip_distance.get("verdict") or "").strip().upper()
-        report_fd_verdict = str((report_fd or {}).get("verdict") or "").strip().upper()
-        draft_conflict = bool(fd_draft and pkt_draft_sha and fd_draft != pkt_draft_sha)
-        pred_conflict = bool(supplied_fd_pred and report_pred_sha and supplied_fd_pred != report_pred_sha)
-        verdict_conflict = bool(report_fd_verdict and fd_verdict and fd_verdict != report_fd_verdict)
-        # In multi-packet publish mode (require_sidecar_binding=True), an unsealed standalone FlipDistance
-        # cannot retract/falsify a draft on its own without a verified sealed reconcile report.
-        has_positive_bind = bool(
-            supplied_fd_pred and report_pred_sha and supplied_fd_pred == report_pred_sha
-        )
-        if (
-            not draft_conflict
-            and not pred_conflict
-            and not verdict_conflict
-            and (not require_sidecar_binding or has_positive_bind)
-        ):
-            standalone_fd = flip_distance
+        if not require_sidecar_binding:
+            fd_draft = str(flip_distance.get("draft_sha256") or "").strip().lower()
+            fd_verdict = str(flip_distance.get("verdict") or "").strip().upper()
+            report_fd_verdict = str((report_fd or {}).get("verdict") or "").strip().upper()
+            draft_conflict = bool(fd_draft and pkt_draft_sha and fd_draft != pkt_draft_sha)
+            pred_conflict = bool(supplied_fd_pred and report_pred_sha and supplied_fd_pred != report_pred_sha)
+            verdict_conflict = bool(report_fd_verdict and fd_verdict and fd_verdict != report_fd_verdict)
+            if not draft_conflict and not pred_conflict and not verdict_conflict:
+                standalone_fd = flip_distance
 
     # Sealed reconcile evaluation ALWAYS takes precedence verbatim over standalone flip_distance
     # (never inject standalone numeric margins or directions onto a sealed report).
@@ -2010,11 +2009,15 @@ def _render_xray_status_strip(
         fe_verdict = str((effective_fd or {}).get("verdict") or "").strip().upper()
 
         fe_obj = (report or {}).get("falsifier_evaluation")
-        typed_ev_sha = (
-            str(fe_obj.get("sha256_evidence") or "").strip().lower()
-            if isinstance(fe_obj, dict)
-            else ""
-        )
+        de_obj = (report or {}).get("docket_evaluation")
+        fe_met = isinstance(fe_obj, dict) and str(fe_obj.get("verdict") or "").strip().upper() == "FALSIFIER_MET"
+        de_met = isinstance(de_obj, dict) and str(de_obj.get("verdict") or "").strip().upper() == "FALSIFIER_MET"
+        if fe_met and not de_met:
+            typed_ev_sha = str(fe_obj.get("sha256_evidence") or "").strip().lower()
+        elif de_met and not fe_met:
+            typed_ev_sha = str(de_obj.get("decisive_source_sha256") or "").strip().lower()
+        else:
+            typed_ev_sha = ""
         if not _HEX64_RE.fullmatch(typed_ev_sha):
             typed_ev_sha = ""
 

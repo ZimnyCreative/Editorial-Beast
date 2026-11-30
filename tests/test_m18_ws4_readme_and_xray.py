@@ -462,9 +462,12 @@ class XRayTwoSecondVisualLegibilityTests(unittest.TestCase):
         )
         self.assertFalse(_reconcile_report_binds({"disposition": "HELD", "draft_sha256": "a" * 64}, "a" * 64))
 
-        # 2) Huge exponent Decimal must be rejected before formatting (no 100k-char memory blowup).
-        self.assertIsNone(_format_safe_decimal_str("1e100000"))
-        self.assertIsNone(_format_safe_decimal_str("1e-100000"))
+        # 2) Huge exponent Decimal renders compactly in exact scientific notation (never 100k-char memory blowup).
+        big_fmt = _format_safe_decimal_str("1e100000")
+        self.assertIsNotNone(big_fmt)
+        self.assertLessEqual(len(big_fmt), 32)
+        tiny_fmt = _format_safe_decimal_str("1e-260")
+        self.assertEqual(tiny_fmt, "1E-260")
         self.assertEqual(_format_safe_decimal_str("-1000.00"), "-1000")
 
         # 3) PRE_EMBARGO_PENDING and DATA_INVALID must NOT render HELD or VERIFIED (0).
@@ -994,9 +997,9 @@ class XRayTwoSecondVisualLegibilityTests(unittest.TestCase):
         no_hash_html = render_broadsheet_html(no_hash_pkt, reconcile_report=sealed)
         self.assertNotIn("DISPOSITION: REVISED", no_hash_html)
 
-        # 3) Exact evaluator range (1e-31) renders cleanly while 1e100000 is still rejected.
+        # 3) Exact evaluator range (1e-31) renders cleanly while 1e100000 stays bounded in scientific notation.
         self.assertEqual(_format_safe_decimal_str("1e-31"), "0.0000000000000000000000000000001")
-        self.assertIsNone(_format_safe_decimal_str("1e100000"))
+        self.assertLessEqual(len(_format_safe_decimal_str("1e100000") or ""), 32)
         pkt = _base_packet()
         tiny_report = {
             "schema_version": "frontier-reconcile-v1",
@@ -1058,10 +1061,10 @@ class XRayTwoSecondVisualLegibilityTests(unittest.TestCase):
             self.assertNotIn("DISPOSITION: REVISED", art)
             self.assertNotIn("FALSIFIED", art)
 
-        # 2) Exact 1e-49 margin (from 1 + 1e-49 vs >= 1) renders verbatim, while 1e100000 is still rejected.
+        # 2) Exact 1e-49 and 1e-260 margins render verbatim without memory blowup.
         m49 = "0." + "0" * 48 + "1"
         self.assertEqual(_format_safe_decimal_str("1e-49"), m49)
-        self.assertIsNone(_format_safe_decimal_str("1e100000"))
+        self.assertEqual(_format_safe_decimal_str("1e-260"), "1E-260")
         pkt = _base_packet()
         draft_sha = pkt["artifact_hashes"]["draft.md"]
         base_sha = "1" * 64
@@ -1103,6 +1106,38 @@ class XRayTwoSecondVisualLegibilityTests(unittest.TestCase):
         # 3) Typed falsification cites typed sha256_evidence (9999999999), NEVER baseline recheck hash (1111111111).
         self.assertIn(f"sha256:{ev_sha[:10]}", html49)
         self.assertNotIn(f"sha256:{base_sha[:10]}", html49)
+
+        # 4) When docket_evaluation fired and numeric falsifier_evaluation HELD, cite docket decisive_source_sha256!
+        docket_sha = "3" * 64
+        numeric_sha = "4" * 64
+        docket_rep = {
+            "schema_version": "frontier-reconcile-v1",
+            "disposition": "REVISED",
+            "then_vs_now": "CHANGED_MIND",
+            "draft_sha256": draft_sha,
+            "lock_seal_sha256": "a" * 64,
+            "audit_head": "b" * 64,
+            "typed_affected_claim_ids": ["C001"],
+            "claim_dispositions": [
+                {"claim_id": "C001", "disposition": "HELD", "recheck_status": "HELD", "sentence": "Docket claim."}
+            ],
+            "falsifier_evaluation": {
+                "verdict": "NO_NEW_EDITION_HELD",
+                "predicate_sha256": "2" * 64,
+                "sha256_evidence": numeric_sha,
+                "evaluated_at_utc": "2026-11-30T00:00:00Z",
+                "reason_codes": [],
+                "clause_results": [],
+            },
+            "docket_evaluation": {
+                "verdict": "FALSIFIER_MET",
+                "decisive_source_sha256": docket_sha,
+            },
+        }
+        docket_rep["reconcile_seal_sha256"] = compute_reconcile_seal(docket_rep)
+        docket_html = render_broadsheet_html(pkt, reconcile_report=docket_rep)
+        self.assertIn(f"sha256:{docket_sha[:10]}", docket_html)
+        self.assertNotIn(f"sha256:{numeric_sha[:10]}", docket_html)
 
     def test_legacy_csp_false_without_sidecars_omits_xray_v2_chrome(self) -> None:
         pkt = _base_packet()

@@ -403,7 +403,13 @@ def _load_json(path: Path, label: str) -> Any:
         raise ValueError(f"Malformed {label} JSON: {redact_secrets(str(exc))}") from None
 
 
-def _collect_files(root: Path, origin: str, assert_alive) -> tuple[list[dict[str, Any]], list[str]]:
+def _collect_files(
+    root: Path,
+    origin: str,
+    assert_alive,
+    *,
+    intake_meta: dict[str, set[str]] | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
     """Read every regular non-hidden file under ``root`` without following a symlink."""
     files: list[dict[str, Any]] = []
     skipped: list[str] = []
@@ -429,6 +435,8 @@ def _collect_files(root: Path, origin: str, assert_alive) -> tuple[list[dict[str
                     skipped.append(f"{origin}:{rel}")
                     continue
                 if stat.S_ISDIR(info.st_mode):
+                    if intake_meta is not None:
+                        intake_meta["dirs"].add(rel)
                     pending.append((*parts, name))
                     continue
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
@@ -441,6 +449,8 @@ def _collect_files(root: Path, origin: str, assert_alive) -> tuple[list[dict[str
                 except (TimeoutError, OSError):
                     if origin == "feed":
                         skipped.append(f"{origin}:{rel}")
+                        if intake_meta is not None:
+                            intake_meta["reg_failed"].add(rel)
                         continue
                     raise
                 if len(raw) > _MAX_FILE_BYTES:
@@ -1259,8 +1269,8 @@ def _prior_blocker_resolved(
     superseding_draft_sha256: str = "",
     feed_intake_failed: bool = False,
     checked_feed_rels: set[str] | frozenset[str] = frozenset(),
+    checked_feed_dirs: set[str] | frozenset[str] = frozenset(),
     feed_scope_hash: str = "",
-    feed_root: Path | None = None,
 ) -> bool:
     """Whether this run positively resolved one blocker of an active warrant. Absence of a check never does."""
     kind, blocker_id = blocker["kind"], blocker["id"]
@@ -1319,20 +1329,18 @@ def _prior_blocker_resolved(
         if target == "all":
             if not checked_feed_rels:
                 return False
+        elif target.startswith("file:"):
+            target_rel = target.removeprefix("file:")
+            if target_rel not in checked_feed_rels:
+                return False
         elif target.startswith("entry:"):
             target_rel = target.removeprefix("entry:")
             dir_prefix = f"{target_rel}/"
             found_in_files = target_rel in checked_feed_rels or any(
                 rel.startswith(dir_prefix) for rel in checked_feed_rels
             )
-            found_empty_dir = False
-            if not found_in_files and feed_root is not None:
-                try:
-                    candidate = assert_path_within(feed_root / target_rel, feed_root)
-                    found_empty_dir = not candidate.is_symlink() and candidate.is_dir()
-                except (OSError, ValueError):
-                    found_empty_dir = False
-            if not (found_in_files or found_empty_dir):
+            found_in_dirs = target_rel in checked_feed_dirs
+            if not (found_in_files or found_in_dirs):
                 return False
         else:
             return False
@@ -2163,9 +2171,10 @@ def run_reconcile(
     input_dirs = tuple(
         path for path in (None if feed_lookup_error else resolved_feed, resolved_challenge) if path is not None
     )
-    if resolved_evidence is not None and (
-        resolved_evidence.is_relative_to(resolved_feed)
-        or any(resolved_evidence.is_relative_to(root) for root in input_dirs)
+    # Direct evidence reads must ALWAYS stay barred from both feed and challenge roots, even on feed lookup timeout.
+    evidence_untrusted_roots = tuple(path for path in (resolved_feed, resolved_challenge) if path is not None)
+    if resolved_evidence is not None and any(
+        resolved_evidence.is_relative_to(root) for root in evidence_untrusted_roots
     ):
         raise ValueError("Evidence JSON must be kept outside the untrusted feed and challenge directories")
     input_files = tuple(
@@ -2345,7 +2354,7 @@ def run_reconcile(
     evidence_files: list[Path] = []
     if resolved_evidence is not None:
         evidence_items = _evidence_items(_load_json(resolved_evidence, "evidence JSON"))
-        evidence_files = _evidence_path_files(evidence_items, resolved_evidence.parent, input_dirs)
+        evidence_files = _evidence_path_files(evidence_items, resolved_evidence.parent, evidence_untrusted_roots)
     for claimed in sorted(seen_outputs):
         _assert_safe_output_path(claimed, forbidden_inputs=tuple(evidence_files))
     if safe_site is not None:
@@ -2404,6 +2413,7 @@ def run_reconcile(
     })
 
     feed_intake_error = feed_lookup_error or feed_manifest_lookup_error
+    feed_intake_meta: dict[str, set[str]] = {"dirs": set(), "reg_failed": set()}
     with tempfile.TemporaryDirectory(prefix="frontier-reconcile-intake-") as tmp:
         private_root = resolve_trusted_root(Path(tmp))
         # The live feed is read exactly once. The watchdog and the recheck both see these bytes.
@@ -2416,7 +2426,12 @@ def run_reconcile(
             })
         else:
             try:
-                feed_files, feed_skipped = _collect_files(resolved_feed, "feed", assert_alive)
+                if "intake_meta" in inspect.signature(_collect_files).parameters:
+                    feed_files, feed_skipped = _collect_files(
+                        resolved_feed, "feed", assert_alive, intake_meta=feed_intake_meta,
+                    )
+                else:
+                    feed_files, feed_skipped = _collect_files(resolved_feed, "feed", assert_alive)
             except (TimeoutError, OSError) as exc:
                 feed_intake_error = f"feed_intake_error: {redact_secrets(str(exc) or type(exc).__name__)}"
                 feed_files, feed_skipped = [], []
@@ -2548,7 +2563,7 @@ def run_reconcile(
                 resolved_evidence.parent,
                 unmodified_by_sha,
                 blocked_shas,
-                input_dirs,
+                evidence_untrusted_roots,
             )
         else:
             evidence_records = _auto_evidence(clauses, admitted, captured_manifests, parse_errors)
@@ -2715,6 +2730,8 @@ def run_reconcile(
         for row in unresolved
     ]
     checked_feed_rels = {item["rel_path"] for item in feed_files}
+    checked_feed_dirs = set(feed_intake_meta["dirs"])
+    reg_failed_rels = feed_intake_meta["reg_failed"]
     feed_scope_hash = hashlib.sha256(str(resolved_feed).encode("utf-8")).hexdigest()[:16]
     if feed_intake_error:
         current_blockers.append({
@@ -2723,9 +2740,10 @@ def run_reconcile(
             "claim_ids": list(locked_ids),
         })
     for rel_path in skipped_rels:
+        kind_tag = "file" if rel_path in reg_failed_rels else "entry"
         current_blockers.append({
             "kind": "feed_intake_error",
-            "id": f"feed:{feed_scope_hash}:entry:{rel_path}",
+            "id": f"feed:{feed_scope_hash}:{kind_tag}:{rel_path}",
             "claim_ids": list(locked_ids),
         })
     current_blockers += [
@@ -2849,8 +2867,8 @@ def run_reconcile(
                     superseding_draft_sha256=superseding_draft_sha256,
                     feed_intake_failed=feed_intake_failed,
                     checked_feed_rels=checked_feed_rels,
+                    checked_feed_dirs=checked_feed_dirs,
                     feed_scope_hash=feed_scope_hash,
-                    feed_root=None if feed_lookup_error else resolved_feed,
                 )
                 if resolved:
                     resolved_now.append(_compact_resolved_blocker(blocker, intake_started_utc))

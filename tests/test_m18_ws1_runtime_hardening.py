@@ -880,7 +880,7 @@ class CsvBinaryReconcileAndExitCodeTests(unittest.TestCase):
                 ])
             self.assertEqual(code_st, 4)
             star_ids = [b["id"] for b in json.loads(out_st)["warrant"]["blockers"]]
-            self.assertTrue(any(bid.endswith(":entry:*") for bid in star_ids), star_ids)
+            self.assertTrue(any(bid.endswith(":file:*") for bid in star_ids), star_ids)
             star_file.unlink()
             code_st2, out_st2, _ = _run_cli([
                 "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
@@ -1117,6 +1117,144 @@ class CsvBinaryReconcileAndExitCodeTests(unittest.TestCase):
             car_rep = json.loads(out_car)
             self.assertEqual(car_rep["disposition"], "REVISED")
             self.assertEqual(car_rep["warrant"]["status"], "ACTIVE")
+
+    def test_g6_r4_regressions_evidence_bar_empty_dir_replace_refs_and_no_lazy_fetch(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="eb-ws1-g6r4-") as tmp:
+            root = Path(tmp)
+            receipts = root / "receipts"
+            receipts.mkdir()
+            filing = (
+                "Published: 2026-10-01T12:00:00Z\n"
+                "The agency reported 420 inspected sites across 14 districts in October.\n"
+            )
+            (receipts / "01_filing.txt").write_text(filing, encoding="utf-8")
+            draft = root / "draft.md"
+            draft.write_text(
+                "The agency reported 420 inspected sites across 14 districts in October [S001].\n",
+                encoding="utf-8",
+            )
+            lock_path = root / "draft.claims.lock"
+            state_dir = root / "state"
+            run_redline(draft, receipts_dir=receipts, lock_path=lock_path, killswitch=KillSwitch(state_dir, root))
+
+            feed = root / "feed"
+            feed.mkdir()
+            (feed / "01_filing.txt").write_text(filing, encoding="utf-8")
+            hidden_ev = feed / ".hidden_evidence.txt"
+            hidden_bytes = b"observed=-500\n"
+            hidden_ev.write_bytes(hidden_bytes)
+            import hashlib
+            hidden_sha = hashlib.sha256(hidden_bytes).hexdigest()
+
+            spec_path = root / "spec.json"
+            spec_path.write_text(json.dumps({
+                "metric_id": "site_delta",
+                "comparator": "<",
+                "threshold": "0",
+                "window_utc": {"start_utc": "2026-10-01T00:00:00Z", "end_utc": "2026-10-31T23:59:59Z"},
+                "source_authority_domain": "agency.gov",
+            }), encoding="utf-8")
+            ev_path = root / "evidence.json"
+            ev_path.write_text(json.dumps([{
+                "metric_id": "site_delta",
+                "observed_value": "-500",
+                "observed_at_utc": "2026-10-10T12:00:00Z",
+                "source_authority_domain": "agency.gov",
+                "sha256_evidence": hidden_sha,
+                "path": "feed/.hidden_evidence.txt",
+            }]), encoding="utf-8")
+
+            # (1) Feed lookup timeout must NOT allow direct evidence reads from inside feed/.
+            real_input_dir = reconcile_mod._input_dir
+
+            def _timeout_feed(path, label):
+                if label == "feed":
+                    raise TimeoutError("feed lookup timed out")
+                return real_input_dir(path, label)
+
+            with mock.patch.object(reconcile_mod, "_input_dir", side_effect=_timeout_feed):
+                code_ev, out_ev, err_ev = _run_cli([
+                    "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                    "--falsifier-spec", str(spec_path), "--evidence-json", str(ev_path),
+                    "--now-utc", "2026-10-15T00:00:00Z", "--state-dir", str(state_dir), "--json",
+                ])
+            self.assertEqual(code_ev, 4, err_ev)
+            ev_rep = json.loads(out_ev)
+            self.assertEqual(ev_rep["disposition"], "UNDER_REVIEW")
+            self.assertNotEqual((ev_rep.get("falsifier_evaluation") or {}).get("verdict"), "FALSIFIER_MET")
+
+            # (2) Replacing a timed-out regular file with an empty directory must NOT lift the warrant!
+            state_dir2 = root / "state2"
+            reg = feed / "02_reg.txt"
+            reg.write_text("Published: 2026-10-02T00:00:00Z\nRegular.\n", encoding="utf-8")
+            real_open = reconcile_mod.open_regular_at
+
+            def _timeout_reg(fd, name, flags, *a, **kw):
+                if name == "02_reg.txt":
+                    raise TimeoutError("reg read timed out")
+                return real_open(fd, name, flags, *a, **kw)
+
+            with mock.patch.object(reconcile_mod, "open_regular_at", side_effect=_timeout_reg):
+                code_r1, out_r1, _ = _run_cli([
+                    "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                    "--state-dir", str(state_dir2), "--json",
+                ])
+            self.assertEqual(code_r1, 4)
+            r1_ids = [b["id"] for b in json.loads(out_r1)["warrant"]["blockers"]]
+            self.assertTrue(any(bid.endswith(":file:02_reg.txt") for bid in r1_ids), r1_ids)
+            reg.unlink()
+            reg.mkdir()  # Empty directory at same path as unread regular file!
+            code_r2, out_r2, _ = _run_cli([
+                "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                "--state-dir", str(state_dir2), "--json",
+            ])
+            self.assertEqual(code_r2, 4)
+            self.assertFalse(json.loads(out_r2)["warrant_lifted"])
+
+            # (3) + (4) GIT_REPLACE_REF_BASE is stripped + --no-replace-objects + GIT_NO_LAZY_FETCH=1 enforced.
+            with mock.patch.dict(os.environ, {"GIT_REPLACE_REF_BASE": "refs/alt/", "GIT_DIR": "/bad"}, clear=False):
+                clean = cli_mod._git_clean_env()
+            self.assertNotIn("GIT_REPLACE_REF_BASE", clean)
+            self.assertNotIn("GIT_DIR", clean)
+            self.assertEqual(clean["GIT_NO_LAZY_FETCH"], "1")
+            self.assertEqual(clean["GIT_NO_REPLACE_OBJECTS"], "1")
+
+            repo = root / "replace_repo"
+            repo.mkdir()
+            git_env = {
+                **os.environ,
+                "GIT_AUTHOR_NAME": "QA",
+                "GIT_AUTHOR_EMAIL": "qa@example.invalid",
+                "GIT_COMMITTER_NAME": "QA",
+                "GIT_COMMITTER_EMAIL": "qa@example.invalid",
+            }
+            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=git_env)
+            for v in (420, 412):
+                (repo / "policy.md").write_text(f"The agency shall report {v} inspected sites.\n", encoding="utf-8")
+                subprocess.run(["git", "-C", str(repo), "add", "policy.md"], check=True, env=git_env)
+                subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", f"v{v}"], check=True, env=git_env)
+            # Create a replacement blob under refs/alt/ pointing HEAD's blob to forged content.
+            head_blob = subprocess.check_output(
+                ["git", "-C", str(repo), "rev-parse", "HEAD:policy.md"], text=True, env=git_env,
+            ).strip()
+            forged_blob = subprocess.check_output(
+                ["git", "-C", str(repo), "hash-object", "-w", "--stdin"],
+                input="The agency shall report 9999 inspected sites.\n", text=True, env=git_env,
+            ).strip()
+            subprocess.run(
+                ["git", "-C", str(repo), "update-ref", f"refs/alt/{head_blob}", forged_blob],
+                check=True, env=git_env,
+            )
+            code_rep, out_rep, err_rep = _run_cli(
+                [
+                    "diff", "--git", "HEAD~1..HEAD", "policy.md", "--repo", str(repo),
+                    "--state-dir", str(state_dir2), "--json",
+                ],
+                env_overrides={"GIT_REPLACE_REF_BASE": "refs/alt/"},
+            )
+            self.assertEqual(code_rep, 0, err_rep)
+            self.assertIn("412", out_rep)
+            self.assertNotIn("9999", out_rep)
 
 
 if __name__ == "__main__":

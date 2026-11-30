@@ -1464,28 +1464,24 @@ def _kill_process_group(proc: subprocess.Popen) -> None:
             pass
 
 
-_GIT_ENV_OVERRIDES = frozenset({
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_COMMON_DIR",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_INDEX_FILE",
-    "GIT_NAMESPACE",
-    "GIT_SUPER_PREFIX",
-})
-
-
 def _git_clean_env() -> dict[str, str]:
-    """Strip inherited GIT_* repo overrides so ``git -C <repo_dir>`` cannot be redirected."""
-    return {k: v for k, v in os.environ.items() if k not in _GIT_ENV_OVERRIDES}
+    """Strip all inherited GIT_* overrides and forbid lazy fetches, replace-refs, and external config."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update({
+        "GIT_NO_LAZY_FETCH": "1",
+        "GIT_NO_REPLACE_OBJECTS": "1",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_TERMINAL_PROMPT": "0",
+    })
+    return env
 
 
 def _git_object_query(repo_dir: Path, flag: str, rev: str, git_file: str, op_kill: KillSwitch) -> str:
     """Run ``git cat-file -t`` or ``-s`` on ``<rev>:<file>`` and return its one-line answer."""
     op_kill.assert_alive("diff", "git_blob")
     with subprocess.Popen(
-        ["git", "-C", str(repo_dir), "cat-file", flag, f"{rev}:{git_file}"],
+        ["git", "--no-replace-objects", "-C", str(repo_dir), "cat-file", flag, f"{rev}:{git_file}"],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -1530,7 +1526,7 @@ def _git_blob(repo_dir: Path, rev: str, git_file: str, op_kill: KillSwitch) -> b
     chunks: list[bytes] = []
     size = 0
     with subprocess.Popen(
-        ["git", "-C", str(repo_dir), "cat-file", "blob", f"{rev}:{git_file}"],
+        ["git", "--no-replace-objects", "-C", str(repo_dir), "cat-file", "blob", f"{rev}:{git_file}"],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         # An unread stderr pipe could fill and stall the child.

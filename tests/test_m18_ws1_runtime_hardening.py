@@ -1256,6 +1256,178 @@ class CsvBinaryReconcileAndExitCodeTests(unittest.TestCase):
             self.assertIn("412", out_rep)
             self.assertNotIn("9999", out_rep)
 
+    def test_g6_r5_regressions_legacy_entry_dir_listing_manifest_removal_fake_head_and_tmpdir(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="eb-ws1-g6r5-") as tmp:
+            root = Path(tmp)
+            receipts = root / "receipts"
+            receipts.mkdir()
+            filing = (
+                "Published: 2026-10-01T12:00:00Z\n"
+                "The agency reported 420 inspected sites across 14 districts in October.\n"
+            )
+            (receipts / "01_filing.txt").write_text(filing, encoding="utf-8")
+            draft = root / "draft.md"
+            draft.write_text(
+                "The agency reported 420 inspected sites across 14 districts in October [S001].\n",
+                encoding="utf-8",
+            )
+            lock_path = root / "draft.claims.lock"
+            state_dir = root / "state"
+            run_redline(draft, receipts_dir=receipts, lock_path=lock_path, killswitch=KillSwitch(state_dir, root))
+
+            pinned = root / "pinned"
+            feed = pinned / "feed"
+            feed.mkdir(parents=True)
+            (feed / "01_filing.txt").write_text(filing, encoding="utf-8")
+            manifest = pinned / reconcile_mod._MANIFEST_NAME
+            manifest.write_text("# manifest\n", encoding="utf-8")
+
+            # (1) Unknown/legacy entry:<path> blocker cannot be lifted by an empty directory!
+            unknown_path = feed / "02_mystery.txt"
+            unknown_path.write_text("Published: 2026-10-02T00:00:00Z\nMystery.\n", encoding="utf-8")
+            real_lstat = os.lstat
+
+            def _timeout_mystery(path, *a, **kw):
+                if path == unknown_path.name and kw.get("dir_fd") is not None:
+                    raise TimeoutError(errno.ETIMEDOUT, "mystery lstat timed out")
+                return real_lstat(path, *a, **kw)
+
+            with mock.patch.object(reconcile_mod.os, "lstat", side_effect=_timeout_mystery):
+                code_m1, out_m1, _ = _run_cli([
+                    "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                    "--state-dir", str(state_dir), "--json",
+                ])
+            self.assertEqual(code_m1, 4)
+            unknown_path.unlink()
+            unknown_path.mkdir()  # Empty directory at same path must NOT lift!
+            code_m2, out_m2, _ = _run_cli([
+                "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                "--state-dir", str(state_dir), "--json",
+            ])
+            self.assertEqual(code_m2, 4)
+            self.assertFalse(json.loads(out_m2)["warrant_lifted"])
+            unknown_path.rmdir()
+            unknown_path.write_text("Published: 2026-10-02T00:00:00Z\nMystery.\n", encoding="utf-8")
+            code_m3, _, _ = _run_cli([
+                "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                "--state-dir", str(state_dir), "--json",
+            ])
+            self.assertEqual(code_m3, 0)
+
+            # (2a) Subdirectory listing timeout records dir:<rel> and moving it aside does NOT lift!
+            subdir = feed / "sub_batch"
+            subdir.mkdir()
+            (subdir / "extra.txt").write_text(filing, encoding="utf-8")
+            real_listdir = os.listdir
+            calls = {"n": 0}
+
+            def _timeout_subdir_list(fd_or_path):
+                calls["n"] += 1
+                if calls["n"] == 2:  # second listdir is the subdirectory
+                    raise TimeoutError(errno.ETIMEDOUT, "subdir listdir timed out")
+                return real_listdir(fd_or_path)
+
+            with mock.patch.object(reconcile_mod.os, "listdir", side_effect=_timeout_subdir_list):
+                code_d1, out_d1, _ = _run_cli([
+                    "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                    "--state-dir", str(state_dir), "--json",
+                ])
+            self.assertEqual(code_d1, 4)
+            d1_ids = [b["id"] for b in json.loads(out_d1)["warrant"]["blockers"]]
+            self.assertTrue(any(bid.endswith(":dir:sub_batch") for bid in d1_ids), d1_ids)
+            import shutil as _shutil
+            _shutil.rmtree(subdir)
+            code_d2, out_d2, _ = _run_cli([
+                "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                "--state-dir", str(state_dir), "--json",
+            ])
+            self.assertEqual(code_d2, 4)
+            self.assertFalse(json.loads(out_d2)["warrant_lifted"])
+            subdir.mkdir()
+            (subdir / "extra.txt").write_text(filing, encoding="utf-8")
+            code_d3, out_d3, _ = _run_cli([
+                "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                "--state-dir", str(state_dir), "--json",
+            ])
+            self.assertEqual(code_d3, 0)
+            self.assertTrue(json.loads(out_d3)["warrant_lifted"])
+
+            # (2b) Parent manifest timeout records manifest:parent and removing manifest does NOT lift!
+            def _timeout_pm(path, *a, **kw):
+                if str(path) == str(manifest):
+                    raise TimeoutError(errno.ETIMEDOUT, "manifest lstat timed out")
+                return real_lstat(path, *a, **kw)
+
+            with mock.patch.object(reconcile_mod.os, "lstat", side_effect=_timeout_pm):
+                code_pm1, out_pm1, _ = _run_cli([
+                    "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                    "--state-dir", str(state_dir), "--json",
+                ])
+            self.assertEqual(code_pm1, 4)
+            pm1_ids = [b["id"] for b in json.loads(out_pm1)["warrant"]["blockers"]]
+            self.assertTrue(any(bid.endswith(":manifest:parent") for bid in pm1_ids), pm1_ids)
+            manifest.unlink()
+            code_pm2, out_pm2, _ = _run_cli([
+                "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                "--state-dir", str(state_dir), "--json",
+            ])
+            self.assertEqual(code_pm2, 4)
+            self.assertFalse(json.loads(out_pm2)["warrant_lifted"])
+            manifest.write_text("# manifest\n", encoding="utf-8")
+            code_pm3, out_pm3, _ = _run_cli([
+                "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                "--state-dir", str(state_dir), "--json",
+            ])
+            self.assertEqual(code_pm3, 0)
+            self.assertTrue(json.loads(out_pm3)["warrant_lifted"])
+
+            # (3) Subdirectory with a plain HEAD file cannot walk upward to parent repo in `diff --git`!
+            repo = root / "parent_repo"
+            repo.mkdir()
+            git_env = {
+                **os.environ,
+                "GIT_AUTHOR_NAME": "QA",
+                "GIT_AUTHOR_EMAIL": "qa@example.invalid",
+                "GIT_COMMITTER_NAME": "QA",
+                "GIT_COMMITTER_EMAIL": "qa@example.invalid",
+            }
+            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=git_env)
+            for v in (420, 412):
+                (repo / "policy.md").write_text(f"The agency shall report {v} inspected sites.\n", encoding="utf-8")
+                subprocess.run(["git", "-C", str(repo), "add", "policy.md"], check=True, env=git_env)
+                subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", f"v{v}"], check=True, env=git_env)
+            fake_sub = repo / "nested"
+            fake_sub.mkdir()
+            (fake_sub / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            code_fk, _, err_fk = _run_cli([
+                "diff", "--git", "HEAD~1..HEAD", "policy.md", "--repo", str(fake_sub),
+                "--state-dir", str(state_dir), "--json",
+            ])
+            self.assertEqual(code_fk, 1)
+            self.assertTrue(err_fk)
+
+            # (4) TMPDIR pointing inside repo does NOT create staging dirs inside the repo worktree!
+            created_dirs: list[Path] = []
+            real_tmpdir = cli_mod.tempfile.TemporaryDirectory
+
+            class _SpyTmpDir(real_tmpdir):
+                def __init__(self, *a, **kw):
+                    super().__init__(*a, **kw)
+                    created_dirs.append(Path(self.name).resolve())
+
+            with (
+                mock.patch.object(cli_mod.tempfile, "TemporaryDirectory", _SpyTmpDir),
+                mock.patch.dict(os.environ, {"TMPDIR": str(repo)}, clear=False),
+            ):
+                code_td, _, err_td = _run_cli([
+                    "diff", "--git", "HEAD~1..HEAD", "policy.md", "--repo", str(repo),
+                    "--state-dir", str(state_dir), "--json",
+                ])
+            self.assertEqual(code_td, 0, err_td)
+            self.assertTrue(created_dirs)
+            for d in created_dirs:
+                self.assertFalse(d.is_relative_to(repo.resolve()), f"Temp dir leaked inside repo: {d}")
+
 
 if __name__ == "__main__":
     unittest.main()

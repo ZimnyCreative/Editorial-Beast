@@ -417,8 +417,20 @@ def _collect_files(
     pending: list[tuple[str, ...]] = [()]
     while pending:
         parts = pending.pop()
+        try:
+            with directory_fd(root.joinpath(*parts)) as dir_fd:
+                names = sorted(os.listdir(dir_fd))
+        except (TimeoutError, OSError):
+            if origin == "feed" and parts:
+                rel_dir = "/".join(parts)
+                skipped.append(f"{origin}:{rel_dir}")
+                if intake_meta is not None:
+                    intake_meta["dirs"].discard(rel_dir)
+                    intake_meta["dir_failed"].add(rel_dir)
+                continue
+            raise
         with directory_fd(root.joinpath(*parts)) as dir_fd:
-            for name in sorted(os.listdir(dir_fd)):
+            for name in names:
                 if name.startswith("."):
                     continue
                 rel = "/".join((*parts, name))
@@ -1270,6 +1282,7 @@ def _prior_blocker_resolved(
     feed_intake_failed: bool = False,
     checked_feed_rels: set[str] | frozenset[str] = frozenset(),
     checked_feed_dirs: set[str] | frozenset[str] = frozenset(),
+    parent_manifest_verified: bool = False,
     feed_scope_hash: str = "",
 ) -> bool:
     """Whether this run positively resolved one blocker of an active warrant. Absence of a check never does."""
@@ -1329,18 +1342,26 @@ def _prior_blocker_resolved(
         if target == "all":
             if not checked_feed_rels:
                 return False
+        elif target == "manifest:parent":
+            if not parent_manifest_verified:
+                return False
         elif target.startswith("file:"):
             target_rel = target.removeprefix("file:")
             if target_rel not in checked_feed_rels:
                 return False
+        elif target.startswith("dir:"):
+            target_rel = target.removeprefix("dir:")
+            if target_rel not in checked_feed_dirs:
+                return False
         elif target.startswith("entry:"):
+            # Unknown-type metadata failure (or legacy R4 entry blocker): must verify at least one real filing
+            # at or inside target_rel; an empty directory can never lift an unread entry.
             target_rel = target.removeprefix("entry:")
             dir_prefix = f"{target_rel}/"
-            found_in_files = target_rel in checked_feed_rels or any(
-                rel.startswith(dir_prefix) for rel in checked_feed_rels
-            )
-            found_in_dirs = target_rel in checked_feed_dirs
-            if not (found_in_files or found_in_dirs):
+            if not (
+                target_rel in checked_feed_rels
+                or any(rel.startswith(dir_prefix) for rel in checked_feed_rels)
+            ):
                 return False
         else:
             return False
@@ -2159,11 +2180,13 @@ def run_reconcile(
     # The manifest beside the feed vouches for filings, so no output may replace it or create one.
     parent_manifest = resolved_feed.parent / _MANIFEST_NAME if resolved_feed.parent != resolved_feed else None
     parent_manifest_stat_ok = False
+    parent_manifest_is_regular = False
     feed_manifest_lookup_error = ""
     if parent_manifest is not None and not feed_lookup_error:
         try:
-            os.lstat(parent_manifest)
+            pm_info = os.lstat(parent_manifest)
             parent_manifest_stat_ok = True
+            parent_manifest_is_regular = stat.S_ISREG(pm_info.st_mode) and pm_info.st_nlink == 1
         except FileNotFoundError:
             parent_manifest_stat_ok = True
         except (TimeoutError, OSError) as exc:
@@ -2412,8 +2435,9 @@ def run_reconcile(
         "prior_warrant_active": prior_warrant_active,
     })
 
-    feed_intake_error = feed_lookup_error or feed_manifest_lookup_error
-    feed_intake_meta: dict[str, set[str]] = {"dirs": set(), "reg_failed": set()}
+    feed_intake_error = feed_lookup_error
+    feed_manifest_error = feed_manifest_lookup_error
+    feed_intake_meta: dict[str, set[str]] = {"dirs": set(), "reg_failed": set(), "dir_failed": set()}
     with tempfile.TemporaryDirectory(prefix="frontier-reconcile-intake-") as tmp:
         private_root = resolve_trusted_root(Path(tmp))
         # The live feed is read exactly once. The watchdog and the recheck both see these bytes.
@@ -2441,19 +2465,35 @@ def run_reconcile(
                 })
         # Part of the same snapshot: the source manifests are captured here, once, for both typed engines.
         needs_manifest = commitment is not None or (spec is not None and resolved_evidence is None)
+        parent_manifest_verified = False
         if not needs_manifest:
             captured_manifests = None
-        elif feed_intake_error:
+            if parent_manifest is not None and parent_manifest_is_regular and not feed_lookup_error and not feed_manifest_error:
+                try:
+                    _parse_manifest_bytes(_read_bounded(parent_manifest, _MANIFEST_NAME))
+                    parent_manifest_verified = True
+                except (TimeoutError, OSError) as exc:
+                    feed_manifest_error = f"feed_manifest_error: {redact_secrets(str(exc) or type(exc).__name__)}"
+                    audit.append("reconcile", "feed_intake_failed", "reconcile", {
+                        "error_type": type(exc).__name__,
+                        "detail": feed_manifest_error,
+                    })
+                except ValueError:
+                    parent_manifest_verified = False
+        elif feed_intake_error or feed_manifest_error:
             captured_manifests = _CapturedManifests(False, False, MappingProxyType({}), True)
         else:
             try:
                 captured_manifests = _load_source_manifests(resolved_feed, feed_files, feed_skipped)
+                parent_manifest_verified = bool(
+                    captured_manifests.parent_present and parent_manifest_is_regular and not captured_manifests.conflict
+                )
             except (TimeoutError, OSError) as exc:
-                feed_intake_error = f"feed_manifest_error: {redact_secrets(str(exc) or type(exc).__name__)}"
+                feed_manifest_error = f"feed_manifest_error: {redact_secrets(str(exc) or type(exc).__name__)}"
                 captured_manifests = _CapturedManifests(False, False, MappingProxyType({}), True)
                 audit.append("reconcile", "feed_intake_failed", "reconcile", {
                     "error_type": type(exc).__name__,
-                    "detail": feed_intake_error,
+                    "detail": feed_manifest_error,
                 })
         skipped_rels = [entry.removeprefix("feed:") for entry in feed_skipped]
         stage_feed_dir = private_root / "feed"
@@ -2707,7 +2747,7 @@ def run_reconcile(
     else:
         disposition, exit_code = "HELD", EXIT_HELD
         reasons.append("ALL_CHECKS_HELD")
-    feed_intake_failed = bool(feed_intake_error) or bool(feed_skipped)
+    feed_intake_failed = bool(feed_intake_error) or bool(feed_manifest_error) or bool(feed_skipped)
     if feed_intake_failed:
         if disposition == "HELD":
             disposition = "UNDER_REVIEW"
@@ -2716,6 +2756,8 @@ def run_reconcile(
         reasons.append("FEED_FETCH_OR_INTAKE_ERROR")
         if feed_intake_error:
             reasons.append(feed_intake_error)
+        if feed_manifest_error:
+            reasons.append(feed_manifest_error)
         reasons += [f"FEED_SKIPPED {entry}" for entry in feed_skipped]
     reasons += [f"TYPED_INPUT_GAP {gap}" for gap in integrity_gaps]
 
@@ -2732,6 +2774,7 @@ def run_reconcile(
     checked_feed_rels = {item["rel_path"] for item in feed_files}
     checked_feed_dirs = set(feed_intake_meta["dirs"])
     reg_failed_rels = feed_intake_meta["reg_failed"]
+    dir_failed_rels = feed_intake_meta["dir_failed"]
     feed_scope_hash = hashlib.sha256(str(resolved_feed).encode("utf-8")).hexdigest()[:16]
     if feed_intake_error:
         current_blockers.append({
@@ -2739,8 +2782,18 @@ def run_reconcile(
             "id": f"feed:{feed_scope_hash}:all",
             "claim_ids": list(locked_ids),
         })
+    if feed_manifest_error:
+        current_blockers.append({
+            "kind": "feed_intake_error",
+            "id": f"feed:{feed_scope_hash}:manifest:parent",
+            "claim_ids": list(locked_ids),
+        })
     for rel_path in skipped_rels:
-        kind_tag = "file" if rel_path in reg_failed_rels else "entry"
+        kind_tag = (
+            "file" if rel_path in reg_failed_rels
+            else "dir" if rel_path in dir_failed_rels
+            else "entry"
+        )
         current_blockers.append({
             "kind": "feed_intake_error",
             "id": f"feed:{feed_scope_hash}:{kind_tag}:{rel_path}",
@@ -2868,6 +2921,7 @@ def run_reconcile(
                     feed_intake_failed=feed_intake_failed,
                     checked_feed_rels=checked_feed_rels,
                     checked_feed_dirs=checked_feed_dirs,
+                    parent_manifest_verified=parent_manifest_verified,
                     feed_scope_hash=feed_scope_hash,
                 )
                 if resolved:

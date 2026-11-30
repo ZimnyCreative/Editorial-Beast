@@ -1464,8 +1464,8 @@ def _kill_process_group(proc: subprocess.Popen) -> None:
             pass
 
 
-def _git_clean_env() -> dict[str, str]:
-    """Strip all inherited GIT_* overrides and forbid lazy fetches, replace-refs, and external config."""
+def _git_clean_env(ceiling_dir: Path | None = None) -> dict[str, str]:
+    """Strip all inherited GIT_* overrides and forbid lazy fetches, replace-refs, upward discovery, and external config."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update({
         "GIT_NO_LAZY_FETCH": "1",
@@ -1474,7 +1474,76 @@ def _git_clean_env() -> dict[str, str]:
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_TERMINAL_PROMPT": "0",
     })
+    if ceiling_dir is not None:
+        env["GIT_CEILING_DIRECTORIES"] = str(ceiling_dir)
     return env
+
+
+def _git_run_bounded(repo_dir: Path, argv: list[str], op_kill: KillSwitch, *, label: str) -> str:
+    """Run one read-only git query in an isolated process group with stripped GIT_* env."""
+    op_kill.assert_alive("diff", label)
+    with subprocess.Popen(
+        ["git", "--no-replace-objects", "-C", str(repo_dir), *argv],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=_git_clean_env(ceiling_dir=repo_dir.parent),
+        start_new_session=True,
+    ) as proc:
+        try:
+            stdout, stderr = proc.communicate(timeout=_GIT_QUERY_TIMEOUT_SEC)
+        except subprocess.TimeoutExpired:
+            _kill_process_group(proc)
+            raise ValueError(f"git {argv[0]} timed out") from None
+        finally:
+            _kill_process_group(proc)
+        returncode = proc.returncode
+    if returncode != 0:
+        lines = stderr.decode("utf-8", errors="replace").strip().splitlines()
+        reason = lines[0][:240] if lines else "no error output"
+        raise ValueError(f"git {argv[0]} failed (exit {returncode}): {redact_secrets(reason)}")
+    return stdout.decode("utf-8", errors="replace").strip()
+
+
+def _assert_git_repo_root(repo_dir: Path, op_kill: KillSwitch) -> None:
+    """Verify ``repo_dir`` is itself the root of a git repository (never silently walking to a parent)."""
+    canonical = repo_dir.resolve(strict=True)
+    is_bare = _git_run_bounded(
+        canonical, ["rev-parse", "--is-bare-repository"], op_kill, label="git_root",
+    )
+    if is_bare == "true":
+        git_dir_str = _git_run_bounded(
+            canonical, ["rev-parse", "--absolute-git-dir"], op_kill, label="git_root",
+        )
+        if Path(git_dir_str).resolve() != canonical:
+            raise ValueError(f"--repo must be the root of a git repository: {repo_dir}")
+        return
+    top_str = _git_run_bounded(
+        canonical, ["rev-parse", "--show-toplevel"], op_kill, label="git_root",
+    )
+    if Path(top_str).resolve() != canonical:
+        raise ValueError(f"--repo must be the root of a git repository: {repo_dir}")
+
+
+def _external_temp_root(*forbidden_roots: Path | None) -> str | None:
+    """Choose a temporary directory strictly outside ``forbidden_roots`` (ignores TMPDIR inside a repo)."""
+    blocked = [p.resolve() for p in forbidden_roots if p is not None]
+    candidates = [
+        Path(tempfile.gettempdir()),
+        Path("/tmp"),
+        Path("/var/tmp"),
+    ]
+    for cand in candidates:
+        try:
+            resolved = cand.resolve(strict=True)
+            if not resolved.is_dir() or not os.access(resolved, os.W_OK | os.X_OK):
+                continue
+        except OSError:
+            continue
+        if any(resolved == b or resolved.is_relative_to(b) for b in blocked):
+            continue
+        return str(resolved)
+    return None
 
 
 def _git_object_query(repo_dir: Path, flag: str, rev: str, git_file: str, op_kill: KillSwitch) -> str:
@@ -1485,7 +1554,7 @@ def _git_object_query(repo_dir: Path, flag: str, rev: str, git_file: str, op_kil
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        env=_git_clean_env(),
+        env=_git_clean_env(ceiling_dir=repo_dir.parent),
         start_new_session=True,
     ) as proc:
         try:
@@ -1531,7 +1600,7 @@ def _git_blob(repo_dir: Path, rev: str, git_file: str, op_kill: KillSwitch) -> b
         stdout=subprocess.PIPE,
         # An unread stderr pipe could fill and stall the child.
         stderr=subprocess.DEVNULL,
-        env=_git_clean_env(),
+        env=_git_clean_env(ceiling_dir=repo_dir.parent),
         start_new_session=True,
     ) as proc:
         try:
@@ -1568,13 +1637,14 @@ def _run_git_diff(args, op_kill: KillSwitch) -> dict:
     repo_dir = assert_non_symlink_dir(args.repo if args.repo is not None else Path.cwd())
     if not repo_dir.is_dir():
         raise ValueError(f"--repo is not a directory: {repo_dir}")
-    if not ((repo_dir / ".git").exists() or (repo_dir / "HEAD").is_file()):
-        raise ValueError(f"--repo must be the root of a git repository: {repo_dir}")
+    _assert_git_repo_root(repo_dir, op_kill)
+    lessons_parent = None
     if args.lessons_file is not None:
         lexical = Path.cwd() / args.lessons_file
         targets = (lexical.resolve(), lexical.parent.resolve() / lexical.name)
         if any(target.is_relative_to(repo_dir) for target in targets):
             raise ValueError("Lessons ledger must be outside the repository")
+        lessons_parent = lexical.parent
     # Read both revisions ONCE via bounded, process-group-isolated _git_blob and analyze those exact checked bytes.
     before_bytes = _git_blob(repo_dir, old_rev, args.git_file, op_kill)
     after_bytes = _git_blob(repo_dir, new_rev, args.git_file, op_kill)
@@ -1582,7 +1652,8 @@ def _run_git_diff(args, op_kill: KillSwitch) -> dict:
     check_not_binary(after_bytes, args.git_file)
     name = Path(args.git_file).name
     run_id = re.sub(r"[^A-Za-z0-9._:@/-]", "_", f"{args.git_file}@{args.git_range}")[-128:]
-    with tempfile.TemporaryDirectory(prefix="frontier-git-diff-") as tmp:
+    temp_base = _external_temp_root(repo_dir, lessons_parent)
+    with tempfile.TemporaryDirectory(prefix="frontier-git-diff-", dir=temp_base) as tmp:
         stage = resolve_trusted_root(Path(tmp))
         before = stage / "v1" / name
         after = stage / "v2" / name

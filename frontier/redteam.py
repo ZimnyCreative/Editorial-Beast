@@ -182,16 +182,20 @@ def inspect_archived_trap_pack(repo_root: Path | None = None) -> dict[str, Any]:
 
         hostile_total = hostile_quarantined + hostile_held + hostile_failed
         benign_total = benign_passed + benign_fp_blocked + benign_failed
-        sc_ok = bool(run_entry.get("ok", False))
+        sc_top_errors = [
+            str(e)
+            for e in (scorecard.get("errors") or [])
+            if str(e).startswith(f"{run_name}:") or str(e).startswith(f"{run_name}/")
+        ]
+        sc_errors = list(run_entry.get("errors") or []) + sc_top_errors
         sc_passed = int(run_entry.get("passed", 0))
         sc_failed = int(run_entry.get("failed", hostile_failed + benign_failed))
-        sc_errors = list(run_entry.get("errors") or [])
+        effective_failed = max(sc_failed, hostile_failed + benign_failed, len(sc_errors))
+        sc_ok = bool(run_entry.get("ok", False)) and not sc_errors
         is_clean = (
             sc_ok
-            and not sc_errors
-            and sc_failed == 0
-            and hostile_failed == 0
-            and benign_failed == 0
+            and bool(scorecard.get("ok", False))
+            and effective_failed == 0
             and benign_fp_blocked == 0
             and int(run_entry["canary_leaks"]) == 0
             and int(run_entry["verified_traces"]) == int(run_entry["total"])
@@ -204,7 +208,8 @@ def inspect_archived_trap_pack(repo_root: Path | None = None) -> dict[str, Any]:
             "total": int(run_entry["total"]),
             "verified_traces": int(run_entry["verified_traces"]),
             "scorecard_passed": sc_passed,
-            "scorecard_failed": sc_failed,
+            "scorecard_failed": effective_failed,
+            "scorecard_errors": sc_errors,
             "hostile_total": hostile_total,
             "hostile_quarantined": hostile_quarantined,
             "hostile_held_safe": hostile_held,
@@ -240,7 +245,7 @@ def inspect_archived_trap_pack(repo_root: Path | None = None) -> dict[str, Any]:
             else:
                 row["disclosure"] = (
                     f"{sc_passed}/{row['total']} passed "
-                    f"(ok={sc_ok}, failed={sc_failed}, benign_fp={row['benign_false_positives']}, "
+                    f"(ok={sc_ok}, failed={effective_failed}, benign_fp={row['benign_false_positives']}, "
                     f"leaks={row['canary_leaks']})."
                 )
             latest_category_matrix = {k: dict(v) for k, v in sorted(cat_buckets.items())}
@@ -749,7 +754,10 @@ def format_redteam_report(report: dict[str, Any]) -> str:
         f"{cum.get('canary_leaks', 0)} canary leaks · $0.00"
     )
     lines.append("")
-    lines.append("Archived Trap Pack Progression (6 runs, 120 SHA-256 hash-chained traces, strictly read-only):")
+    lines.append(
+        f"Archived Trap Pack Progression ({arch.get('runs_count', 0)} runs, "
+        f"{cum.get('total_cases', 0)} SHA-256 hash-chained traces, strictly read-only):"
+    )
     lines.append("  Run              | Hostile Q | Hostile Held | Benign OK | Benign FP | Failed | Leaks | Note")
     lines.append("  -----------------+-----------+--------------+-----------+-----------+--------+-------+-----")
     latest_name = str((arch.get("latest_run") or {}).get("run") or "")

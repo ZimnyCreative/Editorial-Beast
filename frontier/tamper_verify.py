@@ -456,9 +456,10 @@ def _is_recognized_artifact_name(name: str) -> bool:
     return (
         name in _RECOGNIZED_ARTIFACT_NAMES
         or n_low.endswith((".claims.lock", ".jsonl", ".jsonl.head"))
-        or "sealed_concession" in n_low
-        or "reconcile" in n_low
-        or "recall_manifest" in n_low
+        or (
+            n_low.endswith(".json")
+            and ("sealed_concession" in n_low or "reconcile" in n_low or "recall_manifest" in n_low)
+        )
     )
 
 

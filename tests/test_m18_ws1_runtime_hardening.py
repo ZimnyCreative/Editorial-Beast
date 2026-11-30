@@ -1730,6 +1730,148 @@ class CsvBinaryReconcileAndExitCodeTests(unittest.TestCase):
             self.assertEqual(code_a2, 4)
             self.assertFalse(json.loads(out_a2)["warrant_lifted"])
 
+    def test_g6_r9_regressions_nested_challenge_enotdir_single_manifest_read_conflict_and_entry_manifest(self) -> None:
+        from frontier import reconcile as reconcile_mod
+        from frontier.redline import run_redline
+        from frontier.safety.killswitch import KillSwitch
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            receipts = root / "receipts"
+            receipts.mkdir()
+            filing = (
+                "Published: 2026-10-01T12:00:00Z\n"
+                "The agency reported 420 inspected sites across 14 districts in October.\n"
+            )
+            (receipts / "01_filing.txt").write_text(filing, encoding="utf-8")
+            draft = root / "draft.md"
+            draft.write_text(
+                "The agency reported 420 inspected sites across 14 districts in October [S001].\n",
+                encoding="utf-8",
+            )
+            lock_path = root / "draft.claims.lock"
+            run_redline(draft, receipts_dir=receipts, lock_path=lock_path, killswitch=KillSwitch(root / "ks", root))
+
+            valid_line = f"{'a' * 64}  01_filing.txt\n"
+
+            # (1) Nested feed/challenge__batch.txt/nested.txt timeout with challenge/batch.txt avoids ENOTDIR,
+            #     exits 4 UNDER_REVIEW, writes warrant, and replaces any prior HELD report.
+            state1 = root / "state1"
+            feed1 = root / "feed1"
+            nested_dir = feed1 / "challenge__batch.txt"
+            nested_dir.mkdir(parents=True)
+            (feed1 / "01_filing.txt").write_text(filing, encoding="utf-8")
+            (nested_dir / "nested.txt").write_text("Published: 2026-10-02T00:00:00Z\nNested.\n", encoding="utf-8")
+            ch1 = root / "ch1"
+            ch1.mkdir()
+            (ch1 / "batch.txt").write_text("Published: 2026-10-01T12:00:00Z\nChallenge.\n", encoding="utf-8")
+            out1 = root / "report1.json"
+            warrant1 = root / "warrant1.json"
+            out1.write_text(json.dumps({"disposition": "HELD"}), encoding="utf-8")
+
+            real_open = reconcile_mod.open_regular_at
+
+            def _timeout_nested(fd, name, flags, *a, **kw):
+                if name == "nested.txt":
+                    raise TimeoutError("nested read timed out")
+                return real_open(fd, name, flags, *a, **kw)
+
+            with mock.patch.object(reconcile_mod, "open_regular_at", side_effect=_timeout_nested):
+                code1, stdout1, err1 = _run_cli([
+                    "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed1),
+                    "--challenge", str(ch1), "--out", str(out1), "--warrant-out", str(warrant1),
+                    "--state-dir", str(state1), "--json",
+                ])
+            self.assertEqual(code1, 4, err1)
+            self.assertEqual(json.loads(stdout1)["disposition"], "UNDER_REVIEW")
+            self.assertEqual(json.loads(out1.read_text(encoding="utf-8"))["disposition"], "UNDER_REVIEW")
+            self.assertTrue(warrant1.is_file())
+
+            # (2) Typed reconciliation reads parent SOURCE_MANIFEST.sha256 at most ONCE per run.
+            parent2 = root / "parent2"
+            feed2 = parent2 / "feed"
+            feed2.mkdir(parents=True)
+            (feed2 / "01_filing.txt").write_text(filing, encoding="utf-8")
+            pman2 = parent2 / reconcile_mod._MANIFEST_NAME
+            pman2.write_text(f"{'a' * 64}  feed/01_filing.txt\n", encoding="utf-8")
+            read_count = 0
+            real_read_bounded = reconcile_mod._read_bounded
+
+            def _counting_read(path, label, *a, **kw):
+                nonlocal read_count
+                if path == pman2:
+                    read_count += 1
+                return real_read_bounded(path, label, *a, **kw)
+
+            with mock.patch.object(reconcile_mod, "_read_bounded", side_effect=_counting_read):
+                cap = reconcile_mod._load_source_manifests(feed2, [], [])
+            self.assertEqual(read_count, 1)
+            self.assertTrue(cap.parent_present)
+            self.assertTrue(cap.parent_valid)
+            self.assertFalse(cap.conflict)
+
+            # (3) Non-typed run with conflicting in-feed manifest (two digests for same filing) CANNOT lift warrant.
+            state3 = root / "state3"
+            feed3 = root / "feed3"
+            feed3.mkdir()
+            (feed3 / "01_filing.txt").write_text(filing, encoding="utf-8")
+            man3 = feed3 / reconcile_mod._MANIFEST_NAME
+            man3.write_text(valid_line, encoding="utf-8")
+
+            def _timeout_man3(fd, name, flags, *a, **kw):
+                if name == reconcile_mod._MANIFEST_NAME:
+                    raise TimeoutError("manifest read timed out")
+                return real_open(fd, name, flags, *a, **kw)
+
+            with mock.patch.object(reconcile_mod, "open_regular_at", side_effect=_timeout_man3):
+                code3_t, _, _ = _run_cli([
+                    "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed3),
+                    "--state-dir", str(state3), "--json",
+                ])
+            self.assertEqual(code3_t, 4)
+            man3.write_text(f"{'a' * 64}  01_filing.txt\n{'b' * 64}  01_filing.txt\n", encoding="utf-8")
+            code3_c, out3_c, _ = _run_cli([
+                "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed3),
+                "--state-dir", str(state3), "--json",
+            ])
+            self.assertEqual(code3_c, 4)
+            self.assertFalse(json.loads(out3_c)["warrant_lifted"])
+            man3.write_text(valid_line, encoding="utf-8")
+            code3_ok, out3_ok, _ = _run_cli([
+                "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed3),
+                "--state-dir", str(state3), "--json",
+            ])
+            self.assertEqual(code3_ok, 0)
+            self.assertTrue(json.loads(out3_ok)["warrant_lifted"])
+
+            # (4) Metadata lstat timeout on in-feed SOURCE_MANIFEST.sha256 creates entry:SOURCE_MANIFEST.sha256,
+            #     and restoring a valid in-feed manifest lifts that blocker cleanly.
+            state4 = root / "state4"
+            feed4 = root / "feed4"
+            feed4.mkdir()
+            (feed4 / "01_filing.txt").write_text(filing, encoding="utf-8")
+            man4 = feed4 / reconcile_mod._MANIFEST_NAME
+            man4.write_text(valid_line, encoding="utf-8")
+            real_lstat = os.lstat
+
+            def _timeout_man4_lstat(path, *a, **kw):
+                if path == reconcile_mod._MANIFEST_NAME and kw.get("dir_fd") is not None:
+                    raise TimeoutError("manifest lstat timed out")
+                return real_lstat(path, *a, **kw)
+
+            with mock.patch.object(reconcile_mod.os, "lstat", side_effect=_timeout_man4_lstat):
+                code4_t, _, _ = _run_cli([
+                    "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed4),
+                    "--state-dir", str(state4), "--json",
+                ])
+            self.assertEqual(code4_t, 4)
+            code4_ok, out4_ok, _ = _run_cli([
+                "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed4),
+                "--state-dir", str(state4), "--json",
+            ])
+            self.assertEqual(code4_ok, 0)
+            self.assertTrue(json.loads(out4_ok)["warrant_lifted"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -522,11 +522,16 @@ def _stage_intake(
     for item in (*feed_files, *challenge_files):
         item["staged_rel"] = place(item["rel_path"], item["origin"], item["bytes"])
     for rel_path in skipped_feed:
-        target_path = assert_path_within(Path(rel_path), stage_root)
-        if target_path.is_dir():
+        rel_obj = Path(rel_path)
+        target_path = assert_path_within(rel_obj, stage_root)
+        ancestors = [p.as_posix() for p in rel_obj.parents if p != Path(".")]
+        ancestor_is_file = any(anc in staged or anc.casefold() in folded for anc in ancestors)
+        if ancestor_is_file:
+            place(f"__withheld_entry_{uuid4().hex[:8]}.txt", "feed", b"")
+        elif target_path.is_dir():
             place(f"{rel_path}/__withheld_dir_{uuid4().hex[:8]}.txt", "feed", b"")
         elif rel_path in staged or rel_path.casefold() in folded:
-            parent_dir = Path(rel_path).parent
+            parent_dir = rel_obj.parent
             prefix = f"{parent_dir.as_posix()}/" if parent_dir != Path(".") else ""
             place(f"{prefix}__withheld_entry_{uuid4().hex[:8]}.txt", "feed", b"")
         else:
@@ -793,18 +798,25 @@ def _is_valid_manifest_bytes(raw: bytes) -> bool:
     return rows > 0
 
 
+def _manifest_entries_with_valid(path: Path) -> tuple[list[tuple[str, str]] | None, bool]:
+    """Read ``path`` once and return ``(rows_or_None, strict_valid)`` from that single capture."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None, False
+    if not stat.S_ISREG(info.st_mode):
+        return [], False
+    raw = _read_bounded(path, _MANIFEST_NAME)
+    return _parse_manifest_bytes(raw), _is_valid_manifest_bytes(raw)
+
+
 def _manifest_entries(path: Path) -> list[tuple[str, str]] | None:
     """Return ``(name, digest)`` rows, or ``None`` when nothing exists at ``path``.
 
     Something that exists but is not a regular file yields no rows, so it can vouch for nothing.
     """
-    try:
-        info = os.lstat(path)
-    except FileNotFoundError:
-        return None
-    if not stat.S_ISREG(info.st_mode):
-        return []
-    return _parse_manifest_bytes(_read_bounded(path, _MANIFEST_NAME))
+    entries, _ = _manifest_entries_with_valid(path)
+    return entries
 
 
 class _CapturedManifests(NamedTuple):
@@ -815,6 +827,49 @@ class _CapturedManifests(NamedTuple):
     # Read-only feed file name to digest map: ``None`` when neither manifest exists, empty on a conflict.
     digests: Mapping[str, str] | None
     conflict: bool
+    parent_valid: bool = False
+    in_feed_valid: bool = False
+
+
+def _inspect_source_manifests(
+    feed_dir: Path, feed_files: Sequence[dict[str, Any]], feed_skipped: Sequence[str] = (),
+) -> _CapturedManifests:
+    """Capture parent and in-feed manifests once, returning digests, conflict status, and strict syntax flags."""
+    if feed_dir.parent != feed_dir:
+        parent, parent_valid = _manifest_entries_with_valid(feed_dir.parent / _MANIFEST_NAME)
+    else:
+        parent, parent_valid = None, False
+    feed_manifest = next((item for item in feed_files if item["rel_path"] == _MANIFEST_NAME), None)
+    if feed_manifest is not None:
+        in_feed = _parse_manifest_bytes(feed_manifest["bytes"])
+        in_feed_valid = _is_valid_manifest_bytes(feed_manifest["bytes"])
+    elif f"feed:{_MANIFEST_NAME}" in feed_skipped:
+        in_feed = []
+        in_feed_valid = False
+    else:
+        in_feed = None
+        in_feed_valid = False
+    if parent is None:
+        if in_feed is None:
+            return _CapturedManifests(False, False, None, False, False, False)
+        authoritative = in_feed
+    else:
+        prefix = f"{feed_dir.name}/"
+        authoritative = [(name.removeprefix(prefix), digest) for name, digest in parent if name.startswith(prefix)]
+    digests: dict[str, str] = {}
+    conflict = False
+    for name, digest in authoritative:
+        conflict = digests.setdefault(name, digest) != digest or conflict
+    if parent is not None:
+        conflict = conflict or any(digests.get(name) != digest for name, digest in in_feed or [])
+    return _CapturedManifests(
+        parent is not None,
+        in_feed is not None,
+        MappingProxyType({} if conflict else digests),
+        conflict,
+        parent_valid,
+        in_feed_valid,
+    )
 
 
 def _load_source_manifests(
@@ -829,30 +884,7 @@ def _load_source_manifests(
     Only the parent manifest is read from disk. The in-feed one comes from ``feed_files`` and ``feed_skipped``,
     the intake snapshot, so it matches the filing bytes captured with it.
     """
-    parent = _manifest_entries(feed_dir.parent / _MANIFEST_NAME) if feed_dir.parent != feed_dir else None
-    feed_manifest = next((item for item in feed_files if item["rel_path"] == _MANIFEST_NAME), None)
-    if feed_manifest is not None:
-        in_feed = _parse_manifest_bytes(feed_manifest["bytes"])
-    elif f"feed:{_MANIFEST_NAME}" in feed_skipped:
-        in_feed = []
-    else:
-        in_feed = None
-    if parent is None:
-        if in_feed is None:
-            return _CapturedManifests(False, False, None, False)
-        authoritative = in_feed
-    else:
-        prefix = f"{feed_dir.name}/"
-        authoritative = [(name.removeprefix(prefix), digest) for name, digest in parent if name.startswith(prefix)]
-    digests: dict[str, str] = {}
-    conflict = False
-    for name, digest in authoritative:
-        conflict = digests.setdefault(name, digest) != digest or conflict
-    if parent is not None:
-        conflict = conflict or any(digests.get(name) != digest for name, digest in in_feed or [])
-    return _CapturedManifests(
-        parent is not None, in_feed is not None, MappingProxyType({} if conflict else digests), conflict
-    )
+    return _inspect_source_manifests(feed_dir, feed_files, feed_skipped)
 
 
 def _docket_filings(
@@ -1397,10 +1429,13 @@ def _prior_blocker_resolved(
                 return False
         elif target.startswith("entry:"):
             # Unknown-type metadata failure (or legacy R4 entry blocker): must verify at least one real filing
-            # at or inside target_rel; an empty directory can never lift an unread entry.
+            # at or inside target_rel (or the restored in-feed manifest itself); an empty directory can never lift.
             target_rel = target.removeprefix("entry:")
             dir_prefix = f"{target_rel}/"
-            if not (
+            if target_rel == _MANIFEST_NAME:
+                if not in_feed_manifest_verified:
+                    return False
+            elif not (
                 target_rel in checked_feed_rels
                 or any(rel.startswith(dir_prefix) for rel in checked_feed_rels)
             ):
@@ -2222,13 +2257,11 @@ def run_reconcile(
     # The manifest beside the feed vouches for filings, so no output may replace it or create one.
     parent_manifest = resolved_feed.parent / _MANIFEST_NAME if resolved_feed.parent != resolved_feed else None
     parent_manifest_stat_ok = False
-    parent_manifest_is_regular = False
     feed_manifest_lookup_error = ""
     if parent_manifest is not None and not feed_lookup_error:
         try:
-            pm_info = os.lstat(parent_manifest)
+            os.lstat(parent_manifest)
             parent_manifest_stat_ok = True
-            parent_manifest_is_regular = stat.S_ISREG(pm_info.st_mode) and pm_info.st_nlink == 1
         except FileNotFoundError:
             parent_manifest_stat_ok = True
         except (TimeoutError, OSError) as exc:
@@ -2507,13 +2540,12 @@ def run_reconcile(
                 })
         # Part of the same snapshot: the source manifests are captured here, once, for both typed engines.
         needs_manifest = commitment is not None or (spec is not None and resolved_evidence is None)
-        parent_manifest_verified = False
+        manifest_snapshot = _CapturedManifests(False, False, MappingProxyType({}), True, False, False)
         if not needs_manifest:
             captured_manifests = None
-            if parent_manifest is not None and parent_manifest_is_regular and not feed_lookup_error and not feed_manifest_error:
+            if not feed_lookup_error and not feed_intake_error and not feed_manifest_error:
                 try:
-                    pm_bytes = _read_bounded(parent_manifest, _MANIFEST_NAME)
-                    parent_manifest_verified = _is_valid_manifest_bytes(pm_bytes)
+                    manifest_snapshot = _inspect_source_manifests(resolved_feed, feed_files, feed_skipped)
                 except (TimeoutError, OSError) as exc:
                     feed_manifest_error = f"feed_manifest_error: {redact_secrets(str(exc) or type(exc).__name__)}"
                     audit.append("reconcile", "feed_intake_failed", "reconcile", {
@@ -2521,28 +2553,27 @@ def run_reconcile(
                         "detail": feed_manifest_error,
                     })
                 except ValueError:
-                    parent_manifest_verified = False
+                    manifest_snapshot = _CapturedManifests(False, False, MappingProxyType({}), True, False, False)
         elif feed_intake_error or feed_manifest_error:
-            captured_manifests = _CapturedManifests(False, False, MappingProxyType({}), True)
+            captured_manifests = _CapturedManifests(False, False, MappingProxyType({}), True, False, False)
+            manifest_snapshot = captured_manifests
         else:
             try:
                 captured_manifests = _load_source_manifests(resolved_feed, feed_files, feed_skipped)
-                pm_valid = False
-                if parent_manifest is not None and parent_manifest_is_regular:
-                    try:
-                        pm_valid = _is_valid_manifest_bytes(_read_bounded(parent_manifest, _MANIFEST_NAME))
-                    except (OSError, ValueError):
-                        pm_valid = False
-                parent_manifest_verified = bool(
-                    captured_manifests.parent_present and pm_valid and not captured_manifests.conflict
-                )
+                manifest_snapshot = captured_manifests
             except (TimeoutError, OSError) as exc:
                 feed_manifest_error = f"feed_manifest_error: {redact_secrets(str(exc) or type(exc).__name__)}"
-                captured_manifests = _CapturedManifests(False, False, MappingProxyType({}), True)
+                captured_manifests = _CapturedManifests(False, False, MappingProxyType({}), True, False, False)
+                manifest_snapshot = captured_manifests
                 audit.append("reconcile", "feed_intake_failed", "reconcile", {
                     "error_type": type(exc).__name__,
                     "detail": feed_manifest_error,
                 })
+        parent_manifest_verified = bool(
+            manifest_snapshot.parent_present
+            and manifest_snapshot.parent_valid
+            and not manifest_snapshot.conflict
+        )
         skipped_rels = [entry.removeprefix("feed:") for entry in feed_skipped]
         stage_feed_dir = private_root / "feed"
         stage_feed_dir.mkdir(mode=0o700)
@@ -2820,12 +2851,11 @@ def run_reconcile(
         for row in unresolved
     ]
     checked_feed_rels = {item["rel_path"] for item in admitted if item["origin"] == "feed"}
-    # An in-feed SOURCE_MANIFEST.sha256 is validated strictly and tracked separately from admitted feed filings.
-    in_feed_manifest = next((item for item in feed_files if item["rel_path"] == _MANIFEST_NAME), None)
+    # An in-feed SOURCE_MANIFEST.sha256 is validated strictly (including conflict checks) separately from filings.
     in_feed_manifest_verified = bool(
-        in_feed_manifest is not None
-        and not (captured_manifests is not None and captured_manifests.conflict)
-        and _is_valid_manifest_bytes(in_feed_manifest["bytes"])
+        manifest_snapshot.feed_present
+        and manifest_snapshot.in_feed_valid
+        and not manifest_snapshot.conflict
     )
     checked_feed_dirs = set(feed_intake_meta["dirs"])
     reg_failed_rels = feed_intake_meta["reg_failed"]

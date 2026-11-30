@@ -24,16 +24,21 @@
 Editorial Beast is not a chatbot wrapper. It is a deterministic, SHA-256 hash-sealed claim lifecycle engine (seal timestamps are `git-commit / archive-anchored` on local runs, not external RFC 3161 TSA hardware time):
 
 1. **Lock:** Bind numeric claims and verbatim quotes in any draft to SHA-256 primary-source line spans (`claims.lock`).
-2. **Audit & Diff:** Run the `$0.00` Truth Firewall (`spike`, `redline`, `diff --before/--after`, `diff --git`) on human or AI drafts to catch sign flips, unit errors, and undisclosed walkbacks.
+2. **Audit & Diff:** Run the `$0.00` Truth Firewall (`--offline`, `spike`, `redline`, `diff --before/--after`, `diff --git`, redacted-by-default `--sarif`) on human or AI drafts to catch sign flips, Unicode numeric hazards, unit errors, defined-term dilution (`EFFECTIVE_CHANGE_VIA_DEFINITION`), and undisclosed walkbacks.
 3. **Watch & Abstain:** Screen new filings with the lexical candidate watchdog (`check-falsifiers`: `CLEAR` / `WATCH` / `TRIGGER_CANDIDATE`) and adjudicate declarative `Decimal` predicates via `reconcile --falsifier-spec`. Noise, typos, and wrong-docket notices return `NO_NEW_EDITION_HELD` (`0` LLM tokens, `$0.00`, `exit 0`).
 4. **Retract, Recall & Halt:** When a load-bearing fact flips, `reconcile` classifies `CHANGED_MIND` vs. `ORIGINAL_ERROR` (`exit 3`) or opens an Evidence Warrant (`warrant.json`, `exit 4`), `falsifier.py` (`evaluate_sealed_concession`) reveals `0`-token pre-sealed `SealedConcession` text, and `recall` halts downstream `eb:pin` documents.
+
+> **Where Practitioners Start on Day 1 (`$0.00`, 0 Keys):** Real teams adopt deterministic verification and diffing before ever enabling LLM drafting:
+> - **Catch defined-term & obligation walkbacks (redacted SARIF 2.1.0 + irrevocable `--offline` audit hook):** `python3 -m frontier --offline diff --before examples/dpa_defined_term_walkback/v1_dpa.md --after examples/dpa_defined_term_walkback/v2_dpa.md --sarif /tmp/dpa.sarif --strict`
+> - **Gate any human or AI draft against local primary receipts (coverage banner + Unicode/arithmetic guards):** `python3 -m frontier --offline spike <draft.md> --receipts <dir> --sarif /tmp/redline.sarif`
+> - **Core-vs-Sidecar discipline:** Core stays pure stdlib over UTF-8 text/Markdown/JSON/CSV/code/git diffs with zero foreign-agent MCP surface; binary PDF/DOCX/XLSX/OCR converters belong in isolated out-of-process sidecars.
 
 ### Practitioners' Risk-Control Translation Table
 
 | # | Editorial Beast Primitive | Practitioner Risk-Control Equivalent | Deterministic Guarantee (`$0.00`, Offline) |
 | --- | --- | --- | --- |
-| **1** | `claims.lock` (`redline` / `spike`) | Executable Dependency Lockfile for Prose | Pins every numeric figure and verbatim quote to SHA-256 primary-source line spans; separates `VERIFIED`, `UNVERIFIABLE` (never struck through), and `FALSIFIED` |
-| **2** | `diff --before/--after` & `diff --git` | Silent-Walkback & Regression Gate | Detects undisclosed modal softening (`shall`/`must` → `may`, `enabled by default` → `available by default`, `p99 per region` → `p95 fleet-wide`, `24h of detection` → `72h of confirmed impact`, `blocks merge` → `reported before merge`), dropped commitments, and magnitude shifts across draft revisions or git history (`exit 1` with `--strict`) |
+| **1** | `claims.lock` (`redline` / `spike` + `--offline` / `--sarif`) | Executable Dependency Lockfile for Prose | Pins every numeric figure and verbatim quote to SHA-256 primary-source line spans; tracks explicit `coverage` denominators and separates core `evidence_state` (`VERIFIED`, `STALE`, `UNVERIFIABLE` — never struck through) from declarative predicate verdicts (`FALSIFIED`) and downstream `recall` dispositions (`SHIP`, `HOLD`, `HALT`) |
+| **2** | `diff --before/--after` & `diff --git` (`--sarif`) | Silent-Walkback & Regression Gate | Detects undisclosed modal softening (`shall`/`must` → `may`, `enabled by default` → `available by default`, `p99 per region` → `p95 fleet-wide`, `24h of detection` → `72h of confirmed impact`, `blocks merge` → `reported before merge`), defined-term walkbacks (`EFFECTIVE_CHANGE_VIA_DEFINITION`), dropped commitments, and magnitude shifts across draft revisions or git history (`exit 1` with `--strict`) |
 | **3** | `falsifier.py` + `FlipDistance` + `reconcile --falsifier-spec` (`check-falsifiers` leads) | Automated Circuit-Breaker & Restraint Watchdog | Screens lexical leads (`CLEAR`/`WATCH`/`TRIGGER_CANDIDATE`) and evaluates exact `Decimal` predicates against SHA-256 evidence; abstains at `0` LLM tokens (`NO_NEW_EDITION_HELD`) on typos, noise, and unrelated dockets |
 | **4** | `reconcile` + `SealedConcession` + `recall` (`eb:pin`) | Incident Retraction & Downstream Recall Cascade | Distinguishes `CHANGED_MIND` vs. `ORIGINAL_ERROR` (`exit 3`), pairs with `0`-token `SealedConcession` evaluation, emits fail-closed `warrant.json` on missing filings (`exit 4`), and halts pinned downstream docs |
 | **5** | `external_publishing = false` + `KILL_SWITCH` + Budget Lock | Intentional Human Release Gate & Hard Kill Boundary | Strict/modern galleys render offline with `CSP: script-src 'none'` (frozen archival Flagship #6 HTML preserved byte-exact); mid-flight socket `SHUT_RDWR` aborts `<500ms` (`exit 130`); `fcntl.flock` spend cap halts at `exit 42` |
@@ -215,7 +220,7 @@ These are early runs on synthetic corpora. Rubric scores are self-scored.
 ## Complete CLI Reference (`$0.00` Offline & Optional Networked)
 
 <details>
-<summary>Expand full 28-command CLI reference (all offline `$0.00` workflows + optional networked commands)</summary>
+<summary>Expand full 30-command CLI reference (all offline `$0.00` workflows + optional networked commands)</summary>
 
 ### Offline CLI Workflows (`$0.00`, Zero API Keys)
 
@@ -275,12 +280,12 @@ python3 -m frontier eval --json
 bash scripts/run_demo.sh
 ```
 
-### Full Subcommand Index (28 Commands)
+### Full Subcommand Index (30 Commands)
 
 | Stage | Subcommands |
 | --- | --- |
-| **Judge & Verification** | `proof`, `redteam`, `gauntlet`, `doctor`, `eval`, `verify-packet`, `verify-audit`, `verify-dissent` |
-| **Lock, Audit & Diff** | `redline`, `spike`, `diff`, `socratic` |
+| **Judge & Verification** | `proof`, `verify`, `redteam`, `gauntlet`, `doctor`, `eval`, `verify-packet`, `verify-audit`, `verify-dissent` |
+| **Lock, Audit & Diff** | `redline` (`spike` alias), `diff`, `socratic` |
 | **Watch, Reconcile & Recall** | `check-falsifiers`, `reconcile`, `recall`, `release-variant`, `lessons` (`status`/`verify`/`retire`), `memory-status` |
 | **Draft, Gather & Publish** | `run`, `ask`, `dissent`, `gather`, `desk-run`, `publish` |
 | **Safety & Ops Controls** | `trap-run`, `monitor`, `status`, `kill`, `resume`, `budget` (`settle`) |

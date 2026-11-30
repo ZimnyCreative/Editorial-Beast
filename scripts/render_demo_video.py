@@ -1278,32 +1278,33 @@ def build_frames(metrics: dict) -> list[VideoFrame]:
             "slug": "26_walkback_shield",
             "act": "ACT 6 · DAILY WORKFLOW",
             "dur": 5.5,
-            "kicker": "SILENT-WALKBACK SHIELD · `frontier diff --git`",
-            "headline": "Catch Quiet Obligation Softening Before Merge or Renewal",
+            "kicker": "DAY-1 PRACTITIONER SHIELD · `--offline diff --sarif`",
+            "headline": "Catch Silent Walkbacks & Defined-Term Dilution Before Merge",
             "accent": "#D97706",
-            "footer": "Bring any Markdown, YAML, TOML, SQL, or log draft · Zero API keys · `--strict` exits 1",
-            "left_title": "UNDISCLOSED WALKBACK DETECTOR (`diff --git`)",
+            "footer": "Irrevocable sys.addaudithook --offline · Redacted SARIF 2.1.0 · B&W Coverage Banner · exit 1",
+            "left_title": "WALKBACK & DEFINED-TERM SHIELD (`--offline diff --sarif`)",
             "left_lines": (
-                "$ python3 -m frontier diff --git main~1..HEAD SLA.md --strict --html out.html",
+                "$ python3 -m frontier --offline diff --before v1_dpa.md --after v2_dpa.md \\",
+                "    --sarif dpa.sarif --html walkback.html --strict",
                 "",
-                "Detected Silent Obligation Walkbacks:",
+                "Detected Silent Obligation & Defined-Term Walkbacks:",
                 "  [WALKBACK] 'shall notify'          -> 'may notify'",
                 "  [WALKBACK] 'within 24h of detect'  -> 'within 72h of confirmed impact'",
                 "  [WALKBACK] 'p99 per region'        -> 'p95 fleet-wide'",
-                "  [WALKBACK] 'enabled by default'    -> 'available by default'",
-                "  [WALKBACK] 'blocks merge'          -> 'reported before merge'",
+                "  [DEF-TERM] 'Customer Data' narrowed -> flags unchanged 'never train' clause",
+                "  [SARIF]    Redacted-by-default SARIF 2.1.0 (0 prose leak) + B&W Coverage Strip",
                 "",
-                "-> Emits zero-JS HTML Walkback Matrix (CSP: script-src 'none') · exit 1",
+                "-> examples/dpa_defined_term_walkback/ · CSP script-src 'none' · exit 1",
             ),
-            "right_title": "DAILY-WORK TRUTH FIREWALL",
+            "right_title": "DAY-1 TRUTH FIREWALL ($0.00 · 0 KEYS)",
             "right_theme": "slate",
             "right_html": """
-              <div class="badge badge-amber">EXIT 1 WITH --strict · CI &amp; LEGAL READY</div>
+              <div class="badge badge-amber">EXIT 1 WITH --strict · REDACTED SARIF 2.1.0</div>
               <div class="card-block">
                 <div class="card-h">Who Runs This Monday Morning?</div>
-                <div class="concession-row"><span class="tag tag-sky">SRE / Eng</span><span>Check <code>SLO.md</code> &amp; postmortems against <code>incident.log</code></span></div>
-                <div class="concession-row"><span class="tag tag-amber">Sec / Legal</span><span>Catch quiet vendor DPA &amp; breach-notice walkbacks</span></div>
-                <div class="concession-row"><span class="tag tag-ok">Research</span><span>Audit AI Deep Research memos against primary receipts</span></div>
+                <div class="concession-row"><span class="tag tag-sky">SRE / Eng</span><span><code>--offline diff --git</code> on <code>SLO.md</code> &amp; postmortems</span></div>
+                <div class="concession-row"><span class="tag tag-amber">Sec / Legal</span><span>Catch DPA defined-term &amp; breach-notice walkbacks</span></div>
+                <div class="concession-row"><span class="tag tag-ok">Research</span><span>Audit AI drafts via <code>--offline spike --sarif</code></span></div>
               </div>
             """,
         },

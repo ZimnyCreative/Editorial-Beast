@@ -26,7 +26,7 @@ from frontier.safety.audit import redact_secrets
 SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
 SARIF_VERSION = "2.1.0"
 TOOL_NAME = "Editorial Beast"
-TOOL_INFORMATION_URI = "https://github.com/zimny/frontier-writer"
+TOOL_INFORMATION_URI = "https://github.com/ZimnyCreative/Editorial-Beast"
 
 _REDACTION_HINT = "excerpt redacted; pass --sarif-include-excerpts for local unredacted output"
 
@@ -162,6 +162,16 @@ def _positive_line(value: object) -> int | None:
     if isinstance(value, int) and value >= 1:
         return value
     return None
+
+
+def _safe_coverage_summary(value: object) -> dict[str, bool | int | float] | None:
+    if not isinstance(value, dict):
+        return None
+    out: dict[str, bool | int | float] = {}
+    for k, v in value.items():
+        if isinstance(v, (bool, int, float)):
+            out[str(k)] = v
+    return out or None
 
 
 def normalize_artifact_uri(path_or_name: str | Path | None, *, fallback: str = "document") -> str:
@@ -401,6 +411,9 @@ def build_diff_sarif(
     }
     if report.get("git_range"):
         run_props["git_range"] = str(report["git_range"])
+    safe_cov = _safe_coverage_summary(report.get("coverage"))
+    if safe_cov is not None:
+        run_props["coverage"] = safe_cov
     return _assemble_sarif_document(results=results, rule_levels=rule_levels, run_properties=run_props)
 
 
@@ -491,6 +504,9 @@ def build_redline_sarif(
         run_props["tier"] = tier
     if lock_seal:
         run_props["lock_seal_sha256"] = lock_seal
+    safe_cov = _safe_coverage_summary(report.get("coverage"))
+    if safe_cov is not None:
+        run_props["coverage"] = safe_cov
     return _assemble_sarif_document(results=results, rule_levels=rule_levels, run_properties=run_props)
 
 
@@ -570,6 +586,9 @@ def build_recheck_sarif(
     }
     if lock_seal:
         run_props["lock_seal_sha256"] = lock_seal
+    safe_cov = _safe_coverage_summary(report.get("coverage"))
+    if safe_cov is not None:
+        run_props["coverage"] = safe_cov
     return _assemble_sarif_document(results=results, rule_levels=rule_levels, run_properties=run_props)
 
 

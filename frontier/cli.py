@@ -588,6 +588,11 @@ def _parser():
     redline.add_argument("--lessons-file", type=Path, default=None, help="Hash-chained editorial_lessons.jsonl to read back")
     redline.add_argument("--record-lessons", action="store_true", help="Append detected defect classes to --lessons-file")
     redline.add_argument("--check-arithmetic", action="store_true", help="Run the draft arithmetic check (on for `spike`)")
+    redline.add_argument(
+        "--check-universal-negatives",
+        action="store_true",
+        help="Promote UNIVERSAL_NEGATIVE_UNVERIFIABLE advisories into findings",
+    )
     redline.add_argument("--frame", choices=("editorial", "decision"), default="editorial", help="Document frame")
     redline.add_argument("--json", action="store_true")
 
@@ -1432,6 +1437,7 @@ def _redline(args) -> int:
                 ("--lessons-file", args.lessons_file is not None),
                 ("--record-lessons", args.record_lessons),
                 ("--check-arithmetic", args.check_arithmetic),
+                ("--check-universal-negatives", args.check_universal_negatives),
             )
             if present
         ]
@@ -1543,6 +1549,8 @@ def _redline(args) -> int:
     native_arith = "check_arithmetic" in supported
     if want_arith and native_arith:
         kwargs["check_arithmetic"] = True
+    if args.check_universal_negatives and "flag_universal_negatives" in supported:
+        kwargs["flag_universal_negatives"] = True
 
     def audit_draft(draft_path: Path) -> dict:
         report = run_redline(draft_path, **kwargs)

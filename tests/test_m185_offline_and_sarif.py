@@ -332,7 +332,7 @@ raise SystemExit(cli.main(["--offline", "diff", "--before", {str(v1)!r}, "--afte
         self.assertNotIn("Traceback", proc.stderr)
 
     def test_cli_offline_proof_passes_6_of_6(self) -> None:
-        proc = _run_frontier("--offline", "proof", "--json")
+        proc = _run_frontier("--offline", "proof", "--budget-sec", "30", "--json")
         self.assertEqual(proc.returncode, 0, msg=f"stdout={proc.stdout}\nstderr={proc.stderr}")
         report = json.loads(proc.stdout)
         self.assertTrue(report["ok"])
@@ -774,6 +774,74 @@ class TestSarifExport(unittest.TestCase):
         self.assertEqual(adv_run["results"][0]["ruleId"], "UNIVERSAL_NEGATIVE_UNVERIFIABLE")
         self.assertEqual(adv_run["results"][0]["level"], "note")
         self.assertTrue(adv_run["results"][0]["properties"]["advisory"])
+        self.assertEqual(
+            adv_run["tool"]["driver"]["informationUri"],
+            "https://github.com/ZimnyCreative/Editorial-Beast",
+        )
+
+    def test_cross_slice_offline_dpa_diff_and_universal_negatives_cli_sarif(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="frontier-m185-xslice-") as tmp:
+            td = Path(tmp)
+            dpa_sarif = td / "dpa.sarif"
+            proc = _run_frontier(
+                "--offline",
+                "diff",
+                "--before",
+                "examples/dpa_defined_term_walkback/v1_dpa.md",
+                "--after",
+                "examples/dpa_defined_term_walkback/v2_dpa.md",
+                "--sarif",
+                str(dpa_sarif),
+                "--strict",
+                "--json",
+            )
+            self.assertEqual(proc.returncode, 1, msg=proc.stderr)
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["silent_issue_count"], 3)
+            self.assertTrue(payload["coverage"]["coverage_complete"])
+
+            sarif_doc = json.loads(dpa_sarif.read_text(encoding="utf-8"))
+            raw_sarif = json.dumps(sarif_doc)
+            self.assertNotIn("Customer Data", raw_sarif)
+            self.assertNotIn("API prompts", raw_sarif)
+            run = _assert_valid_sarif_structure(self, sarif_doc)
+            self.assertEqual(
+                run["tool"]["driver"]["informationUri"],
+                "https://github.com/ZimnyCreative/Editorial-Beast",
+            )
+            self.assertEqual(len(run["results"]), 3)
+            self.assertTrue(all(r["ruleId"] == "EFFECTIVE_CHANGE_VIA_DEFINITION" for r in run["results"]))
+            self.assertEqual(run["properties"]["coverage"]["defined_terms_changed"], 1)
+
+            receipts = td / "receipts"
+            receipts.mkdir()
+            (receipts / "filing.txt").write_text("Quarterly uptime reached 99.95% in Q3.\n", encoding="utf-8")
+            draft = td / "draft.md"
+            draft.write_text(
+                "SECRET_CANARY_CORP never issued a waiver and found zero instances of non-compliance.\n",
+                encoding="utf-8",
+            )
+            redline_sarif = td / "redline.sarif"
+            rproc = _run_frontier(
+                "--offline",
+                "redline",
+                str(draft),
+                "--receipts",
+                str(receipts),
+                "--check-universal-negatives",
+                "--sarif",
+                str(redline_sarif),
+                "--strict",
+                "--json",
+            )
+            self.assertEqual(rproc.returncode, 1, msg=rproc.stderr)
+            rpayload = json.loads(rproc.stdout)
+            self.assertTrue(any(f["kind"] == "UNIVERSAL_NEGATIVE_UNVERIFIABLE" for f in rpayload["findings"]))
+            rsarif = json.loads(redline_sarif.read_text(encoding="utf-8"))
+            self.assertNotIn("SECRET_CANARY_CORP", json.dumps(rsarif))
+            rrun = _assert_valid_sarif_structure(self, rsarif)
+            self.assertTrue(any(r["ruleId"] == "UNIVERSAL_NEGATIVE_UNVERIFIABLE" for r in rrun["results"]))
+            self.assertIn("coverage", rrun["properties"])
 
 
 if __name__ == "__main__":

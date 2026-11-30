@@ -125,7 +125,7 @@ class ReadmeAndFreshnessWS4Tests(unittest.TestCase):
             "examples/sre_slo_breach/",
             "Friday, December 4, 2026 at `13:30 UTC`",
             "<details>",
-            "Full Subcommand Index (28 Commands)",
+            "Full Subcommand Index (30 Commands)",
             "</details>",
         ):
             self.assertIn(needle, text, f"README missing required WS-4 section/element: {needle}")

@@ -1528,11 +1528,12 @@ def _assert_git_repo_root(repo_dir: Path, op_kill: KillSwitch) -> None:
 def _external_temp_root(*forbidden_roots: Path | None) -> str:
     """Choose a temporary directory strictly outside ``forbidden_roots``; fail closed if none is writable."""
     blocked = [p.resolve() for p in forbidden_roots if p is not None]
-    candidates = [
-        Path(tempfile.gettempdir()),
-        Path("/tmp"),
-        Path("/var/tmp"),
-    ]
+    candidates: list[Path] = []
+    try:
+        candidates.append(Path(tempfile.gettempdir()))
+    except OSError:
+        pass
+    candidates.extend((Path("/tmp"), Path("/var/tmp")))
     for cand in candidates:
         try:
             resolved = cand.resolve(strict=True)

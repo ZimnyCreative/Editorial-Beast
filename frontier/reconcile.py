@@ -522,7 +522,11 @@ def _stage_intake(
     for item in (*feed_files, *challenge_files):
         item["staged_rel"] = place(item["rel_path"], item["origin"], item["bytes"])
     for rel_path in skipped_feed:
-        place(rel_path, "feed", b"")
+        target_path = assert_path_within(Path(rel_path), stage_root)
+        if target_path.is_dir():
+            place(f"{rel_path}/__withheld_dir_{uuid4().hex[:8]}.txt", "feed", b"")
+        else:
+            place(rel_path, "feed", b"")
 
 
 # --- Typed predicate evidence ---
@@ -2785,6 +2789,14 @@ def run_reconcile(
         for row in unresolved
     ]
     checked_feed_rels = {item["rel_path"] for item in admitted if item["origin"] == "feed"}
+    # An in-feed SOURCE_MANIFEST.sha256 is skipped by corpus text ingestion (.sha256), so validate it directly.
+    in_feed_manifest = next((item for item in feed_files if item["rel_path"] == _MANIFEST_NAME), None)
+    if in_feed_manifest is not None and not (captured_manifests is not None and captured_manifests.conflict):
+        try:
+            _parse_manifest_bytes(in_feed_manifest["bytes"])
+            checked_feed_rels.add(_MANIFEST_NAME)
+        except ValueError:
+            pass
     checked_feed_dirs = set(feed_intake_meta["dirs"])
     reg_failed_rels = feed_intake_meta["reg_failed"]
     dir_failed_rels = feed_intake_meta["dir_failed"]

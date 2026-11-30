@@ -1514,6 +1514,106 @@ class CsvBinaryReconcileAndExitCodeTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "No writable temporary directory"):
                     cli_mod._external_temp_root(root)
 
+    def test_g6_r7_regressions_challenge_dir_collision_infeed_manifest_and_cold_tempdir(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="eb-ws1-g6r7-") as tmp:
+            root = Path(tmp)
+            receipts = root / "receipts"
+            receipts.mkdir()
+            filing = (
+                "Published: 2026-10-01T12:00:00Z\n"
+                "The agency reported 420 inspected sites across 14 districts in October.\n"
+            )
+            (receipts / "01_filing.txt").write_text(filing, encoding="utf-8")
+            draft = root / "draft.md"
+            draft.write_text(
+                "The agency reported 420 inspected sites across 14 districts in October [S001].\n",
+                encoding="utf-8",
+            )
+            lock_path = root / "draft.claims.lock"
+            state_dir = root / "state"
+            run_redline(draft, receipts_dir=receipts, lock_path=lock_path, killswitch=KillSwitch(state_dir, root))
+
+            feed = root / "feed"
+            (feed / "batch").mkdir(parents=True)
+            (feed / "01_filing.txt").write_text(filing, encoding="utf-8")
+            (feed / "batch" / "extra.txt").write_text(filing, encoding="utf-8")
+            challenge = root / "challenge"
+            (challenge / "batch").mkdir(parents=True)
+            (challenge / "batch" / "note.txt").write_text(
+                "Published: 2026-10-02T00:00:00Z\nChallenge note.\n", encoding="utf-8",
+            )
+            out_report = root / "reconcile.json"
+            warrant_out = root / "warrant.json"
+
+            # Baseline HELD at exit 0.
+            code0, _, err0 = _run_cli([
+                "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                "--challenge", str(challenge), "--out", str(out_report),
+                "--warrant-out", str(warrant_out), "--state-dir", str(state_dir), "--json",
+            ])
+            self.assertEqual(code0, 0, err0)
+
+            # (1) Timeout opening feed/batch while challenge/batch exists must NOT crash with FileExistsError!
+            real_dir_fd = reconcile_mod.directory_fd
+
+            def _timeout_feed_batch(path, *a, **kw):
+                if Path(path) == feed / "batch":
+                    raise TimeoutError(errno.ETIMEDOUT, "batch open timed out")
+                return real_dir_fd(path, *a, **kw)
+
+            with mock.patch.object(reconcile_mod, "directory_fd", side_effect=_timeout_feed_batch):
+                code1, out1, err1 = _run_cli([
+                    "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                    "--challenge", str(challenge), "--out", str(out_report),
+                    "--warrant-out", str(warrant_out), "--state-dir", str(state_dir), "--json",
+                ])
+            self.assertEqual(code1, 4, err1)
+            self.assertEqual(json.loads(out1)["disposition"], "UNDER_REVIEW")
+            self.assertEqual(json.loads(out_report.read_text(encoding="utf-8"))["disposition"], "UNDER_REVIEW")
+            self.assertTrue(warrant_out.is_file())
+
+            # Clean retry lifts cleanly.
+            code_ok, out_ok, _ = _run_cli([
+                "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                "--challenge", str(challenge), "--out", str(out_report),
+                "--warrant-out", str(warrant_out), "--state-dir", str(state_dir), "--json",
+            ])
+            self.assertEqual(code_ok, 0)
+            self.assertTrue(json.loads(out_ok)["warrant_lifted"])
+
+            # (2) Read timeout on in-feed SOURCE_MANIFEST.sha256 lifts cleanly once valid manifest is restored.
+            in_manifest = feed / reconcile_mod._MANIFEST_NAME
+            in_manifest.write_text("# valid in-feed manifest\n", encoding="utf-8")
+            real_open = reconcile_mod.open_regular_at
+
+            def _timeout_in_manifest(fd, name, flags, *a, **kw):
+                if name == reconcile_mod._MANIFEST_NAME:
+                    raise TimeoutError("in-feed manifest read timed out")
+                return real_open(fd, name, flags, *a, **kw)
+
+            with mock.patch.object(reconcile_mod, "open_regular_at", side_effect=_timeout_in_manifest):
+                code_m1, out_m1, _ = _run_cli([
+                    "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                    "--state-dir", str(state_dir), "--json",
+                ])
+            self.assertEqual(code_m1, 4)
+            m1_ids = [b["id"] for b in json.loads(out_m1)["warrant"]["blockers"]]
+            self.assertTrue(any(bid.endswith(f":file:{reconcile_mod._MANIFEST_NAME}") for bid in m1_ids), m1_ids)
+            code_m2, out_m2, _ = _run_cli([
+                "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                "--state-dir", str(state_dir), "--json",
+            ])
+            self.assertEqual(code_m2, 0)
+            self.assertTrue(json.loads(out_m2)["warrant_lifted"])
+
+            # (3) Cold tempfile.gettempdir() FileNotFoundError still maps cleanly to ValueError in _external_temp_root.
+            with (
+                mock.patch.object(cli_mod.tempfile, "gettempdir", side_effect=FileNotFoundError("no tempdir")),
+                mock.patch.object(cli_mod.os, "access", return_value=False),
+            ):
+                with self.assertRaisesRegex(ValueError, "No writable temporary directory"):
+                    cli_mod._external_temp_root(root)
+
 
 if __name__ == "__main__":
     unittest.main()

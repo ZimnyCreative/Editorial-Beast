@@ -663,5 +663,194 @@ class TestQuantUnitSectet(unittest.TestCase):
             self.assertIn("never coerced to 0", recheck["claims"][0]["detail"])
 
 
+class TestQuantG6Regressions(unittest.TestCase):
+    """Explicit regression tests for every Cross-Lab G6 finding."""
+
+    def test_p1_governing_scale_header_scoping_and_recheck_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            receipts = t / "receipts"
+            receipts.mkdir()
+            (receipts / "multi_table.md").write_text(
+                "# Table 1: Cloud Segment ($ in millions)\n\n"
+                "Cloud segment revenue totaled 31 in Q3 2026.\n\n"
+                "# Table 2: Retail Segment ($ in billions)\n\n"
+                "Retail segment revenue totaled 5 in Q3 2026.\n",
+                encoding="utf-8",
+            )
+            # Cloud row 31 under ($ in millions) MUST NOT verify $31B using Table 2's billions header
+            bad_draft = t / "bad.md"
+            bad_draft.write_text("Cloud segment revenue totaled $31B in Q3 2026 [S001].\n", encoding="utf-8")
+            bad_rep = run_redline(bad_draft, receipts_dir=receipts, strict=True)
+            self.assertFalse(bad_rep["ok"])
+            self.assertIn("NUMERIC_DRIFT", [f["kind"] for f in bad_rep["findings"]])
+
+            # Payroll table (in thousands): unchanged 31 locks as 31000 and rechecks HELD (not MAGNITUDE_DRIFT)
+            pay_dir = t / "payrolls"
+            pay_dir.mkdir()
+            (pay_dir / "bls.md").write_text(
+                "# Table A: Payroll Gains (in thousands)\n\n"
+                "Manufacturing payrolls gained 31 in October 2026.\n",
+                encoding="utf-8",
+            )
+            pay_draft = t / "pay_draft.md"
+            pay_draft.write_text("Manufacturing payrolls gained 31,000 in October 2026 [S001].\n", encoding="utf-8")
+            lock_path = t / "pay.claims.lock"
+            pay_rep = run_redline(pay_draft, receipts_dir=pay_dir, lock_path=lock_path, strict=True)
+            self.assertTrue(pay_rep["ok"], pay_rep["findings"])
+            recheck = run_recheck(lock_path, pay_dir)
+            self.assertTrue(recheck["ok"], recheck["stale_claims"])
+            self.assertEqual(recheck["held_count"], 1)
+
+    def test_p1_scaled_accounting_loss_seals_scaled_signed_value_and_rechecks_held(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            receipts = t / "receipts"
+            receipts.mkdir()
+            (receipts / "income.md").write_text(
+                "# Consolidated Income Statement ($ in millions)\n\n"
+                "Retail division operating income was (42.5) during Q3 2026.\n",
+                encoding="utf-8",
+            )
+            draft = t / "draft.md"
+            draft.write_text(
+                "Retail division operating loss was $42.5M during Q3 2026 [S001].\n",
+                encoding="utf-8",
+            )
+            lock_path = t / "loss.claims.lock"
+            rep = run_redline(draft, receipts_dir=receipts, lock_path=lock_path, strict=True)
+            self.assertTrue(rep["ok"], rep["findings"])
+            lock_doc = json.loads(lock_path.read_text(encoding="utf-8"))
+            self.assertEqual(Decimal(lock_doc["claims"][0]["signed_value"]), Decimal("-42500000"))
+            self.assertEqual(lock_doc["claims"][0]["sign"], -1)
+            recheck = run_recheck(lock_path, receipts)
+            self.assertTrue(recheck["ok"], recheck["stale_claims"])
+            self.assertEqual(recheck["held_count"], 1)
+
+    def test_p1_unrelated_zero_cannot_verify_suppressed_metric_and_bare_na_caught(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            receipts = t / "receipts"
+            receipts.mkdir()
+            (receipts / "mixed.md").write_text(
+                "Alpine County semiconductor employment was (D), while mining employment recorded 0 jobs in October 2026.\n"
+                "Alpine County aerospace employment was reported as NA in October 2026.\n",
+                encoding="utf-8",
+            )
+            draft_semi = t / "semi.md"
+            draft_semi.write_text(
+                "Alpine County semiconductor employment was 0 jobs in October 2026 [S001].\n",
+                encoding="utf-8",
+            )
+            rep_semi = run_redline(draft_semi, receipts_dir=receipts, strict=True)
+            self.assertFalse(rep_semi["ok"])
+            self.assertIn("SUPPRESSED_VALUE_AS_ZERO", [f["kind"] for f in rep_semi["findings"]])
+            self.assertEqual(rep_semi["locked_claims_count"], 0)
+
+            draft_aero = t / "aero.md"
+            draft_aero.write_text(
+                "Alpine County aerospace employment was 0 jobs in October 2026 [S001].\n",
+                encoding="utf-8",
+            )
+            rep_aero = run_redline(draft_aero, receipts_dir=receipts, strict=True)
+            self.assertFalse(rep_aero["ok"])
+            self.assertIn("SUPPRESSED_VALUE_AS_ZERO", [f["kind"] for f in rep_aero["findings"]])
+
+    def test_p1_sre_renewal_brief_pins_c003_and_halts_on_c003_only_revision(self) -> None:
+        import shutil
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            feed = t / "feed"
+            shutil.copytree(SRE_ROOT / "telemetry_quiet", feed)
+            snap = feed / "prometheus_slo_snapshot.json"
+            data = json.loads(snap.read_text(encoding="utf-8"))
+            data["slo_p99_target_ms"] = 160
+            data["revision"] = (
+                "Regional checkout pods p99 latency objective was revised from 180 ms to 160 ms "
+                "across the November 28 observation window."
+            )
+            snap.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+            rec = run_reconcile(
+                lock_path=SRE_ROOT / "draft.claims.lock",
+                feed_dir=feed,
+                falsifier_spec_path=SRE_ROOT / "falsifier.json",
+                evidence_json_path=SRE_ROOT / "evidence_quiet.json",
+                as_of_utc="2026-11-28T14:00:00Z",
+                now_utc="2026-11-29T18:05:00Z",
+                out_path=t / "reconcile.json",
+                state_dir=t / "state",
+            )
+            self.assertEqual(rec["disposition"], "REVISED")
+            recall = run_recall(
+                reconcile_path=t / "reconcile.json",
+                lock_path=SRE_ROOT / "draft.claims.lock",
+                scan_dir=SRE_ROOT / "downstream",
+                manifest_path=t / "recall.json",
+                state_dir=t / "state",
+            )
+            statuses = {row["rel_path"]: row["status"] for row in recall["files"]}
+            self.assertEqual(statuses["customer_renewal_brief.md"], "HALT")
+            self.assertEqual(statuses["runbook.md"], "SHIP")
+
+    def test_p1_linear_time_on_adversarial_whitespace_inputs(self) -> None:
+        import time
+
+        evil = "(" + " " * 5000 + "in" + " " * 5000 + "millions!"
+        t0 = time.monotonic()
+        self.assertEqual(detect_table_scale_headers(evil), [])
+        with self.assertRaises(ValueError):
+            parse_accounting_decimal("(" + " " * 500 + "$123!")
+        self.assertLess(time.monotonic() - t0, 0.2)
+
+    def test_p2_parenthetical_measurement_not_negative(self) -> None:
+        nums = extract_numbers("Transfer time improved (5.0 ms) during testing.")
+        self.assertEqual(len(nums), 1)
+        self.assertEqual(nums[0].value, Decimal("5.0"))
+        self.assertEqual(nums[0].unit, "ms")
+        self.assertEqual(nums[0].sign, 1)
+
+    def test_p2_rate_lint_clause_isolation_zero_baseline_and_exact_boundary(self) -> None:
+        # Cross-clause unrelated metric must NOT trigger false positive
+        unrelated = "Default rates moved from 4% to 5%, while revenue grew 10%."
+        self.assertEqual(lint_quant_units(unrelated), [])
+
+        # Undefined relative % from 0% baseline MUST be flagged
+        zero_base = "Utilization rose by 42% from 0% to 5%."
+        self.assertEqual([f.code for f in lint_quant_units(zero_base)], [BPS_PP_RELATIVE_PCT_CONFLATION])
+
+        # Exact Decimal boundary: 100.500000000000000000000000000000000001 bps > 100 + 0.5 MUST fail
+        boundary = check_rate_delta_units(
+            before_pct="1.00",
+            after_pct="2.00",
+            claimed_change="100.500000000000000000000000000000000001",
+            claimed_unit="bps",
+        )
+        self.assertEqual([f.code for f in boundary], [BPS_PP_RELATIVE_PCT_CONFLATION])
+
+    def test_p2_power_energy_same_dim_drift_and_local_dual_exemption(self) -> None:
+        # Same sentence has valid dual spec 20 MW / 40 MWh AND separate 1 GWh nameplate-capacity error
+        mixed = "The battery is rated 20 MW / 40 MWh and the adjacent turbine has a nameplate capacity of 1 GWh."
+        self.assertEqual([f.code for f in lint_quant_units(mixed)], [POWER_ENERGY_UNIT_MISMATCH])
+
+        # Cited 3 MWh vs 2,500 kWh (2.5 MWh) MUST trigger NUMERIC_DRIFT
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            receipts = t / "receipts"
+            receipts.mkdir()
+            (receipts / "grid.md").write_text(
+                "The substation battery delivered 2,500 kWh during the evening peak.\n",
+                encoding="utf-8",
+            )
+            draft = t / "draft.md"
+            draft.write_text(
+                "The substation battery delivered 3 MWh during the evening peak [S001].\n",
+                encoding="utf-8",
+            )
+            rep = run_redline(draft, receipts_dir=receipts, strict=True)
+            self.assertFalse(rep["ok"])
+            self.assertIn("NUMERIC_DRIFT", [f["kind"] for f in rep["findings"]])
+
+
 if __name__ == "__main__":
     unittest.main()

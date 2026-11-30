@@ -918,24 +918,22 @@ _ENERGY_UNIT_FACTORS: dict[str, tuple[str, Decimal]] = {
 }
 
 _QUANT_DEC_RE = r"(?:\d(?:[\d,_]{0,20}\d)?(?:\.\d{1,12})?|\.\d{1,12})"
-_ACCOUNTING_CELL_RE = re.compile(
-    r"^(?P<open>\()?"
-    r"\s*(?P<sign>[+\-−])?\s*(?P<cur1>\$)?\s*"
-    r"(?P<open2>\()?\s*(?P<sign2>[+\-−])?\s*(?P<cur2>\$)?\s*"
-    r"(?P<num>" + _QUANT_DEC_RE + r")"
-    r"(?:\s*(?P<suffix>%|(?i:percent|percentage\s+points?|basis\s+points?|bps|pp|"
+_ACCOUNTING_BODY_RE = re.compile(
+    r"^(?P<num>" + _QUANT_DEC_RE + r")"
+    r"(?:[ \t]{0,4}(?P<suffix>%|(?i:percent|percentage[ \t]+points?|basis[ \t]+points?|bps|pp|"
     r"thousand|million|billion|trillion|"
     r"kWh|MWh|GWh|TWh|Wh|kW|MW|GW|TW|"
-    r"kilowatt[-\s]+hours?|megawatt[-\s]+hours?|gigawatt[-\s]+hours?|terawatt[-\s]+hours?|watt[-\s]+hours?|"
-    r"kilowatts?|megawatts?|gigawatts?|terawatts?|watts?)|[kKMBTm]))?"
-    r"\s*(?P<close>\))?$"
+    r"kilowatt[- ]hours?|megawatt[- ]hours?|gigawatt[- ]hours?|terawatt[- ]hours?|watt[- ]hours?|"
+    r"kilowatts?|megawatts?|gigawatts?|terawatts?|watts?)|[kKMBTm]))?$"
 )
 
-_TABLE_SCALE_HEADER_RE = re.compile(
-    r"\(\s*(?:(?P<cur1>\$|usd|dollars?)\s*)?(?:in\s+)?(?P<scale1>thousands?|millions?|billions?|trillions?|000s)\s*(?:of\s+(?P<cur2>dollars?))?\s*\)"
-    r"|\(\s*(?P<cur3>\$)\s*(?:in\s+)?(?P<scale2>K|M|B|T|000s?)\s*\)",
+_PAREN_SPAN_RE = re.compile(r"\([^()\r\n]{1,64}\)")
+_TABLE_SCALE_INNER_RE = re.compile(
+    r"^(?:(?P<cur1>\$|usd|dollars?) )?(?:in )?(?P<scale1>thousands?|millions?|billions?|trillions?|000s)(?: of (?P<cur2>dollars?))?$"
+    r"|^(?P<cur3>\$)(?: in)? ?(?P<scale2>K|M|B|T|000s?)$",
     re.I,
 )
+_RATE_CLAUSE_SPLIT_RE = re.compile(r";|\b(?:while|whereas|but)\b", re.I)
 
 _PCT_TRANSITION_RE = re.compile(
     r"(?:from\s+)?(?<![A-Za-z0-9.])(?P<n1>[+\-−]?" + _QUANT_DEC_RE + r")\s*(?:%|percent\b)"
@@ -1092,25 +1090,44 @@ def parse_accounting_decimal(
     raw = value.strip()
     if is_suppressed_value(raw):
         raise ValueError(f"{field}: suppressed or missing token {value!r} is UNVERIFIABLE and cannot be coerced to 0")
-    match = _ACCOUNTING_CELL_RE.fullmatch(raw)
+    if len(raw) > 80:
+        raise ValueError(f"{field}: numeric string too long: {value!r}")
+
+    # Single-pass linear prefix/parenthesis peel (zero regex backtracking).
+    work = raw
+    has_parens = False
+    currency = ""
+    sign_str = ""
+    if work.startswith("$"):
+        currency = "$"
+        work = work[1:].lstrip()
+    if work.startswith("(") or work.endswith(")"):
+        if not (work.startswith("(") and work.endswith(")")):
+            raise ValueError(f"{field}: unbalanced parentheses in {value!r}")
+        if not allow_parenthetical:
+            raise ValueError(f"{field}: parenthetical negative not allowed: {value!r}")
+        has_parens = True
+        work = work[1:-1].strip()
+        if "(" in work or ")" in work:
+            raise ValueError(f"{field}: nested parentheses in {value!r}")
+    if work.startswith(("+", "-", "−")):
+        sign_str = work[0].replace("−", "-")
+        work = work[1:].lstrip()
+    if work.startswith("$"):
+        if currency:
+            raise ValueError(f"{field}: duplicate currency symbol in {value!r}")
+        currency = "$"
+        work = work[1:].lstrip()
+    if work.startswith(("+", "-", "−")):
+        if sign_str:
+            raise ValueError(f"{field}: duplicate sign in {value!r}")
+        sign_str = work[0].replace("−", "-")
+        work = work[1:].lstrip()
+
+    match = _ACCOUNTING_BODY_RE.fullmatch(" ".join(work.split()))
     if match is None:
         raise ValueError(f"{field}: not a valid accounting/quant numeric value: {value!r}")
 
-    has_open = bool(match.group("open") or match.group("open2"))
-    has_close = bool(match.group("close"))
-    if has_open != has_close:
-        raise ValueError(f"{field}: unbalanced parentheses in {value!r}")
-    if match.group("open") and match.group("open2"):
-        raise ValueError(f"{field}: nested parentheses in {value!r}")
-    if has_open and not allow_parenthetical:
-        raise ValueError(f"{field}: parenthetical negative not allowed: {value!r}")
-    if match.group("sign") and match.group("sign2"):
-        raise ValueError(f"{field}: duplicate sign in {value!r}")
-    if match.group("cur1") and match.group("cur2"):
-        raise ValueError(f"{field}: duplicate currency symbol in {value!r}")
-
-    sign_str = (match.group("sign") or match.group("sign2") or "").replace("−", "-")
-    currency = match.group("cur1") or match.group("cur2") or ""
     suffix_raw = (match.group("suffix") or "").strip()
     suffix_low = " ".join(suffix_raw.split()).casefold()
 
@@ -1150,7 +1167,7 @@ def parse_accounting_decimal(
             result = -result.copy_abs()
         elif sign_str == "+":
             result = result.copy_abs()
-        elif has_open and has_close:
+        elif has_parens:
             # Accounting parenthetical negative: (1,250.00) -> -1250.00; ($42.5M) -> -42500000.
             result = -result.copy_abs()
     return result, unit
@@ -1211,7 +1228,11 @@ def detect_table_scale_headers(text: str) -> list[TableScaleHeader]:
         "t": Decimal("1000000000000"),
     }
     for line_no, line in enumerate(text.splitlines(), start=1):
-        for match in _TABLE_SCALE_HEADER_RE.finditer(line):
+        for span_match in _PAREN_SPAN_RE.finditer(line):
+            inner = " ".join(span_match.group(0)[1:-1].split())
+            match = _TABLE_SCALE_INNER_RE.fullmatch(inner)
+            if match is None:
+                continue
             scale_key = (match.group("scale1") or match.group("scale2") or "").strip().casefold()
             mult = scale_map.get(scale_key)
             if mult is None:
@@ -1219,7 +1240,7 @@ def detect_table_scale_headers(text: str) -> list[TableScaleHeader]:
             has_currency = bool(match.group("cur1") or match.group("cur2") or match.group("cur3"))
             headers.append(
                 TableScaleHeader(
-                    raw=match.group(0),
+                    raw=span_match.group(0),
                     multiplier=mult,
                     currency="$" if has_currency else None,
                     line_no=line_no,
@@ -1342,8 +1363,14 @@ def check_rate_delta_units(
             )
         ]
 
+    tol_bps = to_decimal(tolerance_bps, field="tolerance_bps")
+    tol_pp = to_decimal(tolerance_pp, field="tolerance_pp")
+    tol_rel = to_decimal(tolerance_rel_pct, field="tolerance_rel_pct")
+
     if unit == "bps":
-        if abs(claimed - breakdown.delta_bps) > tolerance_bps:
+        with _exact_decimal_context(claimed, breakdown.delta_bps, tol_bps):
+            diff_bps = abs(claimed - breakdown.delta_bps)
+        if diff_bps > tol_bps:
             return [
                 ArithmeticFinding(
                     code=BPS_PP_RELATIVE_PCT_CONFLATION,
@@ -1353,14 +1380,16 @@ def check_rate_delta_units(
                     claimed_delta=claimed,
                     post_delta_value=breakdown.after_pct,
                     required_delta=breakdown.delta_bps,
-                    shortfall=abs(breakdown.delta_bps - claimed),
+                    shortfall=diff_bps,
                     excerpt=excerpt,
                 )
             ]
         return []
 
     if unit == "pp":
-        if abs(claimed - breakdown.delta_pp) > tolerance_pp:
+        with _exact_decimal_context(claimed, breakdown.delta_pp, tol_pp):
+            diff_pp = abs(claimed - breakdown.delta_pp)
+        if diff_pp > tol_pp:
             return [
                 ArithmeticFinding(
                     code=BPS_PP_RELATIVE_PCT_CONFLATION,
@@ -1370,19 +1399,31 @@ def check_rate_delta_units(
                     claimed_delta=claimed,
                     post_delta_value=breakdown.after_pct,
                     required_delta=breakdown.delta_pp,
-                    shortfall=abs(breakdown.delta_pp - claimed),
+                    shortfall=diff_pp,
                     excerpt=excerpt,
                 )
             ]
         return []
 
-    # unit == "%": detect conflation of bps or pp with relative %.
+    # unit == "%": detect conflation of bps or pp with relative % using exact Fraction/Decimal boundaries.
     rel = breakdown.relative_pct
+    rel_frac = (
+        (Fraction(breakdown.delta_pp) * 100) / Fraction(breakdown.before_pct)
+        if breakdown.before_pct != 0
+        else None
+    )
+    claimed_frac = Fraction(claimed)
+    with _exact_decimal_context(claimed, breakdown.delta_bps, breakdown.delta_pp, tol_bps):
+        diff_vs_bps = abs(claimed - breakdown.delta_bps)
+        diff_vs_pp = abs(claimed - breakdown.delta_pp)
+
     if (
         breakdown.delta_bps != 0
-        and abs(claimed - breakdown.delta_bps) <= tolerance_bps
-        and (rel is None or abs(breakdown.delta_bps - rel) > tolerance_rel_pct)
+        and diff_vs_bps <= tol_bps
+        and (rel_frac is None or abs(Fraction(breakdown.delta_bps) - rel_frac) > Fraction(tol_rel))
     ):
+        with _decimal_ctx():
+            shortfall_rel = abs(rel - claimed) if rel is not None else None
         return [
             ArithmeticFinding(
                 code=BPS_PP_RELATIVE_PCT_CONFLATION,
@@ -1395,21 +1436,23 @@ def check_rate_delta_units(
                 claimed_delta=claimed,
                 post_delta_value=breakdown.after_pct,
                 required_delta=rel,
-                shortfall=abs(rel - claimed) if rel is not None else None,
+                shortfall=shortfall_rel,
                 excerpt=excerpt,
             )
         ]
 
     if (
         breakdown.delta_pp != 0
-        and abs(claimed - breakdown.delta_pp) <= Decimal("0.02")
+        and diff_vs_pp <= Decimal("0.02")
         and not explicit_relative
         and (
-            rel is None
-            or abs(breakdown.delta_pp - rel) > Decimal("0.05")
+            rel_frac is None
+            or abs(Fraction(breakdown.delta_pp) - rel_frac) > Fraction(Decimal("0.05"))
             or abs(breakdown.before_pct) >= Decimal("90")
         )
     ):
+        with _decimal_ctx():
+            shortfall_rel = abs(rel - claimed) if rel is not None else None
         return [
             ArithmeticFinding(
                 code=BPS_PP_RELATIVE_PCT_CONFLATION,
@@ -1422,12 +1465,33 @@ def check_rate_delta_units(
                 claimed_delta=claimed,
                 post_delta_value=breakdown.after_pct,
                 required_delta=breakdown.delta_pp,
-                shortfall=abs(rel - claimed) if rel is not None else None,
+                shortfall=shortfall_rel,
                 excerpt=excerpt,
             )
         ]
 
-    if rel is not None and abs(claimed - rel) > tolerance_rel_pct:
+    if rel_frac is None:
+        if breakdown.delta_pp != 0 or claimed != 0:
+            return [
+                ArithmeticFinding(
+                    code=BPS_PP_RELATIVE_PCT_CONFLATION,
+                    severity="HIGH",
+                    message=(
+                        f"Relative percentage change from a 0% baseline is undefined: claimed "
+                        f"{decimal_str(claimed)}%, but {truth_summary}. State percentage points (pp) or bps instead."
+                    ),
+                    baseline_value=breakdown.before_pct,
+                    claimed_delta=claimed,
+                    post_delta_value=breakdown.after_pct,
+                    required_delta=breakdown.delta_pp,
+                    excerpt=excerpt,
+                )
+            ]
+        return []
+
+    if abs(claimed_frac - rel_frac) > Fraction(tol_rel):
+        with _decimal_ctx():
+            shortfall_rel = abs(rel - claimed) if rel is not None else None
         return [
             ArithmeticFinding(
                 code=BPS_PP_RELATIVE_PCT_CONFLATION,
@@ -1440,7 +1504,7 @@ def check_rate_delta_units(
                 claimed_delta=claimed,
                 post_delta_value=breakdown.after_pct,
                 required_delta=rel,
-                shortfall=abs(rel - claimed),
+                shortfall=shortfall_rel,
                 excerpt=excerpt,
             )
         ]
@@ -1461,64 +1525,65 @@ def lint_rate_delta_units(draft_text: str) -> list[ArithmeticFinding]:
          "drop", "decline", "decrease", "fall", "reduction", "slip", "contraction", "narrowing"}
     )
     for sentence in _sentences(draft_text):
-        transitions: list[tuple[Decimal, Decimal, tuple[int, int]]] = []
-        for match in _PCT_TRANSITION_RE.finditer(sentence):
-            try:
-                n1 = to_decimal(match.group("n1"))
-                n2 = to_decimal(match.group("n2"))
-            except ValueError:
-                continue
-            transitions.append((n1, n2, match.span()))
-        if not transitions:
-            continue
-
-        seen_spans: set[tuple[int, int]] = set()
-        candidates: list[tuple[tuple[int, int], Decimal, str, bool]] = []
-        for pat, mode in (
-            (_RATE_VERB_CLAIM_RE, "verb"),
-            (_RATE_NOUN_CLAIM_RE, "noun"),
-            (_RATE_SIGNED_APPOSITIVE_RE, "appositive"),
-        ):
-            for match in pat.finditer(sentence):
-                val_span = match.span("val")
-                if any(s[0] <= val_span[0] < s[1] or val_span[0] <= s[0] < val_span[1] for s in seen_spans):
-                    continue
-                if any(tr[2][0] <= val_span[0] < tr[2][1] for tr in transitions):
-                    continue
-                raw_val = match.group("val")
+        excerpt = sentence[:_EXCERPT_CHARS]
+        for clause in _RATE_CLAUSE_SPLIT_RE.split(sentence):
+            transitions: list[tuple[Decimal, Decimal, tuple[int, int]]] = []
+            for match in _PCT_TRANSITION_RE.finditer(clause):
                 try:
-                    val = to_decimal(raw_val)
+                    n1 = to_decimal(match.group("n1"))
+                    n2 = to_decimal(match.group("n2"))
                 except ValueError:
                     continue
-                if mode in ("verb", "noun"):
-                    word = match.group("dir").casefold()
-                    if word in down_words and not raw_val.startswith(("+", "-", "−")):
-                        val = -val.copy_abs()
-                    elif word in up_words and not raw_val.startswith(("+", "-", "−")):
-                        val = val.copy_abs()
-                explicit_rel = bool(
-                    (match.groupdict().get("rel") or "")
-                    or (match.groupdict().get("rel_after") or "")
-                )
-                seen_spans.add(val_span)
-                candidates.append((val_span, val, match.group("unit"), explicit_rel))
+                transitions.append((n1, n2, match.span()))
+            if not transitions:
+                continue
 
-        excerpt = sentence[:_EXCERPT_CHARS]
-        for val_span, claimed_val, raw_unit, explicit_rel in candidates:
-            nearest = min(
-                transitions,
-                key=lambda tr: min(abs(tr[2][0] - val_span[0]), abs(tr[2][1] - val_span[1])),
-            )
-            findings.extend(
-                check_rate_delta_units(
-                    before_pct=nearest[0],
-                    after_pct=nearest[1],
-                    claimed_change=claimed_val,
-                    claimed_unit=raw_unit,
-                    explicit_relative=explicit_rel,
-                    excerpt=excerpt,
+            seen_spans: set[tuple[int, int]] = set()
+            candidates: list[tuple[tuple[int, int], Decimal, str, bool]] = []
+            for pat, mode in (
+                (_RATE_VERB_CLAIM_RE, "verb"),
+                (_RATE_NOUN_CLAIM_RE, "noun"),
+                (_RATE_SIGNED_APPOSITIVE_RE, "appositive"),
+            ):
+                for match in pat.finditer(clause):
+                    val_span = match.span("val")
+                    if any(s[0] <= val_span[0] < s[1] or val_span[0] <= s[0] < val_span[1] for s in seen_spans):
+                        continue
+                    if any(tr[2][0] <= val_span[0] < tr[2][1] for tr in transitions):
+                        continue
+                    raw_val = match.group("val")
+                    try:
+                        val = to_decimal(raw_val)
+                    except ValueError:
+                        continue
+                    if mode in ("verb", "noun"):
+                        word = match.group("dir").casefold()
+                        if word in down_words and not raw_val.startswith(("+", "-", "−")):
+                            val = -val.copy_abs()
+                        elif word in up_words and not raw_val.startswith(("+", "-", "−")):
+                            val = val.copy_abs()
+                    explicit_rel = bool(
+                        (match.groupdict().get("rel") or "")
+                        or (match.groupdict().get("rel_after") or "")
+                    )
+                    seen_spans.add(val_span)
+                    candidates.append((val_span, val, match.group("unit"), explicit_rel))
+
+            for val_span, claimed_val, raw_unit, explicit_rel in candidates:
+                nearest = min(
+                    transitions,
+                    key=lambda tr: min(abs(tr[2][0] - val_span[0]), abs(tr[2][1] - val_span[1])),
                 )
-            )
+                findings.extend(
+                    check_rate_delta_units(
+                        before_pct=nearest[0],
+                        after_pct=nearest[1],
+                        claimed_change=claimed_val,
+                        claimed_unit=raw_unit,
+                        explicit_relative=explicit_rel,
+                        excerpt=excerpt,
+                    )
+                )
     return list(dict.fromkeys(findings))
 
 
@@ -1579,10 +1644,16 @@ def lint_power_energy_units(draft_text: str) -> list[ArithmeticFinding]:
     """Detect in-prose power vs energy unit confusion (e.g. 'generated 500 MW' or 'peak capacity of 500 MWh')."""
     findings: list[ArithmeticFinding] = []
     for sentence in _sentences(draft_text):
-        if _DUAL_POWER_ENERGY_RE.search(sentence):
-            continue
+        dual_spans = [m.span() for m in _DUAL_POWER_ENERGY_RE.finditer(sentence)]
         excerpt = sentence[:_EXCERPT_CHARS]
         for match in _POWER_ENERGY_TOKEN_RE.finditer(sentence):
+            # Only exempt a token directly participating in a dual spec like "100 MW / 400 MWh",
+            # never suppressing a separate power/energy defect elsewhere in the same sentence.
+            if any(
+                max(0, ds[0] - 12) <= match.start() and match.end() <= min(len(sentence), ds[1] + 4)
+                for ds in dual_spans
+            ):
+                continue
             unit_info = normalize_power_energy_unit(match.group("unit"))
             if unit_info is None:
                 continue

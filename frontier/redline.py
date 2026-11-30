@@ -522,7 +522,7 @@ def extract_numbers(text: str) -> list[ExtractedNumber]:
             and has_close_paren
             and not sign_str
             and not is_phone_area_code
-            and unit not in ("%", "pp", "bps")
+            and unit in ("$", "count")
             and (
                 currency == "$"
                 or has_grouping
@@ -1507,24 +1507,31 @@ _EXPLICIT_MAG_SUFFIX_RE = re.compile(
 )
 _INLINE_SUPPRESSION_RE = re.compile(
     r"(?:"
-    r"\((?:NA|N/A|N\.A\.|D|S)\)"
-    r"|(?<![A-Za-z0-9/])N/A(?![A-Za-z0-9/])"
-    r"|(?:^|[|,:=\t])\s*(?:—|–|-|\*)\s*(?:$|[|,;\t.])"
-    r")",
-    re.I,
+    r"(?i:\((?:NA|N/A|N\.A\.|D|S)\))"
+    r"|(?i:(?<![A-Za-z0-9/])N/A(?![A-Za-z0-9/]))"
+    r"|(?<![A-Za-z0-9/])NA(?![A-Za-z0-9/])"
+    r"|(?:^|[|,:=\t])[ \t]{0,4}(?:—|–|-|\*)[ \t]{0,4}(?:$|[|,;\t.])"
+    r")"
 )
+
+
+def _find_suppression_matches(text: str) -> list[tuple[str, int]]:
+    """Return all ``(token, start_offset)`` statistical suppression / missing-value hits in ``text``."""
+    stripped = text.strip()
+    if is_suppressed_value(stripped):
+        return [(stripped, 0)]
+    hits: list[tuple[str, int]] = []
+    for m in _INLINE_SUPPRESSION_RE.finditer(text):
+        tok = m.group(0).strip(" |,:=\t;.")
+        if is_suppressed_value(tok):
+            hits.append((tok, m.start()))
+    return hits
 
 
 def _find_suppression_token(text: str) -> str | None:
     """Return the first statistical suppression / missing-value token in ``text``, or ``None``."""
-    stripped = text.strip()
-    if is_suppressed_value(stripped):
-        return stripped
-    m = _INLINE_SUPPRESSION_RE.search(text)
-    if m is None:
-        return None
-    tok = m.group(0).strip(" |,:=\t;.")
-    return tok if is_suppressed_value(tok) else None
+    hits = _find_suppression_matches(text)
+    return hits[0][0] if hits else None
 
 
 def _has_explicit_magnitude_suffix(num: ExtractedNumber) -> bool:
@@ -1532,24 +1539,70 @@ def _has_explicit_magnitude_suffix(num: ExtractedNumber) -> bool:
     return bool(_EXPLICIT_MAG_SUFFIX_RE.search(raw))
 
 
+def _governing_scale_header(headers: list[TableScaleHeader], line_no: int) -> TableScaleHeader | None:
+    """Return the most recent table scale header at or before ``line_no``, or ``None``."""
+    governing: TableScaleHeader | None = None
+    for hdr in headers:
+        if hdr.line_no <= line_no and (governing is None or hdr.line_no >= governing.line_no):
+            governing = hdr
+    return governing
+
+
+def _apply_governing_table_scale(
+    sn: ExtractedNumber,
+    target_unit: str,
+    header: TableScaleHeader | None,
+) -> ExtractedNumber | None:
+    """Apply a single governing table scale header to an eligible unscaled table cell."""
+    if header is None or _has_explicit_magnitude_suffix(sn):
+        return None
+    if sn.unit not in ("count", "$") or target_unit not in ("count", "job", "$"):
+        return None
+    if target_unit == "$" and sn.unit != "$" and header.currency != "$":
+        return None
+    scaled = sn.value * header.multiplier
+    return ExtractedNumber(
+        raw=sn.raw,
+        value=scaled,
+        unit=target_unit,
+        sign=-1 if scaled < 0 else (1 if scaled > 0 else 0),
+        span=sn.span,
+    )
+
+
 def _scaled_value_for_headers(
     sn: ExtractedNumber,
     target_unit: str,
     target_value: Decimal,
     headers: list[TableScaleHeader],
+    *,
+    line_no: int | None = None,
 ) -> Decimal | None:
-    """Return exact scaled table value matching ``target_value`` under ``headers``, or ``None``."""
-    if not headers or _has_explicit_magnitude_suffix(sn):
+    """Return exact scaled table value matching ``target_value`` under the governing header, or ``None``."""
+    if not headers:
         return None
-    if sn.unit not in ("count", "$") or target_unit not in ("count", "job", "$"):
-        return None
-    for hdr in headers:
-        if target_unit == "$" and sn.unit != "$" and hdr.currency != "$":
-            continue
-        scaled = sn.value * hdr.multiplier
-        if scaled == target_value:
-            return scaled
+    hdrs = [_governing_scale_header(headers, line_no)] if line_no is not None else headers
+    for hdr in hdrs:
+        scaled_num = _apply_governing_table_scale(sn, target_unit, hdr)
+        if scaled_num is not None and scaled_num.value == target_value:
+            return scaled_num.value
     return None
+
+
+def _convert_power_energy_to_unit(sn: ExtractedNumber, target_unit: str) -> ExtractedNumber | None:
+    """Convert same-dimension power/energy ``sn`` to ``target_unit`` via exact ``Decimal``."""
+    pa = normalize_power_energy_unit(target_unit)
+    pb = normalize_power_energy_unit(sn.unit)
+    if pa is None or pb is None or pa[0] != pb[0]:
+        return None
+    converted = (sn.value * pb[2]) / pa[2]
+    return ExtractedNumber(
+        raw=sn.raw,
+        value=converted,
+        unit=target_unit,
+        sign=-1 if converted < 0 else (1 if converted > 0 else 0),
+        span=sn.span,
+    )
 
 
 def _power_energy_relation(a: ExtractedNumber, b: ExtractedNumber) -> tuple[str, Decimal, Decimal] | None:
@@ -1695,41 +1748,69 @@ def _check_numeric_alignment(
                 cited_pe_mismatch: list[tuple[float, CorpusSource, VerifiedQuote, ExtractedNumber, set[str]]] = []
                 cited_suppressed: list[tuple[float, CorpusSource, VerifiedQuote, str, set[str]]] = []
                 num_is_pe = normalize_power_energy_unit(num.unit) is not None
+                sent_subject_words = _all_normalized_words(norm_sent)
                 for idx, (src, vq) in enumerate(quote_pool):
                     if vq.source_id not in external_cited_ids:
                         continue
+                    vq_norm_q = _normalize_quotes(vq.text)
                     src_nums = [sn for sn in docs_filtered_nums[idx] if _units_compatible(sn.unit, num.unit)]
                     all_src_nums = docs_filtered_nums[idx]
                     shared = _non_digit_context_tokens(set(q_tokens) & set(docs_tokens[idx]))
+                    sup_matches = _find_suppression_matches(vq_norm_q) if num.value == 0 and len(shared) >= 2 else []
+                    subject_sup = [
+                        tok for tok, pos in sup_matches if _same_subject_series(sent_subject_words, vq_norm_q, pos)
+                    ]
                     exact_hits = [
                         sn for sn in src_nums
-                        if sn.value == num.value or (local_neg_desc and num.sign >= 0 and sn.sign < 0 and abs(sn.value) == abs(num.value))
+                        if (
+                            sn.value == num.value
+                            or (local_neg_desc and num.sign >= 0 and sn.sign < 0 and abs(sn.value) == abs(num.value))
+                        )
+                        and (
+                            num.value != 0
+                            or _same_subject_series(sent_subject_words, vq_norm_q, sn.span[0])
+                        )
                     ]
-                    if not exact_hits and num_is_pe:
+                    if num_is_pe:
                         for sn in all_src_nums:
+                            if sn.unit == num.unit:
+                                continue
                             rel = _power_energy_relation(num, sn)
-                            if rel is not None and rel[0] == "MATCH":
-                                exact_hits.append(sn)
-                            elif rel is not None and rel[0] == "DIMENSION_MISMATCH" and len(shared) >= 2:
+                            if rel is None:
+                                continue
+                            if rel[0] == "MATCH":
+                                conv = _convert_power_energy_to_unit(sn, num.unit)
+                                if conv is not None:
+                                    exact_hits.append(conv)
+                            elif rel[0] == "SAME_DIM_DRIFT":
+                                conv = _convert_power_energy_to_unit(sn, num.unit)
+                                if conv is not None:
+                                    src_nums.append(conv)
+                            elif rel[0] == "DIMENSION_MISMATCH" and len(shared) >= 2:
                                 cited_pe_mismatch.append((scores[idx], src, vq, sn, shared))
                     if not exact_hits and len(shared) >= 2:
-                        src_headers = source_scale_headers.get(src.source_id, [])
+                        governing_hdr = _governing_scale_header(
+                            source_scale_headers.get(src.source_id, []), vq.line_start
+                        )
                         for sn in all_src_nums:
                             if num.unit == "%" and sn.unit == "count" and sn.value == num.value:
                                 exact_hits.append(sn)
-                            elif _scaled_value_for_headers(sn, num.unit, num.value, src_headers) is not None:
-                                exact_hits.append(sn)
-                            elif (
+                                continue
+                            scaled_sn = _apply_governing_table_scale(sn, num.unit, governing_hdr)
+                            if scaled_sn is None:
+                                continue
+                            if scaled_sn.value == num.value or (
                                 local_neg_desc
                                 and num.sign >= 0
-                                and sn.sign < 0
-                                and _scaled_value_for_headers(sn, num.unit, -abs(num.value), src_headers) is not None
+                                and scaled_sn.sign < 0
+                                and abs(scaled_sn.value) == abs(num.value)
                             ):
-                                exact_hits.append(sn)
-                    if not exact_hits and num.value == 0 and len(shared) >= 2:
-                        sup_tok = _find_suppression_token(vq.text)
-                        if sup_tok is not None:
-                            cited_suppressed.append((scores[idx], src, vq, sup_tok, shared))
+                                exact_hits.append(scaled_sn)
+                            elif governing_hdr is not None:
+                                src_nums.append(scaled_sn)
+                    if not exact_hits and num.value == 0 and len(shared) >= 2 and sup_matches:
+                        chosen_tok = subject_sup[0] if subject_sup else sup_matches[0][0]
+                        cited_suppressed.append((scores[idx], src, vq, chosen_tok, shared))
                     if exact_hits and (len(shared) >= 1 or scores[idx] > 0.0):
                         cited_exact.append((scores[idx], src, vq, exact_hits[0], shared))
                     elif src_nums and scores[idx] > 0.0 and len(shared) >= 2:
@@ -1738,8 +1819,8 @@ def _check_numeric_alignment(
                 if cited_exact:
                     cited_exact.sort(key=lambda item: (item[0], len(item[4])), reverse=True)
                     _, _, best_vq, best_sn, best_shared = cited_exact[0]
-                    locked_val = best_sn.value if local_neg_desc and best_sn.sign < 0 else num.value
-                    locked_sign = best_sn.sign if local_neg_desc and best_sn.sign < 0 else num.sign
+                    locked_val = -abs(num.value) if local_neg_desc and best_sn.sign < 0 else num.value
+                    locked_sign = -1 if locked_val < 0 else (1 if locked_val > 0 else 0)
                     locked_claims.append(
                         {
                             "line_no": sent.line_no,
@@ -1878,6 +1959,7 @@ def _check_numeric_alignment(
             prev_verified_nums = same_para_prev_verified + verified_operand_pool
             continue
 
+        sent_subject_words_uncited = _all_normalized_words(_normalize_quotes(sent.text))
         for num in nums:
             # Uncited sentence: preserve strict top-BM25-quote-only check so lower-ranked coincidences cannot mask conflicts.
             if not ranked_indices or scores[ranked_indices[0]] <= 0.0:
@@ -1893,34 +1975,48 @@ def _check_numeric_alignment(
                 shared = _non_digit_context_tokens(set(q_tokens) & set(docs_tokens[idx]))
                 if len(shared) < 2:
                     continue
-                src_headers = source_scale_headers.get(src.source_id, [])
-                src_nums = [sn for sn in docs_filtered_nums[idx] if sn.unit == num.unit]
-                if not src_nums and num_is_pe:
+                vq_norm_q = _normalize_quotes(vq.text)
+                sup_matches = _find_suppression_matches(vq_norm_q) if num.value == 0 else []
+                subject_sup = [
+                    tok for tok, pos in sup_matches if _same_subject_series(sent_subject_words_uncited, vq_norm_q, pos)
+                ]
+                governing_hdr = _governing_scale_header(source_scale_headers.get(src.source_id, []), vq.line_start)
+                src_nums = [
+                    sn for sn in docs_filtered_nums[idx]
+                    if sn.unit == num.unit
+                    and (num.value != 0 or _same_subject_series(sent_subject_words_uncited, vq_norm_q, sn.span[0]))
+                ]
+                if num_is_pe:
                     for sn in docs_filtered_nums[idx]:
+                        if sn.unit == num.unit:
+                            continue
                         rel = _power_energy_relation(num, sn)
-                        if rel is not None and rel[0] == "MATCH":
-                            src_nums.append(ExtractedNumber(raw=sn.raw, value=num.value, unit=num.unit, sign=sn.sign, span=sn.span))
-                        elif rel is not None and rel[0] == "DIMENSION_MISMATCH":
+                        if rel is None:
+                            continue
+                        if rel[0] in ("MATCH", "SAME_DIM_DRIFT"):
+                            conv = _convert_power_energy_to_unit(sn, num.unit)
+                            if conv is not None:
+                                src_nums.append(conv)
+                        elif rel[0] == "DIMENSION_MISMATCH":
                             pe_mismatches.append((scores[idx], src, vq, sn, shared))
-                if not src_nums and src_headers:
+                if governing_hdr is not None:
+                    scaled_candidates: list[ExtractedNumber] = []
                     for sn in docs_filtered_nums[idx]:
-                        scaled = _scaled_value_for_headers(sn, num.unit, num.value, src_headers)
-                        if scaled is not None:
-                            src_nums.append(
-                                ExtractedNumber(
-                                    raw=sn.raw,
-                                    value=scaled,
-                                    unit=num.unit,
-                                    sign=-1 if scaled < 0 else (1 if scaled > 0 else 0),
-                                    span=sn.span,
-                                )
-                            )
+                        if subject_sup and not _same_subject_series(sent_subject_words_uncited, vq_norm_q, sn.span[0]):
+                            continue
+                        scaled_sn = _apply_governing_table_scale(sn, num.unit, governing_hdr)
+                        if scaled_sn is not None:
+                            scaled_candidates.append(scaled_sn)
+                    if scaled_candidates:
+                        if any(sc.value == num.value for sc in scaled_candidates):
+                            src_nums = scaled_candidates
+                        elif not src_nums:
+                            src_nums = scaled_candidates
                 if src_nums:
                     qualifying.append((scores[idx], src, vq, src_nums, shared))
-                elif num.value == 0:
-                    sup_tok = _find_suppression_token(vq.text)
-                    if sup_tok is not None:
-                        suppressed_hits.append((scores[idx], src, vq, sup_tok, shared))
+                elif num.value == 0 and sup_matches:
+                    chosen_tok = subject_sup[0] if subject_sup else sup_matches[0][0]
+                    suppressed_hits.append((scores[idx], src, vq, chosen_tok, shared))
             if not qualifying:
                 if pe_mismatches:
                     _, _, top_vq, top_sn, _ = pe_mismatches[0]
@@ -4758,62 +4854,41 @@ def run_recheck(
                             if found_rev_conflict is not None:
                                 break
 
-                        src_nums = [
+                        in_scope_passage_nums = [
                             sn for sn in passage_nums
-                            if sn.unit == old_unit
-                            and sn.span in in_scope
+                            if sn.span in in_scope
                             and not _is_forecast_mismatch(vq_norm, sn.span[0])
                             and not _is_negated_or_hypothetical(vq_norm, sn.span[0])
                             and _same_subject_series(locked_scope_words, vq_norm, sn.span[0])
                         ]
-                        if not src_nums and old_pe is not None:
-                            old_dim, _, old_fac = old_pe
-                            for sn in passage_nums:
-                                if (
-                                    sn.span not in in_scope
-                                    or _is_forecast_mismatch(vq_norm, sn.span[0])
-                                    or _is_negated_or_hypothetical(vq_norm, sn.span[0])
-                                    or not _same_subject_series(locked_scope_words, vq_norm, sn.span[0])
-                                ):
-                                    continue
-                                sn_pe = normalize_power_energy_unit(sn.unit)
-                                if sn_pe is not None and sn_pe[0] == old_dim:
-                                    converted = (sn.value * sn_pe[2]) / old_fac
-                                    src_nums.append(
-                                        ExtractedNumber(
-                                            raw=sn.raw,
-                                            value=converted,
-                                            unit=old_unit,
-                                            sign=-1 if converted < 0 else (1 if converted > 0 else 0),
-                                            span=sn.span,
-                                        )
-                                    )
+                        governing_hdr = _governing_scale_header(
+                            recheck_scale_headers.get(src.source_id, []), vq.line_start
+                        )
+                        src_nums: list[ExtractedNumber] = []
+                        for sn in in_scope_passage_nums:
+                            if sn.unit == old_unit:
+                                if sn.value == old_val:
+                                    src_nums.append(sn)
+                                elif governing_hdr is not None:
+                                    scaled_sn = _apply_governing_table_scale(sn, old_unit, governing_hdr)
+                                    src_nums.append(scaled_sn if scaled_sn is not None else sn)
+                                else:
+                                    src_nums.append(sn)
+                            elif old_pe is not None:
+                                conv = _convert_power_energy_to_unit(sn, old_unit)
+                                if conv is not None:
+                                    src_nums.append(conv)
+                            elif governing_hdr is not None:
+                                scaled_sn = _apply_governing_table_scale(sn, old_unit, governing_hdr)
+                                if scaled_sn is not None:
+                                    src_nums.append(scaled_sn)
                         if not src_nums:
-                            src_headers = recheck_scale_headers.get(src.source_id, [])
-                            if src_headers:
-                                for sn in passage_nums:
-                                    if (
-                                        sn.span not in in_scope
-                                        or _is_forecast_mismatch(vq_norm, sn.span[0])
-                                        or _is_negated_or_hypothetical(vq_norm, sn.span[0])
-                                        or not _same_subject_series(locked_scope_words, vq_norm, sn.span[0])
-                                    ):
-                                        continue
-                                    scaled = _scaled_value_for_headers(sn, old_unit, old_val, src_headers)
-                                    if scaled is not None:
-                                        src_nums.append(
-                                            ExtractedNumber(
-                                                raw=sn.raw,
-                                                value=scaled,
-                                                unit=old_unit,
-                                                sign=-1 if scaled < 0 else (1 if scaled > 0 else 0),
-                                                span=sn.span,
-                                            )
-                                        )
-                        if not src_nums:
-                            sup_tok = _find_suppression_token(vq.text)
-                            if sup_tok is not None and found_suppressed is None:
-                                found_suppressed = (vq, sup_tok)
+                            sup_hits = _find_suppression_matches(vq_norm)
+                            subj_sup = [
+                                tok for tok, pos in sup_hits if _same_subject_series(locked_scope_words, vq_norm, pos)
+                            ]
+                            if sup_hits and found_suppressed is None:
+                                found_suppressed = (vq, subj_sup[0] if subj_sup else sup_hits[0][0])
                             continue
                         # 2) Check explicit in-scope single-target revisions ("corrected to -5,000") first so a
                         # forecast number in the same or another clause never masks an explicit correction target.

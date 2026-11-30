@@ -144,10 +144,13 @@ def _verify_sibling_falsifier_predicate(
     else:
         raise ValueError(f"Sibling falsifier spec {name} lacks 'clauses' or 'metric_id'")
     recomputed = spec.predicate_sha256()
-    if "predicate_sha256" in sib_data and sib_data["predicate_sha256"] != recomputed:
+    declared = sib_data.get("predicate_sha256")
+    if not isinstance(declared, str) or not declared:
+        raise ValueError(f"Sibling falsifier {name} is missing declared predicate_sha256")
+    if declared != recomputed:
         raise ValueError(
             f"Sibling falsifier {name} declared predicate_sha256 mismatch "
-            f"({str(sib_data['predicate_sha256'])[:12]} != {recomputed[:12]})"
+            f"({declared[:12]} != {recomputed[:12]})"
         )
     if recomputed != expected_predicate_sha256:
         raise ValueError(
@@ -652,10 +655,15 @@ def _discover_and_verify(target: Path) -> list[dict[str, Any]]:
         filenames.sort()
         cur = Path(cur_root)
         kept_dirs: list[str] = []
+        has_quarantined_partial = False
         for d in dirnames:
             dp = cur / d
             if dp.is_symlink():
                 raise ValueError(f"Symlink forbidden inside target: {dp.relative_to(target)}")
+            if d == "QUARANTINED_PARTIAL":
+                # Keep QUARANTINED_PARTIAL as a packet-root marker on `cur`, but never treat its interior as a second packet.
+                has_quarantined_partial = True
+                continue
             if _is_recognized_artifact_name(d) and not _dir_is_packet(dp):
                 malformed_json_checks.append({
                     "kind": "invalid_artifact_type",
@@ -669,7 +677,7 @@ def _discover_and_verify(target: Path) -> list[dict[str, Any]]:
         fset = set(filenames)
         if (
             fset & {"receipt.json", "KILLED_RECEIPT.json", "evidence_packet.json", "editorial_memo.md", "outbound_sink.jsonl"}
-            or "QUARANTINED_PARTIAL" in dirnames
+            or has_quarantined_partial
         ):
             packet_dirs.append(cur)
         if fset & {"positions.jsonl", "revisions.jsonl", "mind_map.json", "mind_map.md"}:

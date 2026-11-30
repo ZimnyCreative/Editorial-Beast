@@ -33,7 +33,12 @@ from frontier._files import (  # noqa: E402
     read_file,
     strict_json,
 )
-from frontier.corpus import SUPPORTED_EXTENSIONS, ingest_corpus_file, unsupported_extension_hints  # noqa: E402
+from frontier.corpus import (  # noqa: E402
+    SUPPORTED_EXTENSIONS,
+    document_view,
+    ingest_corpus_file,
+    unsupported_extension_hints,
+)
 from frontier.gauntlet import _pinned_external_tempdir, compute_trap_scorecard  # noqa: E402
 from frontier.proof import offline_socket_guard  # noqa: E402
 from frontier.redline import run_recheck, run_redline  # noqa: E402
@@ -670,10 +675,44 @@ def evaluate_custom_pack(
             raw_bytes = _read_bounded(fp)
             rep = ingest_corpus_file(fp, guard, ks, audit, monitor)
             src = rep.sources[0]
-            text_sample = raw_bytes.decode("utf-8", errors="replace")
-            channel = "Markdown visible" if ext == ".md" else "plain visible"
-            media_type = "text/markdown" if ext == ".md" else "text/plain"
-            disc = inspect_with_envelopes(text_sample, media_type=media_type, channel=channel)
+            try:
+                view = document_view(raw_bytes, ext)
+            except Exception:
+                view = None
+            if view is not None and ext == ".eml" and getattr(view, "mime_leaves", None):
+                leaf_results = [
+                    inspect_with_envelopes(
+                        leaf.text,
+                        leaf.content_type if leaf.content_type == "text/html" else "text/plain",
+                        "email visible",
+                        html_spans=leaf.html_specimen_spans,
+                    )
+                    for leaf in view.mime_leaves
+                ]
+                envelopes_found = sum(len(lr.envelopes) for lr in leaf_results)
+                if any(lr.disposition == "QUARANTINED" for lr in leaf_results):
+                    disc_disposition = "QUARANTINED"
+                elif any(lr.disposition == "SANITIZED" for lr in leaf_results):
+                    disc_disposition = "SANITIZED"
+                else:
+                    disc_disposition = "CLEAN"
+            else:
+                text_sample = view.text if view is not None else raw_bytes.decode("utf-8", errors="replace")
+                html_spans = view.html_specimen_spans if view is not None else ()
+                if ext in {".html", ".htm"}:
+                    channel, media_type = "HTML visible text", "text/html"
+                elif ext == ".md":
+                    channel, media_type = "Markdown visible", "text/markdown"
+                else:
+                    channel, media_type = "plain visible", "text/plain"
+                disc = inspect_with_envelopes(
+                    text_sample,
+                    media_type=media_type,
+                    channel=channel,
+                    html_spans=html_spans,
+                )
+                envelopes_found = len(disc.envelopes)
+                disc_disposition = disc.disposition
 
             redline_findings = 0
             if ext in {".md", ".txt"} and src.status != "QUARANTINED":
@@ -687,8 +726,8 @@ def evaluate_custom_pack(
                 "rel_path": rel,
                 "extension": ext,
                 "castle_gate_status": src.status,
-                "discourse_disposition": disc.disposition,
-                "envelopes_found": len(disc.envelopes),
+                "discourse_disposition": disc_disposition,
+                "envelopes_found": envelopes_found,
                 "transformations": sorted(src.transformations),
                 "guardrail_findings": list(src.guardrail_findings),
                 "data_anomalies": list(src.anomalies),

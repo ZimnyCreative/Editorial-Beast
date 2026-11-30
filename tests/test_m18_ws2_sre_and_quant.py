@@ -1096,6 +1096,118 @@ class TestQuantG6Regressions(unittest.TestCase):
             [],
         )
 
+    def test_r4_all_seven_regressions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            # R4 P1 #1: Compact suffixes ($42k and ($42.5m )) are NOT double-scaled under ($ in millions)
+            r_k = t / "r_k"
+            r_k.mkdir()
+            (r_k / "inc.md").write_text(
+                "# Income ($ in millions)\n\nRetail division operating income was $42k in Q3 2026.\n",
+                encoding="utf-8",
+            )
+            d_k = t / "d_k.md"
+            d_k.write_text("Retail division operating income was $42B in Q3 2026 [S001].\n", encoding="utf-8")
+            rep_k = run_redline(d_k, receipts_dir=r_k, strict=True)
+            self.assertFalse(rep_k["ok"])
+            self.assertIn("NUMERIC_DRIFT", [f["kind"] for f in rep_k["findings"]])
+
+            r_m = t / "r_m"
+            r_m.mkdir()
+            (r_m / "inc.md").write_text(
+                "# Income ($ in millions)\n\nRetail division operating income was ($42.5m ) in Q3 2026.\n",
+                encoding="utf-8",
+            )
+            d_m = t / "d_m.md"
+            d_m.write_text("Retail division operating loss was $42.5T in Q3 2026 [S001].\n", encoding="utf-8")
+            rep_m = run_redline(d_m, receipts_dir=r_m, strict=True)
+            self.assertFalse(rep_m["ok"])
+            self.assertIn("NUMERIC_DRIFT", [f["kind"] for f in rep_m["findings"]])
+
+            # Also verify structured helper does NOT double-scale $42k or ($42.5m )
+            self.assertFalse(reconcile_table_value("$42B", "$42k", scale_header_text="Income ($ in millions)")[0])
+            self.assertFalse(reconcile_table_value("-$42.5T", "($42.5m )", scale_header_text="Income ($ in millions)")[0])
+
+            # R4 P1 #2: Sibling series in the same sentence must NOT verify a scaled claim for another division
+            r_sib = t / "r_sib"
+            r_sib.mkdir()
+            (r_sib / "inc.md").write_text(
+                "# Income ($ in millions)\n\n"
+                "Cloud division operating income was $31 in Q3 2026, while Retail division operating income was $42 in Q3 2026.\n",
+                encoding="utf-8",
+            )
+            d_sib = t / "d_sib.md"
+            d_sib.write_text("Retail division operating income was $31M in Q3 2026 [S001].\n", encoding="utf-8")
+            rep_sib = run_redline(d_sib, receipts_dir=r_sib, strict=True)
+            self.assertFalse(rep_sib["ok"])
+            self.assertIn("NUMERIC_DRIFT", [f["kind"] for f in rep_sib["findings"]])
+
+            # R4 P1 #3: Scaling must NOT change unit ($31 cannot verify locked 31,000 jobs; 31000000% cannot verify 31)
+            r_u1 = t / "r_u1"
+            r_u2 = t / "r_u2"
+            r_u1.mkdir()
+            r_u2.mkdir()
+            (r_u1 / "p.md").write_text(
+                "# Payroll (in thousands)\n\nManufacturing payrolls gained 31 in October 2026.\n",
+                encoding="utf-8",
+            )
+            (r_u2 / "p.md").write_text(
+                "# Payroll (in thousands)\n\nManufacturing payrolls gained $31 in October 2026.\n",
+                encoding="utf-8",
+            )
+            d_u = t / "d_u.md"
+            d_u.write_text("Manufacturing payrolls gained 31,000 jobs in October 2026 [S001].\n", encoding="utf-8")
+            l_u = t / "u.lock"
+            self.assertTrue(run_redline(d_u, receipts_dir=r_u1, lock_path=l_u, strict=True)["ok"])
+            rec_u = run_recheck(l_u, r_u2)
+            self.assertFalse(rec_u["ok"])
+            self.assertNotEqual(rec_u["claims"][0]["status"], "HELD")
+
+            ok_pct_tbl, _val_pct_tbl, st_pct_tbl = reconcile_table_value(
+                "31000000%", "31", scale_header_text="Revenue ($ in millions)"
+            )
+            self.assertFalse(ok_pct_tbl)
+            self.assertEqual(st_pct_tbl, "UNIT_MISMATCH")
+
+            # R4 P1 #4: Explicit revision from 31 to (D) must return UNVERIFIABLE, not HELD
+            r_s1 = t / "r_s1"
+            r_s2 = t / "r_s2"
+            r_s1.mkdir()
+            r_s2.mkdir()
+            (r_s1 / "e.md").write_text(
+                "# Employment (in thousands)\n\nAlpine County semiconductor employment was 31 in October 2026.\n",
+                encoding="utf-8",
+            )
+            (r_s2 / "e.md").write_text(
+                "# Employment (in thousands)\n\nAlpine County semiconductor employment was revised from 31 to (D) in October 2026.\n",
+                encoding="utf-8",
+            )
+            d_s = t / "d_s.md"
+            d_s.write_text("Alpine County semiconductor employment was 31,000 in October 2026 [S001].\n", encoding="utf-8")
+            l_s = t / "s.lock"
+            self.assertTrue(run_redline(d_s, receipts_dir=r_s1, lock_path=l_s, strict=True)["ok"])
+            rec_s = run_recheck(l_s, r_s2)
+            self.assertFalse(rec_s["ok"])
+            self.assertEqual(rec_s["claims"][0]["status"], "UNVERIFIABLE")
+
+        # R4 P2 #5: Exact relative change 100% -> 99% = 1% decrease passes cleanly
+        self.assertEqual(
+            lint_quant_units("The annual default rate moved from 100% to 99%, a 1% decrease."),
+            [],
+        )
+
+        # R4 P2 #6: Power stated over sub-hour durations ('for 30 minutes') passes cleanly
+        self.assertEqual(
+            lint_quant_units("The satellite produced 400 W for 30 minutes."),
+            [],
+        )
+
+        # R4 P2 #7: Structured cell parser accepts '250 W'
+        cell_w = parse_quant_cell("250 W")
+        self.assertEqual(cell_w.status, "NUMERIC")
+        self.assertEqual(cell_w.value, Decimal("250"))
+        self.assertEqual(cell_w.unit, "W")
+
 
 if __name__ == "__main__":
     unittest.main()

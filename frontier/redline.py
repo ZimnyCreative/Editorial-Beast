@@ -1514,7 +1514,7 @@ def _portable_output_path(path: Path, anchor: Path | None = None) -> str:
 
 
 _EXPLICIT_MAG_SUFFIX_RE = re.compile(
-    r"(?:(?i:thousand|million|billion|trillion|\bk\b)|[MBT])$"
+    r"(?:(?i:(?<![A-Za-z])(?:thousand|million|billion|trillion))|(?<=[\d\s])[kKMBT])$"
 )
 _INLINE_SUPPRESSION_RE = re.compile(
     r"(?:"
@@ -1547,7 +1547,11 @@ def _find_suppression_token(text: str) -> str | None:
 
 def _has_explicit_magnitude_suffix(num: ExtractedNumber) -> bool:
     raw = num.raw.strip().rstrip(")").strip()
-    return bool(_EXPLICIT_MAG_SUFFIX_RE.search(raw))
+    if _EXPLICIT_MAG_SUFFIX_RE.search(raw):
+        return True
+    if num.unit == "$" and re.search(r"(?<=[\d\s])m$", raw):
+        return True
+    return False
 
 
 _TABLE_SECTION_BOUNDARY_RE = re.compile(
@@ -1626,6 +1630,8 @@ def _apply_governing_table_scale(
     if sn.unit not in ("count", "$") or target_unit not in ("count", "job", "$"):
         return None
     if target_unit == "$" and sn.unit != "$" and header.currency != "$":
+        return None
+    if sn.unit == "$" and target_unit != "$":
         return None
     base_val = sn.value
     if base_val > 0 and source_text and _is_bare_parenthesized_in_text(sn, source_text):
@@ -1821,7 +1827,9 @@ def _check_numeric_alignment(
                 cited_pe_mismatch: list[tuple[float, CorpusSource, VerifiedQuote, ExtractedNumber, set[str]]] = []
                 cited_suppressed: list[tuple[float, CorpusSource, VerifiedQuote, str, set[str]]] = []
                 num_is_pe = normalize_power_energy_unit(num.unit) is not None
-                sent_subject_words = _all_normalized_words(_extract_claim_clause(norm_sent, num.span[0]) or norm_sent)
+                sent_clause = _extract_claim_clause(norm_sent, num.span[0]) or norm_sent
+                sent_subject_words = _all_normalized_words(sent_clause)
+                sent_series_tokens = _series_tokens(sent_clause)
                 for idx, (src, vq) in enumerate(quote_pool):
                     if vq.source_id not in external_cited_ids:
                         continue
@@ -1847,7 +1855,17 @@ def _check_numeric_alignment(
                             and sn.unit in ("count", "$")
                             and num.unit in ("count", "job", "$")
                             and not (num.unit == "$" and sn.unit != "$" and governing_hdr.currency != "$")
+                            and not (sn.unit == "$" and num.unit != "$")
                         )
+                        if is_scale_eligible:
+                            sn_clause = _extract_claim_clause(vq_norm_q, sn.span[0])
+                            if sn_clause.strip() != vq_norm_q.strip():
+                                sn_clause_words = _all_normalized_words(sn_clause)
+                                if not (
+                                    _same_subject_series(sent_subject_words, vq_norm_q, sn.span[0])
+                                    or (sent_series_tokens and sent_series_tokens.issubset(sn_clause_words))
+                                ):
+                                    continue
                         scaled_sn = (
                             _apply_governing_table_scale(sn, num.unit, governing_hdr, source_text=vq_norm_q)
                             if (is_scale_eligible and len(shared) >= 2)
@@ -4987,6 +5005,35 @@ def run_recheck(
                                     found_rev_conflict = (
                                         "MAGNITUDE_DRIFT",
                                         f"Revision drifted magnitude: {old_val:f} -> {rev_new:f} ({old_unit}, delta {(rev_new - old_val):+f}).",
+                                        vq,
+                                    )
+                                    break
+                            if found_rev_conflict is not None:
+                                break
+
+                        if has_rev_cue and not confirmed_as_new_target:
+                            for sup_tok, sup_pos in _find_suppression_matches(vq_norm):
+                                sup_piece = vq_pieces[_piece_at(vq_pieces, sup_pos)]
+                                if sup_piece[3] not in in_scope_rev_clauses:
+                                    continue
+                                if not _same_subject_series(locked_scope_words, vq_norm, sup_pos):
+                                    continue
+                                if not _same_reporting_scope(
+                                    locked_scope_primary,
+                                    vq_norm,
+                                    fallback_locked_text=locked_scope_fallback,
+                                    matched_num_span=(sup_pos, sup_pos + len(sup_tok)),
+                                    passage_is_normalized=True,
+                                ):
+                                    continue
+                                before_sup = vq_norm[sup_piece[0] : sup_pos]
+                                if _EXPLICIT_REV_TO_RE.search(before_sup) or re.search(
+                                    r"\b(?:to|with|as)\s*$", before_sup, re.I
+                                ):
+                                    found_rev_conflict = (
+                                        "UNVERIFIABLE",
+                                        f"Revision replaced figure with statistical suppression/missing token '{sup_tok}'; "
+                                        "classified as UNVERIFIABLE and never coerced to 0.",
                                         vq,
                                     )
                                     break

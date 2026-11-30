@@ -922,7 +922,7 @@ _ACCOUNTING_BODY_RE = re.compile(
     r"^(?P<num>" + _QUANT_DEC_RE + r")"
     r"(?:[ \t]{0,4}(?P<suffix>%|(?i:percent|percentage[ \t]+points?|basis[ \t]+points?|bps|pp|"
     r"thousand|million|billion|trillion|"
-    r"kWh|MWh|GWh|TWh|Wh|kW|MW|GW|TW|"
+    r"kWh|MWh|GWh|TWh|Wh|kW|MW|GW|TW|W|"
     r"kilowatt[- ]hours?|megawatt[- ]hours?|gigawatt[- ]hours?|terawatt[- ]hours?|watt[- ]hours?|"
     r"kilowatts?|megawatts?|gigawatts?|terawatts?|watts?)|[kKMBTm]))?$"
 )
@@ -1010,8 +1010,10 @@ _DUAL_POWER_ENERGY_RE = re.compile(
     r"\b(?:kW|MW|GW|TW|W)\s*/\s*\d+(?:[.,]\d+)?\s*(?:kWh|MWh|GWh|TWh|Wh)\b"
     r"|\b(?:kWh|MWh|GWh|TWh|Wh)\s*/\s*\d+(?:[.,]\d+)?\s*(?:kW|MW|GW|TW|W)\b"
 )
+_DURATION_UNIT_EXPR = r"(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?)"
 _DURATION_QUALIFIER_RE = re.compile(
-    r"\b(?:for\s+\d+(?:\.\d+)?\s+hours?|\d+(?:\.\d+)?[-\s]+hours?\b|per\s+hour\b|average\s+load\b)",
+    rf"\b(?:for\s+\d+(?:\.\d+)?\s+{_DURATION_UNIT_EXPR}|\d+(?:\.\d+)?[-\s]+{_DURATION_UNIT_EXPR}\b|"
+    r"per\s+(?:second|sec|minute|min|hour|hr|day)\b|average\s+load\b)",
     re.I,
 )
 _ENERGY_CONTEXT_BEFORE_RE = re.compile(
@@ -1298,22 +1300,35 @@ def reconcile_table_value(
     headers = detect_table_scale_headers(scale_header_text) if scale_header_text else []
     cell_raw_clean = cell.raw.strip().rstrip(")").strip()
     cell_has_explicit_suffix = bool(
-        re.search(r"(?:(?i:thousand|million|billion|trillion|\bk\b)|[MBT])$", cell_raw_clean)
+        re.search(
+            r"(?:(?i:(?<![A-Za-z])(?:thousand|million|billion|trillion))|(?<=[\d\s])[kKMBT])$",
+            cell_raw_clean,
+        )
+        or (cell.unit == "$" and re.search(r"(?<=[\d\s])m$", cell_raw_clean))
     )
 
     if headers and not cell_has_explicit_suffix and cell.unit in ("count", "$"):
         governing = headers[-1]
-        if prose_unit == "$" and cell.unit != "$" and governing.currency != "$":
-            scaled_default = cell.value
-        else:
-            with _exact_decimal_context(prose_dec, cell.value, governing.multiplier):
-                scaled_default = cell.value * governing.multiplier
-            if scaled_default == prose_dec:
-                return True, scaled_default, "HELD"
+        unit_ok = (
+            prose_unit in ("count", "$")
+            and not (cell.unit == "$" and prose_unit != "$")
+            and not (prose_unit == "$" and cell.unit != "$" and governing.currency != "$")
+        )
+        if not unit_ok:
+            return False, cell.value, "UNIT_MISMATCH"
+        with _exact_decimal_context(prose_dec, cell.value, governing.multiplier):
+            scaled_default = cell.value * governing.multiplier
+        if scaled_default == prose_dec:
+            return True, scaled_default, "HELD"
     else:
-        if cell.value == prose_dec and (
-            prose_unit == cell.unit or prose_unit == "count" or cell.unit == "count"
-        ):
+        units_match = (
+            prose_unit == cell.unit
+            or (prose_unit == "count" and cell.unit not in ("$", "%"))
+            or (cell.unit == "count" and prose_unit not in ("$", "%"))
+        )
+        if not units_match:
+            return False, cell.value, "UNIT_MISMATCH"
+        if cell.value == prose_dec:
             return True, cell.value, "HELD"
         scaled_default = cell.value
 
@@ -1484,6 +1499,7 @@ def check_rate_delta_units(
         breakdown.delta_pp != 0
         and diff_vs_pp <= Decimal("0.02")
         and not explicit_relative
+        and (rel_frac is None or claimed_frac != rel_frac)
         and (
             rel_frac is None
             or abs(Fraction(breakdown.delta_pp) - rel_frac) > Fraction(Decimal("0.05"))

@@ -154,8 +154,8 @@
   ],
   "created_at_utc": "2026-11-29T00:00:00Z",
   "draft_name": "README.md",
-  "draft_norm_sha256": "ca10c53d6b145214d778365f9d6f03fc05a58f64eb7c0b8b6bf2f0c7e51c8b9d",
-  "draft_sha256": "cbc8ebce2a58f22fa68fd613444f99b81479df4ed71a2e791507b2ccab9edac2",
+  "draft_norm_sha256": "50a5d50e3df6a11a3373c9a4ffa42c3dfd1eb1dbfe806a93447a5144e5e34544",
+  "draft_sha256": "c642b5354579a5acfd0d6d4c92598d0d07b1c32b556005590affc3dee63b69cb",
   "draft_shingles": [
     "88cbfcd81fb6fa70",
     "234c2118349392f2",
@@ -415,7 +415,7 @@
     "c39ef9b68814576f"
   ],
   "lock_head_sha256": "9d62f6625635259cb7b492570a1f15ea25a747e4a769e324fca0028a576e969e",
-  "lock_seal_sha256": "a9f51df86b676cf221f97583e1638da2b64060734f66dd68c2f92aaaa8a522d3",
+  "lock_seal_sha256": "8befebc322dd61abad6cbaaa0bfae20ee28fc8301f3449bf87d18d7662381af1",
   "receipts_sha256": "214c428ee59818ec5daa19b8c81b0be531e62f2f1666d51446b3a56bd924a8be",
   "schema_version": "frontier-claims-lock-v1",
   "sources": [

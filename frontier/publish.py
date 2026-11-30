@@ -13,7 +13,7 @@ import math
 import os
 import re
 import stat
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, DecimalException, InvalidOperation
 from pathlib import Path
 from uuid import uuid4
 
@@ -84,8 +84,8 @@ _SAFE_UNIT_RE = re.compile(r"^[A-Za-z0-9 %$_./+-]{1,32}$")
 _SAFE_METRIC_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 _FALSIFIED_CLAIM_STATUSES = frozenset({"SIGN_FLIP", "MAGNITUDE_DRIFT", "QUOTE_DRIFTED", "FALSIFIED"})
 _UNVERIFIABLE_CLAIM_STATUSES = frozenset({"UNVERIFIABLE", "SOURCE_QUARANTINED", "UNDER_REVIEW"})
-_MAX_DECIMAL_INPUT_CHARS = 1024
-_MAX_DECIMAL_SIG_DIGITS = 512
+_MAX_DECIMAL_INPUT_CHARS = 4096
+_MAX_DECIMAL_SIG_DIGITS = 2048
 _MAX_DECIMAL_FIXED_CHARS = 120
 
 _SAFE_ARTICLE_HREF_RE = re.compile(r"[A-Za-z0-9._-]+\.html")
@@ -1773,7 +1773,7 @@ def _extract_reconcile_flip_distance(report: dict | None) -> dict | None:
 
             try:
                 computed = compute_flip_distance(ev).to_dict()
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, ArithmeticError, DecimalException):
                 computed = None
             if computed is not None:
                 pred_sha = fe.get("predicate_sha256")
@@ -2011,19 +2011,6 @@ def _render_xray_status_strip(
         broad_block_active = bool({"*", "TYPED_PREDICATE", "WATCHDOG_TRIGGER"} & warrant_blocking)
         fe_verdict = str((effective_fd or {}).get("verdict") or "").strip().upper()
 
-        fe_obj = (report or {}).get("falsifier_evaluation")
-        de_obj = (report or {}).get("docket_evaluation")
-        fe_met = isinstance(fe_obj, dict) and str(fe_obj.get("verdict") or "").strip().upper() == "FALSIFIER_MET"
-        de_met = isinstance(de_obj, dict) and str(de_obj.get("verdict") or "").strip().upper() == "FALSIFIER_MET"
-        if fe_met and not de_met:
-            typed_ev_sha = str(fe_obj.get("sha256_evidence") or "").strip().lower()
-        elif de_met and not fe_met:
-            typed_ev_sha = str(de_obj.get("decisive_source_sha256") or "").strip().lower()
-        else:
-            typed_ev_sha = ""
-        if not _HEX64_RE.fullmatch(typed_ev_sha):
-            typed_ev_sha = ""
-
         for row in report_claims:
             if not isinstance(row, dict):
                 continue
@@ -2052,16 +2039,12 @@ def _render_xray_status_strip(
             )
 
             # Keep line number and SHA-256 strictly bound to the SAME source record that produced the verdict.
-            if is_carried_reversal and not recheck_falsified:
-                # Carried reversals originated in an earlier run; never attribute them to a later run's filing.
+            if (is_carried_reversal or typed_falsified) and not recheck_falsified:
+                # Reconcile reports do not bind individual typed/carried reversals to per-claim filing hashes;
+                # omit the per-claim anchor rather than risk attributing a claim to another predicate's filing.
                 safe_sid = ""
                 ln = None
                 sha_raw = ""
-            elif typed_falsified:
-                # Typed falsification must cite the typed evaluation's evidence hash (never the baseline claim hash).
-                safe_sid = ""
-                ln = None
-                sha_raw = typed_ev_sha
             else:
                 new_sha = str(row.get("new_source_sha256") or "").strip().lower()
                 row_sha = str(row.get("source_sha256") or "").strip().lower()

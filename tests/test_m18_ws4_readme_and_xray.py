@@ -1103,80 +1103,88 @@ class XRayTwoSecondVisualLegibilityTests(unittest.TestCase):
         rep49["reconcile_seal_sha256"] = compute_reconcile_seal(rep49)
         html49 = render_broadsheet_html(pkt, reconcile_report=rep49)
         self.assertIn(f"FlipDistance: -{m49} (FALSIFIER_MET · dir: down)", html49)
-        # 3) Typed falsification cites typed sha256_evidence (9999999999), NEVER baseline recheck hash (1111111111).
-        self.assertIn(f"sha256:{ev_sha[:10]}", html49)
+        # 3) Typed falsification omits per-claim filing anchor (never attributes baseline or another predicate's filing).
         self.assertNotIn(f"sha256:{base_sha[:10]}", html49)
+        self.assertNotIn(f"sha256:{ev_sha[:10]}", html49)
 
-        # 4) When docket_evaluation fired and numeric falsifier_evaluation HELD, cite docket decisive_source_sha256!
-        docket_sha = "3" * 64
-        numeric_sha = "4" * 64
-        docket_rep = {
-            "schema_version": "frontier-reconcile-v1",
-            "disposition": "REVISED",
-            "then_vs_now": "CHANGED_MIND",
-            "draft_sha256": draft_sha,
-            "lock_seal_sha256": "a" * 64,
-            "audit_head": "b" * 64,
-            "typed_affected_claim_ids": ["C001"],
-            "claim_dispositions": [
-                {"claim_id": "C001", "disposition": "HELD", "recheck_status": "HELD", "sentence": "Docket claim."}
-            ],
-            "falsifier_evaluation": {
-                "verdict": "NO_NEW_EDITION_HELD",
-                "predicate_sha256": "2" * 64,
-                "sha256_evidence": numeric_sha,
-                "evaluated_at_utc": "2026-11-30T00:00:00Z",
-                "reason_codes": [],
-                "clause_results": [],
-            },
-            "docket_evaluation": {
-                "verdict": "FALSIFIER_MET",
-                "decisive_source_sha256": docket_sha,
-            },
-        }
-        docket_rep["reconcile_seal_sha256"] = compute_reconcile_seal(docket_rep)
-        docket_html = render_broadsheet_html(pkt, reconcile_report=docket_rep)
-        self.assertIn(f"sha256:{docket_sha[:10]}", docket_html)
-        self.assertNotIn(f"sha256:{numeric_sha[:10]}", docket_html)
-
-        # 5) 31-significant-digit margin renders unrounded (no 28-digit normalize() truncation) and 1+1e-260 works;
-        #    carried reversals never borrow a later run's typed evidence hash.
+        # 4) 1 + 1e-512 exact margin renders -1E-512; out-of-range 2e1000000 (decimal.Overflow) preserves valid article!
         sig31 = "1.234567890123456789012345678901E-200"
         self.assertEqual(_format_safe_decimal_str(sig31), sig31)
-        obs260 = "1." + "0" * 259 + "1"
-        carried_sha = "7" * 64
-        carried_rep = {
+        obs512 = "1." + "0" * 511 + "1"
+        rep512 = {
             "schema_version": "frontier-reconcile-v1",
             "disposition": "REVISED",
             "then_vs_now": "CHANGED_MIND",
             "draft_sha256": draft_sha,
             "lock_seal_sha256": "a" * 64,
             "audit_head": "b" * 64,
-            "carried_reversed_claim_ids": ["C001"],
-            "typed_affected_claim_ids": ["C002"],
+            "typed_affected_claim_ids": ["C001", "C002"],
             "claim_dispositions": [
-                {"claim_id": "C001", "disposition": "HELD", "recheck_status": "HELD", "sentence": "Carried reversal."},
-                {"claim_id": "C002", "disposition": "HELD", "recheck_status": "HELD", "sentence": "Fresh typed flip."},
+                {"claim_id": "C001", "disposition": "HELD", "recheck_status": "HELD", "sentence": "Earlier typed flip."},
+                {"claim_id": "C002", "disposition": "HELD", "recheck_status": "HELD", "sentence": "Later typed flip."},
             ],
             "falsifier_evaluation": {
                 "verdict": "FALSIFIER_MET",
                 "predicate_sha256": "2" * 64,
-                "sha256_evidence": carried_sha,
+                "sha256_evidence": "7" * 64,
                 "comparator": ">=",
                 "threshold": "1",
-                "observed_value": obs260,
-                "margin": "1e-260",
-                "delta_from_threshold": "1e-260",
+                "observed_value": obs512,
+                "margin": "1e-512",
+                "delta_from_threshold": "1e-512",
                 "evaluated_at_utc": "2026-11-30T00:00:00Z",
                 "reason_codes": [],
                 "clause_results": [],
             },
         }
-        carried_rep["reconcile_seal_sha256"] = compute_reconcile_seal(carried_rep)
-        carried_html = render_broadsheet_html(pkt, reconcile_report=carried_rep)
-        self.assertIn("FlipDistance: -1E-260 (FALSIFIER_MET · dir: down)", carried_html)
-        # C001 (carried) must NOT display C002's filing hash; C002 (fresh typed flip) displays it once.
-        self.assertEqual(carried_html.count(f"sha256:{carried_sha[:10]}"), 1)
+        rep512["reconcile_seal_sha256"] = compute_reconcile_seal(rep512)
+        html512 = render_broadsheet_html(pkt, reconcile_report=rep512)
+        self.assertIn("FlipDistance: -1E-512 (FALSIFIER_MET · dir: down)", html512)
+        self.assertNotIn("sha256:7777777777", html512)
+
+        # 5) Out-of-range Decimal (decimal.Overflow) in optional report must NOT withdraw a valid article.
+        with tempfile.TemporaryDirectory(prefix="eb-ws4-ovf-") as tmp:
+            root = Path(tmp).resolve()
+            pdir = root / "out" / "run-ovf"
+            pdir.mkdir(parents=True)
+            dtxt = "# Overflow Test\n\nDeck.\n\nClean body.\n"
+            ev = json.dumps({"verified_quotes": [], "counts": {"clean_sources": 0, "quarantined_sources": 0}}).encode("utf-8")
+            (pdir / "draft.md").write_text(dtxt, encoding="utf-8")
+            (pdir / "evidence_packet.json").write_bytes(ev)
+            dsha = hashlib.sha256(dtxt.encode("utf-8")).hexdigest()
+            (pdir / "receipt.json").write_text(
+                json.dumps(
+                    {
+                        "run_id": "run-ovf",
+                        "status": "COMPLETED",
+                        "artifact_hashes": {
+                            "draft.md": dsha,
+                            "evidence_packet.json": hashlib.sha256(ev).hexdigest(),
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            ovf_rep = {
+                "schema_version": "frontier-reconcile-v1",
+                "disposition": "REVISED",
+                "draft_sha256": dsha,
+                "lock_seal_sha256": "a" * 64,
+                "audit_head": "b" * 64,
+                "claim_dispositions": [],
+                "falsifier_evaluation": {
+                    "verdict": "FALSIFIER_MET",
+                    "comparator": ">=",
+                    "threshold": "2e1000000",
+                    "observed_value": "3e1000000",
+                    "margin": "1e1000000",
+                },
+            }
+            ovf_rep["reconcile_seal_sha256"] = compute_reconcile_seal(ovf_rep)
+            site = root / "site"
+            res = publish_packets(root / "out", site, reconcile_report=ovf_rep, workspace_root=root)
+            self.assertEqual(res["articles_published"], 1)
+            self.assertEqual(res["skipped_unverified"], [])
 
     def test_legacy_csp_false_without_sidecars_omits_xray_v2_chrome(self) -> None:
         pkt = _base_packet()

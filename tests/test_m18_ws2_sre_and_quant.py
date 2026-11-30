@@ -1,0 +1,667 @@
+"""M18 WS-2 golden tests: 3rd non-government SRE SLO fixture + Quant Unit Sectet."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from decimal import Decimal
+from pathlib import Path
+
+from frontier.falsifier import (
+    CompositeFalsifier,
+    EvidenceRecord,
+    FalsifierVerdict,
+    SealedConcession,
+    evaluate_falsifier,
+    evaluate_sealed_concession,
+)
+from frontier.lint_arithmetic import (
+    BPS_PP_RELATIVE_PCT_CONFLATION,
+    POWER_ENERGY_UNIT_MISMATCH,
+    QUANT_UNVERIFIABLE,
+    check_power_energy_unit_consistency,
+    check_rate_delta_units,
+    classify_cell_claim_against_receipt,
+    compute_rate_delta_breakdown,
+    detect_table_scale_headers,
+    is_suppressed_value,
+    lint_draft_arithmetic,
+    lint_quant_units,
+    parse_accounting_decimal,
+    parse_quant_cell,
+    reconcile_table_value,
+    to_decimal,
+)
+from frontier.recall import run_recall, verify_recall_manifest
+from frontier.reconcile import run_reconcile, verify_reconcile_decision
+from frontier.redline import extract_numbers, run_recheck, run_redline, verify_claims_lock
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SRE_ROOT = REPO_ROOT / "examples" / "sre_slo_breach"
+
+
+def _load_sre_records(evidence_path: Path) -> list[EvidenceRecord]:
+    payload = json.loads(evidence_path.read_text(encoding="utf-8"))
+    records: list[EvidenceRecord] = []
+    for item in payload["evidence"]:
+        raw_bytes = (SRE_ROOT / item["evidence_path"]).read_bytes()
+        records.append(EvidenceRecord.from_dict({**item, "evidence_bytes": raw_bytes}))
+    return records
+
+
+class TestSreSloBreachFixture(unittest.TestCase):
+    """3rd non-government domain fixture evaluated end-to-end by unmodified engines."""
+
+    def test_lockfile_and_redline_strict_pass_on_non_gov_json_and_csv_receipts(self) -> None:
+        lock_doc = json.loads((SRE_ROOT / "draft.claims.lock").read_text(encoding="utf-8"))
+        ok, errs = verify_claims_lock(lock_doc)
+        self.assertTrue(ok, f"Lockfile failed verification: {errs}")
+        self.assertGreaterEqual(len(lock_doc["claims"]), 3)
+
+        source_exts = {Path(row["rel_path"]).suffix.casefold() for row in lock_doc["sources"]}
+        self.assertIn(".json", source_exts)
+        self.assertIn(".csv", source_exts)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rep = run_redline(
+                SRE_ROOT / "postmortem.md",
+                receipts_dir=SRE_ROOT / "receipts",
+                lock_path=Path(tmp) / "fresh.claims.lock",
+                strict=True,
+            )
+            self.assertTrue(rep["ok"], f"Unexpected redline findings: {rep['findings']}")
+            self.assertEqual(rep["findings"], [])
+            self.assertEqual(rep["locked_claims_count"], len(lock_doc["claims"]))
+
+    def test_falsifier_and_sealed_concession_quiet_vs_breach_and_tamper(self) -> None:
+        spec_raw = json.loads((SRE_ROOT / "falsifier.json").read_text(encoding="utf-8"))
+        spec = CompositeFalsifier.from_dict(spec_raw)
+        self.assertEqual(spec.predicate_sha256(), spec_raw["predicate_sha256"])
+        for clause in spec.clauses:
+            self.assertFalse(clause.source_authority_domain.endswith(".gov"))
+            self.assertEqual(clause.source_authority_domain, "telemetry.acmecloud.example")
+
+        concession = SealedConcession.from_dict(
+            json.loads((SRE_ROOT / "sealed_concession.json").read_text(encoding="utf-8"))
+        )
+        expected_commit = concession.commitment_sha256()
+        self.assertEqual(concession.declared_commitment_sha256, expected_commit)
+        self.assertEqual(concession.pre_committed_at_utc, "2026-11-28T14:00:00Z")
+
+        # 1) Quiet telemetry -> NO_NEW_EDITION_HELD + SealedConcession 'survives' ($0.00, 0 LLM calls)
+        eval_quiet = evaluate_falsifier(
+            spec,
+            _load_sre_records(SRE_ROOT / "evidence_quiet.json"),
+            now_utc="2026-11-29T18:05:00Z",
+        )
+        self.assertEqual(eval_quiet.verdict, FalsifierVerdict.NO_NEW_EDITION_HELD)
+        sc_quiet = evaluate_sealed_concession(
+            concession, eval_quiet, expected_commitment_sha256=expected_commit
+        )
+        self.assertTrue(sc_quiet.verified)
+        self.assertEqual(sc_quiet.selected_outcome, "survives")
+        self.assertEqual(sc_quiet.selected_text, concession.text_survives)
+        self.assertEqual(sc_quiet.llm_calls, 0)
+        self.assertEqual(sc_quiet.cost_usd, 0.0)
+
+        # 2) Breaching telemetry -> FALSIFIER_MET + exact Decimal FlipDistance + SealedConcession 'falsified'
+        eval_breach = evaluate_falsifier(
+            spec,
+            _load_sre_records(SRE_ROOT / "evidence_breach.json"),
+            now_utc="2026-11-30T04:20:00Z",
+        )
+        self.assertEqual(eval_breach.verdict, FalsifierVerdict.FALSIFIER_MET)
+        clause_by_id = {c.metric_id: c for c in eval_breach.clause_results}
+        self.assertEqual(clause_by_id["checkout_api_p99_latency_ms"].delta_from_threshold, Decimal("18"))
+        self.assertEqual(
+            clause_by_id["checkout_api_error_budget_remaining_pct"].delta_from_threshold,
+            Decimal("-8.6"),
+        )
+        sc_breach = evaluate_sealed_concession(
+            concession, eval_breach, expected_commitment_sha256=expected_commit
+        )
+        self.assertTrue(sc_breach.verified)
+        self.assertEqual(sc_breach.selected_outcome, "falsified")
+        self.assertEqual(sc_breach.selected_text, concession.text_falsified)
+        self.assertEqual(sc_breach.llm_calls, 0)
+        self.assertEqual(sc_breach.cost_usd, 0.0)
+
+        # 3) Pre-window evaluation -> PRE_EMBARGO_PENDING + SealedConcession 'halt'
+        eval_early = evaluate_falsifier(
+            spec,
+            _load_sre_records(SRE_ROOT / "evidence_quiet.json"),
+            now_utc="2026-11-28T23:59:59Z",
+        )
+        self.assertEqual(eval_early.verdict, FalsifierVerdict.PRE_EMBARGO_PENDING)
+        sc_early = evaluate_sealed_concession(
+            concession, eval_early, expected_commitment_sha256=expected_commit
+        )
+        self.assertTrue(sc_early.verified)
+        self.assertEqual(sc_early.selected_outcome, "halt")
+
+        # 4) 1-byte evidence tamper -> DATA_INVALID (fail closed)
+        tampered = _load_sre_records(SRE_ROOT / "evidence_breach.json")
+        bad_rec = EvidenceRecord(
+            metric_id=tampered[0].metric_id,
+            observed_value=tampered[0].observed_value,
+            sha256_evidence=tampered[0].sha256_evidence,
+            source_url=tampered[0].source_url,
+            observed_at_utc=tampered[0].observed_at_utc,
+            evidence_bytes=tampered[0].evidence_bytes + b" ",
+            evidence_path=tampered[0].evidence_path,
+        )
+        eval_tampered = evaluate_falsifier(spec, [bad_rec, tampered[1]], now_utc="2026-11-30T04:20:00Z")
+        self.assertEqual(eval_tampered.verdict, FalsifierVerdict.DATA_INVALID)
+
+    def test_reconcile_and_recall_end_to_end_quiet_and_breach(self) -> None:
+        lock_doc = json.loads((SRE_ROOT / "draft.claims.lock").read_text(encoding="utf-8"))
+        lock_seal = lock_doc["lock_seal_sha256"]
+        valid_ids = {c["claim_id"] for c in lock_doc["claims"]}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            # Quiet telemetry -> HELD (exit 0) + recall SHIP (exit 0)
+            rec_quiet = run_reconcile(
+                lock_path=SRE_ROOT / "draft.claims.lock",
+                feed_dir=SRE_ROOT / "telemetry_quiet",
+                falsifier_spec_path=SRE_ROOT / "falsifier.json",
+                evidence_json_path=SRE_ROOT / "evidence_quiet.json",
+                as_of_utc="2026-11-28T14:00:00Z",
+                now_utc="2026-11-29T18:05:00Z",
+                out_path=t / "reconcile_quiet.json",
+                state_dir=t / "state_quiet",
+            )
+            self.assertEqual(rec_quiet["disposition"], "HELD")
+            self.assertEqual(rec_quiet["exit_code"], 0)
+            self.assertEqual(rec_quiet["falsifier_evaluation"]["verdict"], "NO_NEW_EDITION_HELD")
+            ok_dec, errs_dec = verify_reconcile_decision(
+                rec_quiet, expect_lock_seal=lock_seal, valid_claim_ids=valid_ids
+            )
+            self.assertTrue(ok_dec, errs_dec)
+
+            recall_quiet = run_recall(
+                reconcile_path=t / "reconcile_quiet.json",
+                lock_path=SRE_ROOT / "draft.claims.lock",
+                scan_dir=SRE_ROOT / "downstream",
+                manifest_path=t / "recall_quiet.json",
+                state_dir=t / "state_quiet",
+            )
+            self.assertEqual(recall_quiet["exit_code"], 0)
+            self.assertEqual(recall_quiet["summary"]["ship_count"], 2)
+            self.assertEqual(recall_quiet["summary"]["halt_count"], 0)
+            ok_man, errs_man = verify_recall_manifest(recall_quiet)
+            self.assertTrue(ok_man, errs_man)
+
+            # Breaching telemetry -> REVISED (exit 3) + recall HALT (exit 3)
+            rec_breach = run_reconcile(
+                lock_path=SRE_ROOT / "draft.claims.lock",
+                feed_dir=SRE_ROOT / "telemetry_breach",
+                falsifier_spec_path=SRE_ROOT / "falsifier.json",
+                evidence_json_path=SRE_ROOT / "evidence_breach.json",
+                as_of_utc="2026-11-28T14:00:00Z",
+                now_utc="2026-11-30T04:20:00Z",
+                out_path=t / "reconcile_breach.json",
+                state_dir=t / "state_breach",
+            )
+            self.assertEqual(rec_breach["disposition"], "REVISED")
+            self.assertEqual(rec_breach["exit_code"], 3)
+            self.assertEqual(rec_breach["falsifier_evaluation"]["verdict"], "FALSIFIER_MET")
+            self.assertEqual(rec_breach["then_vs_now"], "CHANGED_MIND")
+
+            recall_breach = run_recall(
+                reconcile_path=t / "reconcile_breach.json",
+                lock_path=SRE_ROOT / "draft.claims.lock",
+                scan_dir=SRE_ROOT / "downstream",
+                manifest_path=t / "recall_breach.json",
+                state_dir=t / "state_breach",
+            )
+            self.assertEqual(recall_breach["exit_code"], 3)
+            self.assertEqual(recall_breach["summary"]["halt_count"], 2)
+            self.assertEqual(recall_breach["summary"]["ship_count"], 0)
+            file_statuses = {row["rel_path"]: row["status"] for row in recall_breach["files"]}
+            self.assertEqual(
+                file_statuses,
+                {"customer_renewal_brief.md": "HALT", "runbook.md": "HALT"},
+            )
+
+    def test_cli_exit_codes_quiet_zero_and_breach_three(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            # CLI quiet reconcile -> exit 0
+            p_q = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "frontier",
+                    "reconcile",
+                    "--lock",
+                    str(SRE_ROOT / "draft.claims.lock"),
+                    "--feed",
+                    str(SRE_ROOT / "telemetry_quiet"),
+                    "--falsifier-spec",
+                    str(SRE_ROOT / "falsifier.json"),
+                    "--evidence-json",
+                    str(SRE_ROOT / "evidence_quiet.json"),
+                    "--as-of",
+                    "2026-11-28T14:00:00Z",
+                    "--now",
+                    "2026-11-29T18:05:00Z",
+                    "--out",
+                    str(t / "cli_quiet.json"),
+                    "--state-dir",
+                    str(t / "cli_state_q"),
+                    "--json",
+                ],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_q.returncode, 0, f"stderr={p_q.stderr}\nstdout={p_q.stdout}")
+
+            # CLI quiet recall -> exit 0
+            p_rq = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "frontier",
+                    "recall",
+                    "--reconcile",
+                    str(t / "cli_quiet.json"),
+                    "--lock",
+                    str(SRE_ROOT / "draft.claims.lock"),
+                    "--scan",
+                    str(SRE_ROOT / "downstream"),
+                    "--manifest",
+                    str(t / "cli_recall_q.json"),
+                    "--state-dir",
+                    str(t / "cli_state_q"),
+                    "--json",
+                ],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_rq.returncode, 0, f"stderr={p_rq.stderr}\nstdout={p_rq.stdout}")
+
+            # CLI breach reconcile -> exit 3
+            p_b = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "frontier",
+                    "reconcile",
+                    "--lock",
+                    str(SRE_ROOT / "draft.claims.lock"),
+                    "--feed",
+                    str(SRE_ROOT / "telemetry_breach"),
+                    "--falsifier-spec",
+                    str(SRE_ROOT / "falsifier.json"),
+                    "--evidence-json",
+                    str(SRE_ROOT / "evidence_breach.json"),
+                    "--as-of",
+                    "2026-11-28T14:00:00Z",
+                    "--now",
+                    "2026-11-30T04:20:00Z",
+                    "--out",
+                    str(t / "cli_breach.json"),
+                    "--state-dir",
+                    str(t / "cli_state_b"),
+                    "--json",
+                ],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_b.returncode, 3, f"stderr={p_b.stderr}\nstdout={p_b.stdout}")
+
+            # CLI breach recall -> exit 3
+            p_rb = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "frontier",
+                    "recall",
+                    "--reconcile",
+                    str(t / "cli_breach.json"),
+                    "--lock",
+                    str(SRE_ROOT / "draft.claims.lock"),
+                    "--scan",
+                    str(SRE_ROOT / "downstream"),
+                    "--manifest",
+                    str(t / "cli_recall_b.json"),
+                    "--state-dir",
+                    str(t / "cli_state_b"),
+                    "--json",
+                ],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_rb.returncode, 3, f"stderr={p_rb.stderr}\nstdout={p_rb.stdout}")
+
+
+class TestQuantUnitSectet(unittest.TestCase):
+    """Golden tests for all 5 Quant Unit Sectet pillars in lint_arithmetic.py & redline.py."""
+
+    # --- (a) bps vs pp vs relative % ---
+
+    def test_bps_pp_relative_pct_breakdown_and_structured_checks(self) -> None:
+        bd = compute_rate_delta_breakdown("4.50", "4.75")
+        self.assertEqual(bd.delta_pp, Decimal("0.25"))
+        self.assertEqual(bd.delta_bps, Decimal("25"))
+        self.assertIsNotNone(bd.relative_pct)
+        assert bd.relative_pct is not None
+        self.assertEqual(round(bd.relative_pct, 2), Decimal("5.56"))
+
+        # Valid statements in all 3 units
+        self.assertEqual(
+            check_rate_delta_units(before_pct="4.50", after_pct="4.75", claimed_change="25", claimed_unit="bps"),
+            [],
+        )
+        self.assertEqual(
+            check_rate_delta_units(before_pct="4.50", after_pct="4.75", claimed_change="0.25", claimed_unit="pp"),
+            [],
+        )
+        self.assertEqual(
+            check_rate_delta_units(before_pct="4.50", after_pct="4.75", claimed_change="5.56", claimed_unit="%"),
+            [],
+        )
+
+        # Conflating +25 bps as +25%
+        f_bps_as_pct = check_rate_delta_units(
+            before_pct="4.50", after_pct="4.75", claimed_change="25", claimed_unit="%"
+        )
+        self.assertEqual([f.code for f in f_bps_as_pct], [BPS_PP_RELATIVE_PCT_CONFLATION])
+
+        # Conflating +0.25 pp as +0.25% relative
+        f_pp_as_pct = check_rate_delta_units(
+            before_pct="4.50", after_pct="4.75", claimed_change="0.25", claimed_unit="%"
+        )
+        self.assertEqual([f.code for f in f_pp_as_pct], [BPS_PP_RELATIVE_PCT_CONFLATION])
+
+        # High availability 99.99% -> 99.50%: unqualified "0.49% drop" flagged; pp/bps/relative pass
+        f_avail_pct = check_rate_delta_units(
+            before_pct="99.99", after_pct="99.50", claimed_change="-0.49", claimed_unit="%"
+        )
+        self.assertEqual([f.code for f in f_avail_pct], [BPS_PP_RELATIVE_PCT_CONFLATION])
+        self.assertEqual(
+            check_rate_delta_units(before_pct="99.99", after_pct="99.50", claimed_change="-0.49", claimed_unit="pp"),
+            [],
+        )
+        self.assertEqual(
+            check_rate_delta_units(before_pct="99.99", after_pct="99.50", claimed_change="-49", claimed_unit="bps"),
+            [],
+        )
+        self.assertEqual(
+            check_rate_delta_units(
+                before_pct="99.99",
+                after_pct="99.50",
+                claimed_change="-0.49",
+                claimed_unit="%",
+                explicit_relative=True,
+            ),
+            [],
+        )
+
+    def test_bps_pp_relative_pct_prose_and_redline_tier1(self) -> None:
+        bad_prose = (
+            "The policy yield moved from 4.50% to 4.75%, so borrowing costs rose 25%.\n"
+            "Service availability slipped from 99.99% to 99.50%, a 0.49% drop.\n"
+            "Mortgage rates climbed from 4.50% to 4.75%, increasing by 0.25%.\n"
+        )
+        findings = lint_quant_units(bad_prose)
+        self.assertEqual(len(findings), 3)
+        self.assertTrue(all(f.code == BPS_PP_RELATIVE_PCT_CONFLATION for f in findings))
+
+        good_prose = (
+            "The policy yield moved from 4.50% to 4.75%, rising by 25 bps (+0.25 pp, or +5.56% relative).\n"
+            "Service availability slipped from 99.99% to 99.50%, a 0.49 percentage point drop (-49 bps).\n"
+        )
+        self.assertEqual(lint_quant_units(good_prose), [])
+        self.assertEqual(lint_draft_arithmetic(good_prose), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            draft = Path(tmp) / "rates.md"
+            draft.write_text(bad_prose, encoding="utf-8")
+            rep = run_redline(draft, strict=True)
+            self.assertFalse(rep["ok"])
+            unit_findings = [f for f in rep["findings"] if f["kind"] == "UNIT_MISMATCH"]
+            self.assertEqual(len(unit_findings), 3)
+
+    # --- (b) Table scale-header awareness ---
+
+    def test_table_scale_headers_unit_and_redline_reconcile(self) -> None:
+        hdrs = detect_table_scale_headers(
+            "Table 1. Payrolls (in thousands)\n"
+            "Table 2. Consolidated Revenue ($ in millions)\n"
+            "Table 3. Sovereign Debt (in billions)\n"
+        )
+        self.assertEqual([h.multiplier for h in hdrs], [Decimal("1000"), Decimal("1000000"), Decimal("1000000000")])
+        self.assertEqual([h.currency for h in hdrs], [None, "$", None])
+
+        ok1, val1, st1 = reconcile_table_value("31,000", "31", scale_header_text="Nonfarm payrolls (in thousands)")
+        self.assertTrue(ok1)
+        self.assertEqual(val1, Decimal("31000"))
+        self.assertEqual(st1, "HELD")
+
+        ok2, val2, st2 = reconcile_table_value("$1.42B", "1,420", scale_header_text="Revenue ($ in millions)")
+        self.assertTrue(ok2)
+        self.assertEqual(val2, Decimal("1420000000"))
+        self.assertEqual(st2, "HELD")
+
+        ok3, val3, st3 = reconcile_table_value("$1,420M", "$1.42B")
+        self.assertTrue(ok3)
+        self.assertEqual(val3, Decimal("1420000000"))
+        self.assertEqual(st3, "HELD")
+
+        ok4, val4, st4 = reconcile_table_value("-$42.5M", "(42.5)", scale_header_text="Operating loss ($ in millions)")
+        self.assertTrue(ok4)
+        self.assertEqual(val4, Decimal("-42500000"))
+        self.assertEqual(st4, "HELD")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            receipts = t / "receipts"
+            receipts.mkdir()
+            (receipts / "financials.md").write_text(
+                "# Quarterly Financial Table ($ in millions)\n\n"
+                "Cloud segment revenue totaled 1,420 in Q3 2026.\n"
+                "Operating income in the retail division was (42.5) during Q3 2026.\n",
+                encoding="utf-8",
+            )
+            draft = t / "brief.md"
+            draft.write_text(
+                "Cloud segment revenue totaled $1.42B in Q3 2026 [S001].\n"
+                "Operating income in the retail division was ($42.5M) during Q3 2026 [S001].\n",
+                encoding="utf-8",
+            )
+            lock_path = t / "draft.claims.lock"
+            rep = run_redline(draft, receipts_dir=receipts, lock_path=lock_path, strict=True)
+            self.assertTrue(rep["ok"], f"Unexpected findings: {rep['findings']}")
+            self.assertEqual(rep["locked_claims_count"], 2)
+
+            # Tier 3 recheck against same scaled table confirms both claims HELD
+            recheck = run_recheck(lock_path, receipts)
+            self.assertTrue(recheck["ok"], f"Unexpected stale claims: {recheck['stale_claims']}")
+            self.assertEqual(recheck["held_count"], 2)
+
+    # --- (c) Accounting parenthetical negatives + k/M/B/T suffixes ---
+
+    def test_accounting_parenthetical_negatives_and_suffixes(self) -> None:
+        self.assertEqual(parse_accounting_decimal("(1,250.00)"), (Decimal("-1250.00"), "count"))
+        self.assertEqual(parse_accounting_decimal("($42.5M)"), (Decimal("-42500000"), "$"))
+        self.assertEqual(parse_accounting_decimal("$1,420M"), (Decimal("1420000000"), "$"))
+        self.assertEqual(parse_accounting_decimal("$1.42B"), (Decimal("1420000000"), "$"))
+        self.assertEqual(parse_accounting_decimal("$2.5T"), (Decimal("2500000000000"), "$"))
+        self.assertEqual(parse_accounting_decimal("42.5k"), (Decimal("42500"), "count"))
+        with self.assertRaises(ValueError):
+            parse_accounting_decimal(42.5)  # float refused
+
+        nums = extract_numbers(
+            "Operating loss was ($42.5M) and cash adjustment was (1,250.00); "
+            "enterprise valuation reached $1.42B, or $1,420M, in a $2.5T market with 12.5k accounts."
+        )
+        pairs = [(n.raw, n.value, n.unit, n.sign) for n in nums]
+        self.assertIn(("($42.5M)", Decimal("-42500000"), "$", -1), pairs)
+        self.assertIn(("(1,250.00)", Decimal("-1250.00"), "count", -1), pairs)
+        self.assertIn(("$1.42B", Decimal("1420000000"), "$", 1), pairs)
+        self.assertIn(("$1,420M", Decimal("1420000000"), "$", 1), pairs)
+        self.assertIn(("$2.5T", Decimal("2500000000000"), "$", 1), pairs)
+        self.assertIn(("12.5k", Decimal("12500"), "count", 1), pairs)
+
+        # Benign parens must NOT become accounting negatives
+        benign = extract_numbers("In (2026), steps (1) and (2) grew modestly (5%) via (202) 691-5200 with (+31,000).")
+        self.assertFalse(any(n.sign < 0 for n in benign), f"Unexpected negative in benign text: {benign}")
+
+    # --- (d) Power vs energy unit mismatch ---
+
+    def test_power_vs_energy_unit_mismatch_structured_prose_and_receipts(self) -> None:
+        # Cross-dimension mismatches flagged
+        for du, su in (("MW", "MWh"), ("MWh", "MW"), ("GW", "GWh"), ("kW", "kWh")):
+            res = check_power_energy_unit_consistency(
+                draft_value="500", draft_unit=du, source_value="500", source_unit=su
+            )
+            self.assertEqual([r.code for r in res], [POWER_ENERGY_UNIT_MISMATCH])
+
+        # Same-dimension conversions pass exactly
+        self.assertEqual(
+            check_power_energy_unit_consistency(
+                draft_value="1", draft_unit="MW", source_value="1000", source_unit="kW"
+            ),
+            [],
+        )
+        self.assertEqual(
+            check_power_energy_unit_consistency(
+                draft_value="1.5", draft_unit="GWh", source_value="1500", source_unit="MWh"
+            ),
+            [],
+        )
+
+        # In-prose semantic mismatch detection
+        bad = (
+            "The solar array generated 500 MW during July.\n"
+            "The turbine has a nameplate capacity of 1.2 GWh.\n"
+        )
+        qf = lint_quant_units(bad)
+        self.assertEqual(len(qf), 2)
+        self.assertTrue(all(f.code == POWER_ENERGY_UNIT_MISMATCH for f in qf))
+
+        # Valid energy/power prose stays quiet
+        good = (
+            "The solar array generated 500 MWh during July.\n"
+            "The turbine has a nameplate capacity of 1.2 GW.\n"
+            "The grid battery is rated at 100 MW / 400 MWh with storage capacity of 400 MWh.\n"
+            "The peaker plant delivered 200 MW for 4 hours.\n"
+        )
+        self.assertEqual(lint_quant_units(good), [])
+
+        # Receipt-backed Tier 2 mismatch (draft '250 MW' vs receipt '250 MWh')
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            receipts = t / "receipts"
+            receipts.mkdir()
+            (receipts / "grid_report.md").write_text(
+                "The Moss Landing battery dispatched 250 MWh to the evening peak on August 12.\n",
+                encoding="utf-8",
+            )
+            draft = t / "energy_draft.md"
+            draft.write_text(
+                "The Moss Landing battery dispatched 250 MW to the evening peak on August 12 [S001].\n",
+                encoding="utf-8",
+            )
+            rep = run_redline(draft, receipts_dir=receipts, strict=True)
+            self.assertFalse(rep["ok"])
+            self.assertIn("UNIT_MISMATCH", [f["kind"] for f in rep["findings"]])
+
+    # --- (e) Statistical suppression / missing-value tokens -> UNVERIFIABLE (never 0) ---
+
+    def test_suppressed_tokens_classified_unverifiable_never_zero(self) -> None:
+        suppressed = ("(NA)", "(D)", "(S)", "N/A", "—", "-", "*", "–", "NA")
+        for tok in suppressed:
+            self.assertTrue(is_suppressed_value(tok), f"Expected suppressed: {tok!r}")
+            cell = parse_quant_cell(tok)
+            self.assertEqual(cell.status, QUANT_UNVERIFIABLE)
+            self.assertIsNone(cell.value)
+            self.assertEqual(classify_cell_claim_against_receipt("0", tok), QUANT_UNVERIFIABLE)
+            self.assertEqual(classify_cell_claim_against_receipt("42", tok), QUANT_UNVERIFIABLE)
+            with self.assertRaises(ValueError):
+                to_decimal(tok)
+            with self.assertRaises(ValueError):
+                parse_accounting_decimal(tok)
+
+        # Numeric 0 is NOT suppressed
+        self.assertFalse(is_suppressed_value("0"))
+        zero_cell = parse_quant_cell("0")
+        self.assertEqual(zero_cell.status, "NUMERIC")
+        self.assertEqual(zero_cell.value, Decimal("0"))
+        self.assertEqual(classify_cell_claim_against_receipt("0", "0"), "HELD")
+
+        # Tier 2 redline flags coercing suppressed receipt cell (D) to 0
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            receipts = t / "receipts"
+            receipts.mkdir()
+            (receipts / "county_table.md").write_text(
+                "Alpine County semiconductor employment in October 2026 was reported as (D) due to disclosure rules.\n",
+                encoding="utf-8",
+            )
+            draft_zero = t / "draft_zero.md"
+            draft_zero.write_text(
+                "Alpine County semiconductor employment in October 2026 was 0 jobs [S001].\n",
+                encoding="utf-8",
+            )
+            rep = run_redline(draft_zero, receipts_dir=receipts, strict=True)
+            self.assertFalse(rep["ok"])
+            sup_findings = [f for f in rep["findings"] if f["kind"] == "SUPPRESSED_VALUE_AS_ZERO"]
+            self.assertEqual(len(sup_findings), 1)
+            self.assertEqual(sup_findings[0]["details"]["classification"], "UNVERIFIABLE")
+            self.assertEqual(sup_findings[0]["details"]["suppression_token"], "(D)")
+            self.assertEqual(rep["locked_claims_count"], 0)
+
+        # Tier 3 recheck: previously locked claim (even 0!) against new suppressed filing -> UNVERIFIABLE
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            v1 = t / "v1"
+            v2 = t / "v2"
+            v1.mkdir()
+            v2.mkdir()
+            (v1 / "county_v1.md").write_text(
+                "QCEW Regional Labor Bulletin — Release 2026-10.\n"
+                "Table 4 tracks quarterly county industry employment across small rural jurisdictions.\n"
+                "Alpine County semiconductor payroll change in October 2026 stood at 0 jobs.\n",
+                encoding="utf-8",
+            )
+            (v2 / "county_v2.md").write_text(
+                "QCEW Regional Labor Bulletin — Revised Release 2026-11.\n"
+                "Disclosure review updated several small-cell county rows.\n"
+                "Alpine County semiconductor payroll change in October 2026 is withheld as (D) pending disclosure review.\n",
+                encoding="utf-8",
+            )
+            draft = t / "draft.md"
+            draft.write_text(
+                "Analysts reviewing the rural tech cluster noted flat hiring.\n"
+                "Alpine County semiconductor payroll change in October 2026 was 0 jobs [S001].\n",
+                encoding="utf-8",
+            )
+            lock_path = t / "draft.claims.lock"
+            rep = run_redline(draft, receipts_dir=v1, lock_path=lock_path, strict=True)
+            self.assertTrue(rep["ok"], rep["findings"])
+            self.assertEqual(rep["locked_claims_count"], 1)
+
+            recheck = run_recheck(lock_path, v2)
+            self.assertFalse(recheck["ok"])
+            self.assertEqual(recheck["held_count"], 0)
+            self.assertEqual(recheck["claims"][0]["status"], "UNVERIFIABLE")
+            self.assertIn("(D)", recheck["claims"][0]["detail"])
+            self.assertIn("never coerced to 0", recheck["claims"][0]["detail"])
+
+
+if __name__ == "__main__":
+    unittest.main()

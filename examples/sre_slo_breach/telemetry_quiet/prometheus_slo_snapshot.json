@@ -1,0 +1,15 @@
+{
+  "schema": "prometheus.slo.snapshot.v1",
+  "service": "checkout-api",
+  "cluster": "prod-us-east-1",
+  "published_at": "2026-11-29T18:00:00Z",
+  "source_url": "https://telemetry.acmecloud.example/v1/slo/checkout-api/2026-11-29",
+  "window_hours": 24,
+  "p99_latency_ms": 142,
+  "slo_p99_target_ms": 180,
+  "error_budget_remaining_pct": 84.2,
+  "slo_availability_pct": 99.98,
+  "p99_latency_summary": "Checkout API rolling 24-hour p99 latency measured 142 ms after the regional failover drill.",
+  "error_budget_summary": "Checkout API 30-day error budget remaining held at 84.2% following failover recovery.",
+  "attestation": "Regional checkout pods remained inside the 180 ms p99 latency objective across the November 28 observation window."
+}

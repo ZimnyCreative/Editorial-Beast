@@ -41,7 +41,17 @@ from frontier.corpus import (
     ingest_corpus,
     ingest_corpus_file,
 )
-from frontier.lint_arithmetic import ArithmeticFinding, lint_draft_arithmetic
+from frontier.lint_arithmetic import (
+    ArithmeticFinding,
+    BPS_PP_RELATIVE_PCT_CONFLATION,
+    POWER_ENERGY_UNIT_MISMATCH,
+    TableScaleHeader,
+    detect_table_scale_headers,
+    is_suppressed_value,
+    lint_draft_arithmetic,
+    lint_quant_units,
+    normalize_power_energy_unit,
+)
 from frontier.learning import (
     DEFAULT_ESCALATION_THRESHOLD,
     REDLINE_KIND_TO_DEFECT,
@@ -215,8 +225,11 @@ _PART_WHOLE_CUE_RE = re.compile(
 
 # Numeric extraction: strict left boundary, no quadratic sign-space backtracking, scoped case-insensitive units.
 _UNIT_ALT = (
-    r"(?:%|(?:(?i:percent|percentage\s+points?|pp|k|thousand|million|billion|"
-    r"days?|hours?|minutes?|weeks?|months?|years?|copies|books|items|readers|accounts|sites|trips|delays|jobs|ms)|M|B|m)\b)"
+    r"(?:%|(?:kWh|MWh|GWh|TWh|kW|MW|GW|TW|"
+    r"(?i:kilowatt[-\s]+hours?|megawatt[-\s]+hours?|gigawatt[-\s]+hours?|terawatt[-\s]+hours?|"
+    r"kilowatts?|megawatts?|gigawatts?|terawatts?|"
+    r"basis\s+points?|bps|percentage\s+points?|pp|percent|k|thousand|million|billion|trillion|"
+    r"days?|hours?|minutes?|weeks?|months?|years?|copies|books|items|readers|accounts|sites|trips|delays|jobs|ms)|M|B|T|m)\b)"
 )
 _NUMBER_RE = re.compile(
     r"(?<![A-Za-z0-9.])(?:(?P<sign>[+−-])\s*)?(?P<currency>\$)?"
@@ -456,14 +469,73 @@ def extract_numbers(text: str) -> list[ExtractedNumber]:
         if dec is None:
             continue
         suffix_orig = (m.group("suffix") or "").strip()
-        suffix_low = suffix_orig.casefold()
+        suffix_low = " ".join(suffix_orig.split()).casefold()
         currency = m.group("currency") or ""
         sign_str = m.group("sign") or ""
         has_grouping = "," in raw_num or "_" in raw_num
 
-        # Only skip ungrouped bare 4-digit calendar years (never skip comma-grouped "2,000").
+        # Detect accounting parenthetical negatives such as (1,250.00), ($42.5M), or table cell | (350) |.
+        has_open_paren = m.start() > 0 and norm[m.start() - 1] == "("
+        has_close_paren = m.end() < len(norm) and norm[m.end()] == ")"
+        is_phone_area_code = has_open_paren and has_close_paren and bool(
+            re.match(r"^\)\s*\d{3}[-.\s]\d{4}\b", norm[m.end() :])
+        )
+        prefix_before_paren = norm[: m.start() - 1].rstrip() if has_open_paren else ""
+        suffix_after_paren = norm[m.end() + 1 :].lstrip() if has_close_paren else ""
+        in_table_cell_parens = (
+            has_open_paren
+            and has_close_paren
+            and (not prefix_before_paren or prefix_before_paren[-1] in ("|", ",", "\t", ":"))
+            and (not suffix_after_paren or suffix_after_paren[0] in ("|", ",", "\t", "\n"))
+        )
+        has_decimal = "." in raw_num
+
+        scale = Decimal(1)
+        unit = "$" if currency == "$" else "count"
+        pe_unit = normalize_power_energy_unit(suffix_orig) if suffix_orig else None
+        if suffix_low in ("%", "percent"):
+            unit = "%"
+        elif suffix_low in ("bps", "basis point", "basis points"):
+            unit = "bps"
+        elif suffix_low in ("pp", "percentage point", "percentage points"):
+            unit = "pp"
+        elif suffix_low in ("k", "thousand"):
+            scale = Decimal("1000")
+        elif suffix_orig == "M" or suffix_low == "million":
+            scale = Decimal("1000000")
+        elif suffix_orig == "B" or suffix_low == "billion":
+            scale = Decimal("1000000000")
+        elif suffix_orig == "T" or suffix_low == "trillion":
+            scale = Decimal("1000000000000")
+        elif suffix_orig == "m":
+            if currency == "$":
+                scale = Decimal("1000000")
+            else:
+                unit = "m"
+        elif pe_unit is not None:
+            unit = pe_unit[1]
+        elif suffix_low:
+            unit = suffix_low.rstrip("s") if suffix_low != "ms" else "ms"
+
+        is_accounting_neg = (
+            has_open_paren
+            and has_close_paren
+            and not sign_str
+            and not is_phone_area_code
+            and unit not in ("%", "pp", "bps")
+            and (
+                currency == "$"
+                or has_grouping
+                or scale > 1
+                or has_decimal
+                or in_table_cell_parens
+            )
+        )
+
+        # Only skip ungrouped bare 4-digit calendar years (never skip comma-grouped "2,000" or accounting negatives).
         if (
-            not suffix_low
+            not is_accounting_neg
+            and not suffix_low
             and not currency
             and not sign_str
             and not has_grouping
@@ -475,26 +547,6 @@ def extract_numbers(text: str) -> list[ExtractedNumber]:
             if not re.search(r"(?:from|to|->|→|\btotal\b|\bcount\b)\s*$", before):
                 continue
 
-        scale = Decimal(1)
-        unit = "$" if currency == "$" else "count"
-        if suffix_low in ("%", "percent"):
-            unit = "%"
-        elif suffix_low in ("pp", "percentage point", "percentage points"):
-            unit = "pp"
-        elif suffix_low in ("k", "thousand"):
-            scale = Decimal("1000")
-        elif suffix_orig == "M" or suffix_low == "million":
-            scale = Decimal("1000000")
-        elif suffix_orig == "B" or suffix_low == "billion":
-            scale = Decimal("1000000000")
-        elif suffix_orig == "m":
-            if currency == "$":
-                scale = Decimal("1000000")
-            else:
-                unit = "m"
-        elif suffix_low:
-            unit = suffix_low.rstrip("s") if suffix_low != "ms" else "ms"
-
         try:
             val = dec * scale
         except (InvalidOperation, ArithmeticError):
@@ -502,7 +554,13 @@ def extract_numbers(text: str) -> list[ExtractedNumber]:
         if not val.is_finite():
             continue
 
-        if sign_str == "-":
+        span = (m.start(), m.end())
+        raw_out = m.group(0).strip()
+        if is_accounting_neg:
+            val = -abs(val)
+            span = (m.start() - 1, m.end() + 1)
+            raw_out = norm[span[0] : span[1]].strip()
+        elif sign_str == "-":
             val = -abs(val)
         elif sign_str == "+":
             val = abs(val)
@@ -515,7 +573,7 @@ def extract_numbers(text: str) -> list[ExtractedNumber]:
                 val = -abs(val)
 
         sign = -1 if val < 0 else (1 if val > 0 else 0)
-        out.append(ExtractedNumber(raw=m.group(0).strip(), value=val, unit=unit, sign=sign, span=(m.start(), m.end())))
+        out.append(ExtractedNumber(raw=raw_out, value=val, unit=unit, sign=sign, span=span))
     return out
 
 
@@ -1444,6 +1502,98 @@ def _portable_output_path(path: Path, anchor: Path | None = None) -> str:
     return resolved.name
 
 
+_EXPLICIT_MAG_SUFFIX_RE = re.compile(
+    r"(?:(?i:thousand|million|billion|trillion|\bk\b)|[MBT])$"
+)
+_INLINE_SUPPRESSION_RE = re.compile(
+    r"(?:"
+    r"\((?:NA|N/A|N\.A\.|D|S)\)"
+    r"|(?<![A-Za-z0-9/])N/A(?![A-Za-z0-9/])"
+    r"|(?:^|[|,:=\t])\s*(?:—|–|-|\*)\s*(?:$|[|,;\t.])"
+    r")",
+    re.I,
+)
+
+
+def _find_suppression_token(text: str) -> str | None:
+    """Return the first statistical suppression / missing-value token in ``text``, or ``None``."""
+    stripped = text.strip()
+    if is_suppressed_value(stripped):
+        return stripped
+    m = _INLINE_SUPPRESSION_RE.search(text)
+    if m is None:
+        return None
+    tok = m.group(0).strip(" |,:=\t;.")
+    return tok if is_suppressed_value(tok) else None
+
+
+def _has_explicit_magnitude_suffix(num: ExtractedNumber) -> bool:
+    raw = num.raw.strip().rstrip(")")
+    return bool(_EXPLICIT_MAG_SUFFIX_RE.search(raw))
+
+
+def _scaled_value_for_headers(
+    sn: ExtractedNumber,
+    target_unit: str,
+    target_value: Decimal,
+    headers: list[TableScaleHeader],
+) -> Decimal | None:
+    """Return exact scaled table value matching ``target_value`` under ``headers``, or ``None``."""
+    if not headers or _has_explicit_magnitude_suffix(sn):
+        return None
+    if sn.unit not in ("count", "$") or target_unit not in ("count", "job", "$"):
+        return None
+    for hdr in headers:
+        if target_unit == "$" and sn.unit != "$" and hdr.currency != "$":
+            continue
+        scaled = sn.value * hdr.multiplier
+        if scaled == target_value:
+            return scaled
+    return None
+
+
+def _power_energy_relation(a: ExtractedNumber, b: ExtractedNumber) -> tuple[str, Decimal, Decimal] | None:
+    """Compare two power/energy numbers; returns ``(relation, a_base, b_base)`` or ``None``."""
+    pa = normalize_power_energy_unit(a.unit)
+    pb = normalize_power_energy_unit(b.unit)
+    if pa is None or pb is None:
+        return None
+    a_dim, _, a_fac = pa
+    b_dim, _, b_fac = pb
+    a_base = a.value * a_fac
+    b_base = b.value * b_fac
+    if a_dim != b_dim:
+        return ("DIMENSION_MISMATCH", a_base, b_base)
+    if a_base == b_base:
+        return ("MATCH", a_base, b_base)
+    return ("SAME_DIM_DRIFT", a_base, b_base)
+
+
+def detect_quant_unit_defects(sentences: list[DraftSentence]) -> list[Finding]:
+    """Tier 1E: Deterministic bps/pp/relative-% conflation and power-vs-energy unit checks."""
+    findings: list[Finding] = []
+    for sent in sentences:
+        for item in lint_quant_units(sent.text):
+            if item.code == BPS_PP_RELATIVE_PCT_CONFLATION:
+                suggestion = "State basis points (bps), percentage points (pp), and relative percent (%) distinctly."
+            else:
+                suggestion = "Distinguish instantaneous power (kW/MW/GW) from energy over time (kWh/MWh/GWh)."
+            details = item.to_dict()
+            details["code"] = item.code
+            findings.append(
+                Finding(
+                    kind="UNIT_MISMATCH",
+                    severity="high",
+                    line_no=sent.line_no,
+                    excerpt=sent.text,
+                    message=item.message,
+                    suggestion=suggestion,
+                    details=details,
+                )
+            )
+    return findings
+
+
 def _check_numeric_alignment(
     sentences: list[DraftSentence],
     sources: list[CorpusSource],
@@ -1460,6 +1610,9 @@ def _check_numeric_alignment(
                 vals.add((sn.unit, abs(sn.value)))
         self_nums_by_source[s.source_id] = vals
     external_sources = [s for s in sources if s.source_id not in self_source_ids]
+    source_scale_headers: dict[str, list[TableScaleHeader]] = {
+        s.source_id: detect_table_scale_headers(s.clean_text or "") for s in external_sources
+    }
     quote_pool = _all_source_quotes(external_sources)
     docs_tokens = [_bm25_tokens(q.text) for _, q in quote_pool]
     docs_filtered_nums = [_filter_alignment_numbers(q.text, extract_numbers(q.text)) for _, q in quote_pool]
@@ -1539,6 +1692,9 @@ def _check_numeric_alignment(
                 )
                 cited_exact: list[tuple[float, CorpusSource, VerifiedQuote, ExtractedNumber, set[str]]] = []
                 cited_qualifying: list[tuple[float, CorpusSource, VerifiedQuote, list[ExtractedNumber], set[str]]] = []
+                cited_pe_mismatch: list[tuple[float, CorpusSource, VerifiedQuote, ExtractedNumber, set[str]]] = []
+                cited_suppressed: list[tuple[float, CorpusSource, VerifiedQuote, str, set[str]]] = []
+                num_is_pe = normalize_power_energy_unit(num.unit) is not None
                 for idx, (src, vq) in enumerate(quote_pool):
                     if vq.source_id not in external_cited_ids:
                         continue
@@ -1549,18 +1705,31 @@ def _check_numeric_alignment(
                         sn for sn in src_nums
                         if sn.value == num.value or (local_neg_desc and num.sign >= 0 and sn.sign < 0 and abs(sn.value) == abs(num.value))
                     ]
+                    if not exact_hits and num_is_pe:
+                        for sn in all_src_nums:
+                            rel = _power_energy_relation(num, sn)
+                            if rel is not None and rel[0] == "MATCH":
+                                exact_hits.append(sn)
+                            elif rel is not None and rel[0] == "DIMENSION_MISMATCH" and len(shared) >= 2:
+                                cited_pe_mismatch.append((scores[idx], src, vq, sn, shared))
                     if not exact_hits and len(shared) >= 2:
+                        src_headers = source_scale_headers.get(src.source_id, [])
                         for sn in all_src_nums:
                             if num.unit == "%" and sn.unit == "count" and sn.value == num.value:
                                 exact_hits.append(sn)
+                            elif _scaled_value_for_headers(sn, num.unit, num.value, src_headers) is not None:
+                                exact_hits.append(sn)
                             elif (
-                                _units_compatible(num.unit, "count")
-                                and sn.unit == "count"
-                                and abs(num.value) >= Decimal(1000)
-                                and sn.value * Decimal(1000) == num.value
-                                and "in thousands" in (src.clean_text or "").casefold()
+                                local_neg_desc
+                                and num.sign >= 0
+                                and sn.sign < 0
+                                and _scaled_value_for_headers(sn, num.unit, -abs(num.value), src_headers) is not None
                             ):
                                 exact_hits.append(sn)
+                    if not exact_hits and num.value == 0 and len(shared) >= 2:
+                        sup_tok = _find_suppression_token(vq.text)
+                        if sup_tok is not None:
+                            cited_suppressed.append((scores[idx], src, vq, sup_tok, shared))
                     if exact_hits and (len(shared) >= 1 or scores[idx] > 0.0):
                         cited_exact.append((scores[idx], src, vq, exact_hits[0], shared))
                     elif src_nums and scores[idx] > 0.0 and len(shared) >= 2:
@@ -1590,6 +1759,66 @@ def _check_numeric_alignment(
                         }
                     )
                     sent_verified.append(num)
+                elif cited_pe_mismatch:
+                    cited_pe_mismatch.sort(key=lambda item: (item[0], len(item[4])), reverse=True)
+                    _, _, top_vq, top_sn, _ = cited_pe_mismatch[0]
+                    d_dim = normalize_power_energy_unit(num.unit)[0]  # type: ignore[index]
+                    s_dim = normalize_power_energy_unit(top_sn.unit)[0]  # type: ignore[index]
+                    findings.append(
+                        Finding(
+                            kind="UNIT_MISMATCH",
+                            severity="high",
+                            line_no=sent.line_no,
+                            excerpt=sent.text,
+                            message=(
+                                f"Power-vs-energy unit mismatch: draft states '{num.raw}' ({d_dim}) "
+                                f"against [{top_vq.source_id}:L{top_vq.line_start}] '{top_sn.raw}' ({s_dim})."
+                            ),
+                            suggestion=(
+                                f"Match the source's physical dimension ({s_dim}, {top_sn.unit}) "
+                                f'from [{top_vq.source_id}:L{top_vq.line_start}].'
+                            ),
+                            details={
+                                "code": POWER_ENERGY_UNIT_MISMATCH,
+                                "draft_raw": num.raw,
+                                "draft_unit": num.unit,
+                                "draft_dimension": d_dim,
+                                "source_raw": top_sn.raw,
+                                "source_unit": top_sn.unit,
+                                "source_dimension": s_dim,
+                                "source_id": top_vq.source_id,
+                                "source_sha256": top_vq.source_sha256,
+                                "line_start": top_vq.line_start,
+                            },
+                        )
+                    )
+                elif cited_suppressed:
+                    cited_suppressed.sort(key=lambda item: (item[0], len(item[4])), reverse=True)
+                    _, _, top_vq, sup_tok, _ = cited_suppressed[0]
+                    findings.append(
+                        Finding(
+                            kind="SUPPRESSED_VALUE_AS_ZERO",
+                            severity="high",
+                            line_no=sent.line_no,
+                            excerpt=sent.text,
+                            message=(
+                                f"Draft states '{num.raw}' (0), but [{top_vq.source_id}:L{top_vq.line_start}] "
+                                f"reports suppressed/missing token '{sup_tok}' (UNVERIFIABLE — never coerce to 0)."
+                            ),
+                            suggestion=(
+                                f"Report the metric as suppressed/unavailable ({sup_tok}) rather than 0 "
+                                f'per [{top_vq.source_id}:L{top_vq.line_start}].'
+                            ),
+                            details={
+                                "classification": "UNVERIFIABLE",
+                                "suppression_token": sup_tok,
+                                "draft_raw": num.raw,
+                                "source_id": top_vq.source_id,
+                                "source_sha256": top_vq.source_sha256,
+                                "line_start": top_vq.line_start,
+                            },
+                        )
+                    )
                 else:
                     unmatched_nums.append((num, cited_qualifying))
 
@@ -1654,6 +1883,9 @@ def _check_numeric_alignment(
             if not ranked_indices or scores[ranked_indices[0]] <= 0.0:
                 continue
             qualifying: list[tuple[float, CorpusSource, VerifiedQuote, list[ExtractedNumber], set[str]]] = []
+            pe_mismatches: list[tuple[float, CorpusSource, VerifiedQuote, ExtractedNumber, set[str]]] = []
+            suppressed_hits: list[tuple[float, CorpusSource, VerifiedQuote, str, set[str]]] = []
+            num_is_pe = normalize_power_energy_unit(num.unit) is not None
             for idx in ranked_indices:
                 if scores[idx] <= 0.0:
                     continue
@@ -1661,10 +1893,93 @@ def _check_numeric_alignment(
                 shared = _non_digit_context_tokens(set(q_tokens) & set(docs_tokens[idx]))
                 if len(shared) < 2:
                     continue
+                src_headers = source_scale_headers.get(src.source_id, [])
                 src_nums = [sn for sn in docs_filtered_nums[idx] if sn.unit == num.unit]
+                if not src_nums and num_is_pe:
+                    for sn in docs_filtered_nums[idx]:
+                        rel = _power_energy_relation(num, sn)
+                        if rel is not None and rel[0] == "MATCH":
+                            src_nums.append(ExtractedNumber(raw=sn.raw, value=num.value, unit=num.unit, sign=sn.sign, span=sn.span))
+                        elif rel is not None and rel[0] == "DIMENSION_MISMATCH":
+                            pe_mismatches.append((scores[idx], src, vq, sn, shared))
+                if not src_nums and src_headers:
+                    for sn in docs_filtered_nums[idx]:
+                        scaled = _scaled_value_for_headers(sn, num.unit, num.value, src_headers)
+                        if scaled is not None:
+                            src_nums.append(
+                                ExtractedNumber(
+                                    raw=sn.raw,
+                                    value=scaled,
+                                    unit=num.unit,
+                                    sign=-1 if scaled < 0 else (1 if scaled > 0 else 0),
+                                    span=sn.span,
+                                )
+                            )
                 if src_nums:
                     qualifying.append((scores[idx], src, vq, src_nums, shared))
+                elif num.value == 0:
+                    sup_tok = _find_suppression_token(vq.text)
+                    if sup_tok is not None:
+                        suppressed_hits.append((scores[idx], src, vq, sup_tok, shared))
             if not qualifying:
+                if pe_mismatches:
+                    _, _, top_vq, top_sn, _ = pe_mismatches[0]
+                    d_dim = normalize_power_energy_unit(num.unit)[0]  # type: ignore[index]
+                    s_dim = normalize_power_energy_unit(top_sn.unit)[0]  # type: ignore[index]
+                    findings.append(
+                        Finding(
+                            kind="UNIT_MISMATCH",
+                            severity="high",
+                            line_no=sent.line_no,
+                            excerpt=sent.text,
+                            message=(
+                                f"Power-vs-energy unit mismatch: draft states '{num.raw}' ({d_dim}) "
+                                f"against [{top_vq.source_id}:L{top_vq.line_start}] '{top_sn.raw}' ({s_dim})."
+                            ),
+                            suggestion=(
+                                f"Match the source's physical dimension ({s_dim}, {top_sn.unit}) "
+                                f'from [{top_vq.source_id}:L{top_vq.line_start}].'
+                            ),
+                            details={
+                                "code": POWER_ENERGY_UNIT_MISMATCH,
+                                "draft_raw": num.raw,
+                                "draft_unit": num.unit,
+                                "draft_dimension": d_dim,
+                                "source_raw": top_sn.raw,
+                                "source_unit": top_sn.unit,
+                                "source_dimension": s_dim,
+                                "source_id": top_vq.source_id,
+                                "source_sha256": top_vq.source_sha256,
+                                "line_start": top_vq.line_start,
+                            },
+                        )
+                    )
+                elif suppressed_hits:
+                    _, _, top_vq, sup_tok, _ = suppressed_hits[0]
+                    findings.append(
+                        Finding(
+                            kind="SUPPRESSED_VALUE_AS_ZERO",
+                            severity="high",
+                            line_no=sent.line_no,
+                            excerpt=sent.text,
+                            message=(
+                                f"Draft states '{num.raw}' (0), but [{top_vq.source_id}:L{top_vq.line_start}] "
+                                f"reports suppressed/missing token '{sup_tok}' (UNVERIFIABLE — never coerce to 0)."
+                            ),
+                            suggestion=(
+                                f"Report the metric as suppressed/unavailable ({sup_tok}) rather than 0 "
+                                f'per [{top_vq.source_id}:L{top_vq.line_start}].'
+                            ),
+                            details={
+                                "classification": "UNVERIFIABLE",
+                                "suppression_token": sup_tok,
+                                "draft_raw": num.raw,
+                                "source_id": top_vq.source_id,
+                                "source_sha256": top_vq.source_sha256,
+                                "line_start": top_vq.line_start,
+                            },
+                        )
+                    )
                 continue
 
             top_score, top_src, top_vq, top_nums, top_shared = qualifying[0]
@@ -3201,6 +3516,7 @@ def run_redline(
     sentences = _split_draft_sentences(effective_text)
     findings: list[Finding] = []
     findings.extend(detect_math_inversions(sentences))
+    findings.extend(detect_quant_unit_defects(sentences))
     findings.extend(detect_scope_hinges(sentences))
     findings.extend(detect_meta_narration(effective_text))
     findings.extend(detect_prose_craft_tells(sentences))
@@ -3257,6 +3573,8 @@ def run_redline(
     if check_arithmetic:
         norm_arith_text = raw_text.replace("\r\n", "\n").replace("\r", "\n")
         for item in lint_draft_arithmetic(norm_arith_text):
+            if item.code in (BPS_PP_RELATIVE_PCT_CONFLATION, POWER_ENERGY_UNIT_MISMATCH):
+                continue
             for line_no in _locate_excerpt_lines(norm_arith_text, item.excerpt):
                 findings.append(_arithmetic_finding(item, norm_arith_text, line_no=line_no))
 
@@ -4185,6 +4503,9 @@ def run_recheck(
     quarantined_shas = {s.sha256 for s in quarantined_sources}
     old_sources_by_id = {s["source_id"]: s for s in lock_data.get("sources", []) if isinstance(s, dict)}
 
+    recheck_scale_headers: dict[str, list[TableScaleHeader]] = {
+        s.source_id: detect_table_scale_headers(s.clean_text or "") for s in eligible_sources
+    }
     quote_pool = _all_source_quotes(eligible_sources)
     docs_tokens = [_bm25_tokens(q.text) for _, q in quote_pool]
 
@@ -4332,11 +4653,13 @@ def run_recheck(
                     found_exact: tuple[VerifiedQuote, str] | None = None
                     found_rev_conflict: tuple[str, str, VerifiedQuote] | None = None
                     found_conflict: tuple[str, str, VerifiedQuote] | None = None
+                    found_suppressed: tuple[VerifiedQuote, str] | None = None
+                    old_pe = normalize_power_energy_unit(old_unit)
 
                     for idx in ranked:
                         if scores[idx] <= 0.0:
                             continue
-                        _, vq = quote_pool[idx]
+                        src, vq = quote_pool[idx]
                         shared = _non_digit_context_tokens(q_ctx_set & set(docs_tokens[idx]))
                         if len(shared) < 2:
                             continue
@@ -4443,7 +4766,54 @@ def run_recheck(
                             and not _is_negated_or_hypothetical(vq_norm, sn.span[0])
                             and _same_subject_series(locked_scope_words, vq_norm, sn.span[0])
                         ]
+                        if not src_nums and old_pe is not None:
+                            old_dim, _, old_fac = old_pe
+                            for sn in passage_nums:
+                                if (
+                                    sn.span not in in_scope
+                                    or _is_forecast_mismatch(vq_norm, sn.span[0])
+                                    or _is_negated_or_hypothetical(vq_norm, sn.span[0])
+                                    or not _same_subject_series(locked_scope_words, vq_norm, sn.span[0])
+                                ):
+                                    continue
+                                sn_pe = normalize_power_energy_unit(sn.unit)
+                                if sn_pe is not None and sn_pe[0] == old_dim:
+                                    converted = (sn.value * sn_pe[2]) / old_fac
+                                    src_nums.append(
+                                        ExtractedNumber(
+                                            raw=sn.raw,
+                                            value=converted,
+                                            unit=old_unit,
+                                            sign=-1 if converted < 0 else (1 if converted > 0 else 0),
+                                            span=sn.span,
+                                        )
+                                    )
                         if not src_nums:
+                            src_headers = recheck_scale_headers.get(src.source_id, [])
+                            if src_headers:
+                                for sn in passage_nums:
+                                    if (
+                                        sn.span not in in_scope
+                                        or _is_forecast_mismatch(vq_norm, sn.span[0])
+                                        or _is_negated_or_hypothetical(vq_norm, sn.span[0])
+                                        or not _same_subject_series(locked_scope_words, vq_norm, sn.span[0])
+                                    ):
+                                        continue
+                                    scaled = _scaled_value_for_headers(sn, old_unit, old_val, src_headers)
+                                    if scaled is not None:
+                                        src_nums.append(
+                                            ExtractedNumber(
+                                                raw=sn.raw,
+                                                value=scaled,
+                                                unit=old_unit,
+                                                sign=-1 if scaled < 0 else (1 if scaled > 0 else 0),
+                                                span=sn.span,
+                                            )
+                                        )
+                        if not src_nums:
+                            sup_tok = _find_suppression_token(vq.text)
+                            if sup_tok is not None and found_suppressed is None:
+                                found_suppressed = (vq, sup_tok)
                             continue
                         # 2) Check explicit in-scope single-target revisions ("corrected to -5,000") first so a
                         # forecast number in the same or another clause never masks an explicit correction target.
@@ -4572,6 +4942,14 @@ def run_recheck(
                     elif found_exact is not None:
                         vq, detail = found_exact
                         status = "HELD"
+                        new_quote, new_src_id, new_src_sha, new_line = vq.text, vq.source_id, vq.source_sha256, vq.line_start
+                    elif found_suppressed is not None:
+                        vq, sup_tok = found_suppressed
+                        status = "UNVERIFIABLE"
+                        detail = (
+                            f"Matched passage reports statistical suppression/missing token '{sup_tok}'; "
+                            "classified as UNVERIFIABLE and never coerced to 0."
+                        )
                         new_quote, new_src_id, new_src_sha, new_line = vq.text, vq.source_id, vq.source_sha256, vq.line_start
                     elif quarantined_sources:
                         status = "SOURCE_QUARANTINED"

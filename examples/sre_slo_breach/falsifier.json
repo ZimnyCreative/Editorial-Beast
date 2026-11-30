@@ -1,0 +1,40 @@
+{
+  "schema_version": "m18ws2.sre_slo_falsifier.v1",
+  "title": "Pre-registered SRE SLO breach falsifier for checkout-api",
+  "pre_registered_at_utc": "2026-11-28T14:00:00Z",
+  "falsifier_id": "sre-checkout-api-nov2026-slo-breach",
+  "logic": "OR",
+  "clauses": [
+    {
+      "metric_id": "checkout_api_p99_latency_ms",
+      "comparator": ">=",
+      "threshold": "250",
+      "baseline_value": "142",
+      "window_utc": {
+        "start_utc": "2026-11-29T00:00:00Z",
+        "end_utc": "2026-12-07T23:59:59Z"
+      },
+      "source_authority_domain": "telemetry.acmecloud.example",
+      "unit": "ms",
+      "description": "Checkout API rolling 24-hour p99 latency reaches or exceeds 250 ms.",
+      "required_pass": null
+    },
+    {
+      "metric_id": "checkout_api_error_budget_remaining_pct",
+      "comparator": "<=",
+      "threshold": "40",
+      "baseline_value": "84.2",
+      "window_utc": {
+        "start_utc": "2026-11-29T00:00:00Z",
+        "end_utc": "2026-12-07T23:59:59Z"
+      },
+      "source_authority_domain": "telemetry.acmecloud.example",
+      "unit": "%",
+      "description": "Checkout API 30-day SLO error budget remaining drops to or below 40%.",
+      "required_pass": null
+    }
+  ],
+  "description": "Retracts the November 28 checkout-api post-failover stability assessment if rolling 24-hour p99 latency reaches or exceeds 250 ms OR 30-day error budget remaining drops to or below 40%.",
+  "prior_baseline_evidence_sha256": "7ed32637a5e2592dd35093aa6d019961505f1bc04af8e8a2e6f839c1336cfc21",
+  "predicate_sha256": "3fe9902be102a43d185aefb27d49b15b48207dcf2bc80faad7489ac9eb04b383"
+}

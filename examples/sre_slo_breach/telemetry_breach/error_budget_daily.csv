@@ -1,0 +1,2 @@
+date_utc,service,p99_latency_ms,error_budget_remaining_pct,availability_pct,summary
+2026-11-30,checkout-api,268,31.4,99.41,"Checkout API daily error budget revised from 84.2% to 31.4% with p99 latency revised from 142 ms to 268 ms."

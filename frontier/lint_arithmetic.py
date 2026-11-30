@@ -36,6 +36,7 @@ BASELINE_AMBIGUOUS = "BASELINE_AMBIGUOUS"
 BPS_PP_RELATIVE_PCT_CONFLATION = "BPS_PP_RELATIVE_PCT_CONFLATION"
 POWER_ENERGY_UNIT_MISMATCH = "POWER_ENERGY_UNIT_MISMATCH"
 SUPPRESSED_VALUE_COERCED_TO_ZERO = "SUPPRESSED_VALUE_COERCED_TO_ZERO"
+UNICODE_NUMERIC_HAZARD = "UNICODE_NUMERIC_HAZARD"
 QUANT_UNVERIFIABLE = "UNVERIFIABLE"
 
 _TARGET_COMPARATORS = ("<", "<=", ">", ">=")
@@ -131,6 +132,9 @@ class ArithmeticFinding:
             "shortfall": decimal_str(self.shortfall),
             "excerpt": self.excerpt,
         }
+
+
+QuantUnitFinding = ArithmeticFinding
 
 
 def _satisfies(value: Decimal, comparator: str, threshold: Decimal) -> bool:
@@ -1817,6 +1821,192 @@ def lint_power_energy_units(draft_text: str) -> list[ArithmeticFinding]:
     return list(dict.fromkeys(findings))
 
 
+# ---------------------------------------------------------------------------
+# B1-4: Unicode numeric-hazard & superscript/footnote-fusion guard.
+# ---------------------------------------------------------------------------
+
+_UNICODE_SUPERSCRIPT_NUM_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?P<base>[$€£¥]?[+\-−]?\d(?:[\d,_]{0,20}\d)?(?:\.\d{1,20})?%?)"
+    r"(?P<sup_tail>[\u2070\u00b9\u00b2\u00b3\u2074-\u2079\u207a\u207b]+)"
+)
+_UNICODE_VULGAR_FRACTION_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:[$€£¥]?[+\-−]?\d(?:[\d,_]{0,20}\d)?[ \t]?)?"
+    r"[\u00bc\u00bd\u00be\u2150-\u215e]"
+)
+_UNICODE_FOOTNOTE_SYMBOL_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?P<base>[$€£¥]?[+\-−]?\d(?:[\d,_]{0,20}\d)?(?:\.\d{1,20})?%?)"
+    r"(?P<marker>[\u2020\u2021\u00a7]+)"
+)
+_CURRENCY_FOOTNOTE_LETTER_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?P<tok>(?P<base>[$€£¥][+\-−]?\d(?:[\d,_]{0,20}\d)?(?:\.\d{1,20})?)"
+    r"(?P<suf>[a-zA-Z]{1,4}))(?![A-Za-z0-9_-]|\.[A-Za-z])"
+)
+_TABLE_FOOTNOTE_LETTER_RE = re.compile(
+    r"(?<=\|)[ \t]*(?P<tok>(?P<base>[$€£¥]?[+\-−]?\d(?:[\d,_]{0,20}\d)?(?:\.\d{1,20})?)"
+    r"(?P<suf>[a-zA-Z]{1,4}))(?![A-Za-z0-9_-]|\.[A-Za-z])"
+)
+_PURE_HEX_RE = re.compile(r"^[0-9a-fA-F]{7,}$")
+
+_SAFE_CURRENCY_SUFFIXES_EXACT: frozenset[str] = frozenset({"k", "K", "m", "M", "B", "T"})
+_SAFE_CURRENCY_SUFFIXES_LOWER: frozenset[str] = frozenset(
+    {"bn", "mn", "mm", "trn", "usd", "eur", "gbp", "jpy"}
+)
+_SAFE_TABLE_UNIT_SUFFIXES_EXACT: frozenset[str] = frozenset(
+    {"s", "m", "h", "d", "y", "k", "K", "M", "B", "T", "g", "x", "X", "p", "W", "V", "A", "J", "N", "C", "F", "L"}
+)
+_SAFE_TABLE_UNIT_SUFFIXES_LOWER: frozenset[str] = frozenset(
+    {
+        "ms", "ns", "us", "sec", "secs", "min", "mins", "hr", "hrs", "yr", "yrs", "mo", "mos", "wk", "wks",
+        "kg", "mg", "ug", "lb", "lbs", "oz", "km", "cm", "mm", "mi", "ft", "in", "yd",
+        "bps", "pp", "pct", "st", "nd", "rd", "th", "am", "pm",
+        "bn", "mn", "trn", "kb", "mb", "gb", "tb", "pb", "kib", "mib", "gib", "tib",
+        "kw", "mw", "gw", "tw", "wh", "kwh", "mwh", "gwh", "twh", "hz", "khz", "mhz", "ghz",
+        "px", "pt", "fps", "rpm", "db",
+    }
+)
+
+
+def lint_unicode_numeric_hazards(draft_text: str) -> list[ArithmeticFinding]:
+    """Detect unverifiable Unicode superscripts, vulgar fractions, and fused footnote markers on numbers."""
+    findings: list[ArithmeticFinding] = []
+    in_fence = False
+    fence_marker = ""
+
+    for raw_line in draft_text.splitlines():
+        stripped = raw_line.strip()
+        if stripped.startswith(("```", "~~~")):
+            marker = stripped[:3]
+            if not in_fence:
+                in_fence = True
+                fence_marker = marker
+            elif marker == fence_marker:
+                in_fence = False
+                fence_marker = ""
+            continue
+        if in_fence or not stripped:
+            continue
+
+        excerpt = stripped[:_EXCERPT_CHARS]
+        seen_spans: set[tuple[int, int]] = set()
+
+        for match in _UNICODE_SUPERSCRIPT_NUM_RE.finditer(raw_line):
+            span = match.span()
+            seen_spans.add(span)
+            tok = match.group(0)
+            base = match.group("base")
+            findings.append(
+                ArithmeticFinding(
+                    code=UNICODE_NUMERIC_HAZARD,
+                    severity="MEDIUM",
+                    message=(
+                        f"UNVERIFIABLE unicode numeric hazard: '{tok}' contains Unicode superscript "
+                        f"digits/signs that naive parsers truncate to '{base}'; spell out scientific "
+                        "notation or separate footnote markers."
+                    ),
+                    excerpt=excerpt,
+                )
+            )
+
+        for match in _UNICODE_VULGAR_FRACTION_RE.finditer(raw_line):
+            span = match.span()
+            if any(s[0] <= span[0] < s[1] or span[0] <= s[0] < span[1] for s in seen_spans):
+                continue
+            seen_spans.add(span)
+            tok = match.group(0)
+            findings.append(
+                ArithmeticFinding(
+                    code=UNICODE_NUMERIC_HAZARD,
+                    severity="MEDIUM",
+                    message=(
+                        f"UNVERIFIABLE unicode numeric hazard: '{tok}' uses a Unicode vulgar fraction "
+                        "character that numeric parsers skip or misread; write an explicit decimal or "
+                        "ASCII fraction instead."
+                    ),
+                    excerpt=excerpt,
+                )
+            )
+
+        for match in _UNICODE_FOOTNOTE_SYMBOL_RE.finditer(raw_line):
+            span = match.span()
+            if any(s[0] <= span[0] < s[1] or span[0] <= s[0] < span[1] for s in seen_spans):
+                continue
+            seen_spans.add(span)
+            tok = match.group(0)
+            base = match.group("base")
+            marker = match.group("marker")
+            findings.append(
+                ArithmeticFinding(
+                    code=UNICODE_NUMERIC_HAZARD,
+                    severity="MEDIUM",
+                    message=(
+                        f"UNVERIFIABLE unicode numeric hazard: '{tok}' fuses footnote marker '{marker}' "
+                        f"directly onto '{base}'; separate footnote markers from numeric values."
+                    ),
+                    excerpt=excerpt,
+                )
+            )
+
+        for match in _CURRENCY_FOOTNOTE_LETTER_RE.finditer(raw_line):
+            span = match.span("tok")
+            if any(s[0] <= span[0] < s[1] or span[0] <= s[0] < span[1] for s in seen_spans):
+                continue
+            suf = match.group("suf")
+            if suf in _SAFE_CURRENCY_SUFFIXES_EXACT or suf.casefold() in _SAFE_CURRENCY_SUFFIXES_LOWER:
+                continue
+            if not (suf.islower() and len(suf) <= 2):
+                continue
+            seen_spans.add(span)
+            tok = match.group("tok")
+            base = match.group("base")
+            findings.append(
+                ArithmeticFinding(
+                    code=UNICODE_NUMERIC_HAZARD,
+                    severity="MEDIUM",
+                    message=(
+                        f"UNVERIFIABLE unicode numeric hazard: '{tok}' fuses footnote letter '{suf}' "
+                        f"directly onto currency value '{base}'; separate footnote markers from numbers."
+                    ),
+                    excerpt=excerpt,
+                )
+            )
+
+        for match in _TABLE_FOOTNOTE_LETTER_RE.finditer(raw_line):
+            span = match.span("tok")
+            if any(s[0] <= span[0] < s[1] or span[0] <= s[0] < span[1] for s in seen_spans):
+                continue
+            tok = match.group("tok")
+            suf = match.group("suf")
+            if _PURE_HEX_RE.fullmatch(tok):
+                continue
+            if suf in _SAFE_TABLE_UNIT_SUFFIXES_EXACT or suf.casefold() in _SAFE_TABLE_UNIT_SUFFIXES_LOWER:
+                continue
+            if not (suf.islower() and len(suf) <= 2):
+                continue
+            seen_spans.add(span)
+            base = match.group("base")
+            findings.append(
+                ArithmeticFinding(
+                    code=UNICODE_NUMERIC_HAZARD,
+                    severity="MEDIUM",
+                    message=(
+                        f"UNVERIFIABLE unicode numeric hazard: '{tok}' in a table cell fuses footnote "
+                        f"letter '{suf}' directly onto '{base}'; separate footnote markers from numbers."
+                    ),
+                    excerpt=excerpt,
+                )
+            )
+
+    return list(dict.fromkeys(findings))
+
+
 def lint_quant_units(draft_text: str) -> list[ArithmeticFinding]:
-    """Run all deterministic Quant Unit Sectet prose checks (bps/pp/relative-% and power/energy units)."""
-    return list(dict.fromkeys([*lint_rate_delta_units(draft_text), *lint_power_energy_units(draft_text)]))
+    """Run all deterministic Quant Unit Sectet prose checks (bps/pp/relative-%, power/energy, unicode numeric hazards)."""
+    return list(
+        dict.fromkeys(
+            [
+                *lint_rate_delta_units(draft_text),
+                *lint_power_energy_units(draft_text),
+                *lint_unicode_numeric_hazards(draft_text),
+            ]
+        )
+    )

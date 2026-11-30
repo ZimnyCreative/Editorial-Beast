@@ -129,6 +129,153 @@ _MODAL_VERB_POLARITY_RE = re.compile(
 )
 _SCALE_SUFFIX_RE = re.compile(r"(?:(?i:k|thousand|million|billion)|M|B|m)\b")
 
+# --- Defined-Term Extraction & Effective-Change Propagation (B1-3) ---
+
+_DEF_TERM_CORE = (
+    r"[A-Z][A-Za-z0-9'-]*"
+    r"(?:[ \t]+(?:(?:of|for|and|or|the|in|on|to|by)[ \t]+)?[A-Z][A-Za-z0-9'-]*){0,5}"
+)
+_DEF_MEANS_RE = re.compile(
+    r'(?:^|(?<=[\s(\[;:]))'
+    r'(?:'
+    r'\*\*"(?P<t1>' + _DEF_TERM_CORE + r')"\*\*'
+    r'|"\*\*(?P<t2>' + _DEF_TERM_CORE + r')\*\*"'
+    r'|"(?P<t3>' + _DEF_TERM_CORE + r')"'
+    r'|\*\*(?P<t4>' + _DEF_TERM_CORE + r')\*\*'
+    r')'
+    r'(?:,[ \t]*(?i:as[ \t]+used[ \t]+(?:herein|in[ \t]+this[ \t]+[A-Za-z]{1,24})),)?'
+    r'[ \t]+(?i:shall[ \t]+mean|means|is[ \t]+defined[ \t]+as)\b[ \t]*(?P<body>.+)',
+    re.S,
+)
+_DEF_PAREN_RE = re.compile(
+    r'(?:^|(?<=[\s(\[;:]))'
+    r'(?:'
+    r'\*\*"(?P<t1>' + _DEF_TERM_CORE + r')"\*\*'
+    r'|"\*\*(?P<t2>' + _DEF_TERM_CORE + r')\*\*"'
+    r'|"(?P<t3>' + _DEF_TERM_CORE + r')"'
+    r'|\*\*(?P<t4>' + _DEF_TERM_CORE + r')\*\*'
+    r'|(?P<t5>' + _DEF_TERM_CORE + r')'
+    r')'
+    r'[ \t]*\([ \t]*(?i:(?:as[ \t]+)?defined[ \t]+as|meaning)[ \t]+(?P<body>[^()]{3,400})\)',
+)
+_DEF_BULLET_QUOTED_RE = re.compile(
+    r'^(?:(?i:Section|Article|Clause)[ \t]+)?(?:\d+(?:\.\d+)*[.)]?[ \t]+|\([a-z0-9]+\)[ \t]+)?'
+    r'(?:'
+    r'\*\*"(?P<t1>' + _DEF_TERM_CORE + r')"\*\*[ \t]*:'
+    r'|\*\*"(?P<t2>' + _DEF_TERM_CORE + r')":\*\*'
+    r'|"\*\*(?P<t3>' + _DEF_TERM_CORE + r')\*\*"[ \t]*:'
+    r'|"(?P<t4>' + _DEF_TERM_CORE + r')"[ \t]*:'
+    r')[ \t]+(?P<body>.+)',
+    re.S,
+)
+_DEF_BULLET_BOLD_MEANS_RE = re.compile(
+    r'^(?:(?i:Section|Article|Clause)[ \t]+)?(?:\d+(?:\.\d+)*[.)]?[ \t]+|\([a-z0-9]+\)[ \t]+)?'
+    r'(?:\*\*(?P<t1>' + _DEF_TERM_CORE + r')\*\*[ \t]*:|\*\*(?P<t2>' + _DEF_TERM_CORE + r'):\*\*)'
+    r'[ \t]+(?P<body>(?i:means|shall[ \t]+mean|is[ \t]+defined[ \t]+as|refers[ \t]+to)\b.+)',
+    re.S,
+)
+_LEADING_OPENER_WORDS: frozenset[str] = frozenset(
+    {
+        "the", "a", "an", "any", "each", "every", "all", "such", "this", "that", "these", "those",
+        "for", "under", "with", "from", "into", "upon", "within", "without", "where", "when", "if",
+        "as", "in", "on", "to", "by", "of", "no", "our", "its", "their", "your",
+    }
+)
+_DEFINED_TERM_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "the", "this", "that", "these", "those", "here", "there", "section", "article", "clause",
+        "exhibit", "schedule", "appendix", "note", "update", "correction", "erratum", "summary",
+        "overview", "table", "figure", "warning", "important", "example", "definition", "definitions",
+        "introduction", "background", "conclusion", "reference", "references", "date", "version",
+        "effective", "status", "scope", "purpose", "none", "all", "any", "each", "every", "such",
+        "other", "and", "but", "for", "nor", "not", "only", "also", "however", "therefore",
+    }
+)
+_DEF_NARROWING_CUE_RE = re.compile(
+    r"\b(?:exclud(?:e|es|ed|ing)|except(?:\s+(?:for|as))?|other\s+than|does\s+not\s+include|"
+    r"shall\s+not\s+include|limited\s+to|solely|only|carve[- ]?out|narrow(?:ed|ing)?)\b",
+    re.I,
+)
+_DEF_TOKEN_RE = re.compile(r"[a-z0-9]+(?:[.'%/-][a-z0-9]+)*")
+
+
+@dataclass(frozen=True)
+class DefinedTerm:
+    """Explicitly defined term extracted from a single clause."""
+
+    term: str
+    clause_index: int
+    line_no: int
+    definition_text: str
+    clause_text: str
+
+
+def _clean_defined_term(raw: str, *, unquoted: bool = False) -> str | None:
+    term = " ".join(raw.strip().split())
+    if unquoted:
+        words = term.split(" ")
+        while len(words) > 1 and words[0].casefold() in _LEADING_OPENER_WORDS:
+            words.pop(0)
+        term = " ".join(words)
+    if len(term) < 3:
+        return None
+    if not term[0].isupper():
+        return None
+    if term.casefold() in _DEFINED_TERM_STOPWORDS:
+        return None
+    return term
+
+
+def _extract_defined_terms(clauses: list[Clause]) -> dict[str, DefinedTerm]:
+    """Extract explicit capitalized defined terms from clauses (first definition wins per term)."""
+    terms: dict[str, DefinedTerm] = {}
+    for clause in clauses:
+        norm = _normalize_quotes(clause.text)
+        candidates: list[tuple[str, str, bool]] = []
+        for pat, unquoted_group in (
+            (_DEF_MEANS_RE, None),
+            (_DEF_BULLET_QUOTED_RE, None),
+            (_DEF_BULLET_BOLD_MEANS_RE, None),
+            (_DEF_PAREN_RE, "t5"),
+        ):
+            for match in pat.finditer(norm):
+                gd = match.groupdict()
+                raw_term = ""
+                is_unquoted = False
+                for key, val in gd.items():
+                    if key != "body" and val:
+                        raw_term = val
+                        is_unquoted = key == unquoted_group
+                        break
+                body = (gd.get("body") or "").strip()
+                if raw_term and body:
+                    candidates.append((raw_term, body, is_unquoted))
+        for raw_term, body, is_unquoted in candidates:
+            cleaned = _clean_defined_term(raw_term, unquoted=is_unquoted)
+            if cleaned is None or cleaned in terms:
+                continue
+            terms[cleaned] = DefinedTerm(
+                term=cleaned,
+                clause_index=clause.index,
+                line_no=clause.line_no,
+                definition_text=body,
+                clause_text=clause.text,
+            )
+    return terms
+
+
+def _canonical_def_tokens(text: str) -> tuple[str, ...]:
+    norm = _normalize_quotes(text).replace("**", "").replace("__", "").replace("`", "")
+    return tuple(_DEF_TOKEN_RE.findall(norm.casefold()))
+
+
+def _clause_references_term(text: str, term: str, longer_terms: tuple[str, ...]) -> bool:
+    """Case-sensitive word-boundary check for ``term`` after masking any longer tracked terms containing it."""
+    probe = _normalize_quotes(text).replace("**", "").replace("__", "").replace("`", "")
+    for longer in longer_terms:
+        probe = re.sub(rf"(?<![A-Za-z0-9_]){re.escape(longer)}(?![A-Za-z0-9_])", " ", probe)
+    return bool(re.search(rf"(?<![A-Za-z0-9_]){re.escape(term)}(?![A-Za-z0-9_])", probe))
+
 
 def _extract_scale_multiplier(raw_expr: str) -> Decimal:
     m = _SCALE_SUFFIX_RE.search(raw_expr)
@@ -717,11 +864,22 @@ def _run_claim_diff_ingested(
     pairs, unpaired_v2 = _pair_clauses_indexed(v1_clauses, v2_clauses)
 
     findings: list[DiffFinding] = []
+    flagged_v1_cats: dict[int, set[str]] = defaultdict(set)
+    flagged_v2_cats: dict[int, set[str]] = defaultdict(set)
+    v1_to_v2: dict[int, Clause | None] = {c1.index: c2 for c1, c2, _ in pairs}
+
+    def _add_finding(finding: DiffFinding, c1_idx: int | None = None, c2_idx: int | None = None) -> None:
+        findings.append(finding)
+        if c1_idx is not None:
+            flagged_v1_cats[c1_idx].add(finding.category)
+        if c2_idx is not None:
+            flagged_v2_cats[c2_idx].add(finding.category)
+
     for c1, c2, score in pairs:
         if c2 is None:
             if c1.strong_modals or c1.strong_scopes:
                 markers = list(dict.fromkeys(c1.strong_modals + c1.strong_scopes))
-                findings.append(
+                _add_finding(
                     DiffFinding(
                         category="DROPPED_COMMITMENT",
                         severity="high",
@@ -731,7 +889,8 @@ def _run_claim_diff_ingested(
                         v2_clause="",
                         summary=f"Binding v1 commitment ({', '.join(markers)}) removed without replacement in v2.",
                         details={"dropped_markers": markers},
-                    )
+                    ),
+                    c1_idx=c1.index,
                 )
             continue
 
@@ -775,7 +934,7 @@ def _run_claim_diff_ingested(
                 reasons.append("scope updated with disclosure")
             if dropped_nums:
                 reasons.append("quantitative threshold updated with disclosure")
-            findings.append(
+            _add_finding(
                 DiffFinding(
                     category="DISCLOSED_CORRECTION",
                     severity="info",
@@ -792,14 +951,16 @@ def _run_claim_diff_ingested(
                         "scope_walkback": scope_walkback,
                         "match_score": round(score, 3),
                     },
-                )
+                ),
+                c1_idx=c1.index,
+                c2_idx=c2.index,
             )
             continue
 
         # P1-E: A bare NEW "revised from X to Y" excuses ONLY that specific numeric shift — NEVER unrelated walkbacks!
         if disclosed_shifts:
             reasons = [f"{s['before_raw']} -> {s['after_raw']}" for s in disclosed_shifts]
-            findings.append(
+            _add_finding(
                 DiffFinding(
                     category="DISCLOSED_CORRECTION",
                     severity="info",
@@ -809,7 +970,9 @@ def _run_claim_diff_ingested(
                     v2_clause=c2.text,
                     summary=f"Explicitly disclosed numeric revision in v2 ({'; '.join(reasons)}).",
                     details={"numeric_shifts": disclosed_shifts, "match_score": round(score, 3)},
-                )
+                ),
+                c1_idx=c1.index,
+                c2_idx=c2.index,
             )
 
         if modal_downgrade or added_hedge or polarity_flip or scope_walkback or dropped_nums:
@@ -828,7 +991,7 @@ def _run_claim_diff_ingested(
                 parts.append(
                     "quantitative threshold dropped: " + ", ".join(d["before_raw"] for d in dropped_nums)
                 )
-            findings.append(
+            _add_finding(
                 DiffFinding(
                     category="SILENT_WALKBACK",
                     severity="high",
@@ -848,14 +1011,16 @@ def _run_claim_diff_ingested(
                         "numeric_shifts": num_shifts,
                         "match_score": round(score, 3),
                     },
-                )
+                ),
+                c1_idx=c1.index,
+                c2_idx=c2.index,
             )
 
         if num_shifts:
             shift_desc = "; ".join(
                 f"{s['before_raw']} -> {s['after_raw']}{' [SIGN_FLIP]' if s['sign_flip'] else ''}" for s in num_shifts
             )
-            findings.append(
+            _add_finding(
                 DiffFinding(
                     category="MAGNITUDE_SHIFT",
                     severity="high",
@@ -865,7 +1030,9 @@ def _run_claim_diff_ingested(
                     v2_clause=c2.text,
                     summary=f"Undisclosed numeric shift: {shift_desc}.",
                     details={"numeric_shifts": num_shifts, "match_score": round(score, 3)},
-                )
+                ),
+                c1_idx=c1.index,
+                c2_idx=c2.index,
             )
 
     # P2-8: Scan unpaired v2 clauses for standalone override clauses OR conditional soft-scope overrides.
@@ -874,7 +1041,7 @@ def _run_claim_diff_ingested(
         standalone_ov = bool(_STANDALONE_OVERRIDE_RE.search(norm2))
         conditional_ov = bool(_CONDITIONAL_OVERRIDE_RE.search(norm2)) and bool(c2.weak_modals or c2.soft_scopes)
         if standalone_ov or conditional_ov:
-            findings.append(
+            _add_finding(
                 DiffFinding(
                     category="SILENT_WALKBACK",
                     severity="high",
@@ -889,6 +1056,87 @@ def _run_claim_diff_ingested(
                         "weak_modals_v2": list(c2.weak_modals),
                         "soft_scopes_v2": list(c2.soft_scopes),
                     },
+                ),
+                c2_idx=c2.index,
+            )
+
+    # B1-3: Defined-term effective-change propagation across unchanged / unflagged operative clauses.
+    v1_defs = _extract_defined_terms(v1_clauses)
+    v2_defs = _extract_defined_terms(v2_clauses)
+    tracked_terms = tuple(sorted(set(v1_defs) | set(v2_defs)))
+    v1_by_index = {c.index: c for c in v1_clauses}
+    v2_by_index = {c.index: c for c in v2_clauses}
+    changed_defs: dict[str, tuple[DefinedTerm, DefinedTerm | None, list[str]]] = {}
+
+    for term, def1 in v1_defs.items():
+        c1_def = v1_by_index[def1.clause_index]
+        def2 = v2_defs.get(term)
+        v1_cats = flagged_v1_cats.get(def1.clause_index, set())
+        if def2 is None:
+            paired_c2 = v1_to_v2.get(def1.clause_index)
+            if paired_c2 is not None and paired_c2.has_explicit_disclosure_prefix and not c1_def.has_explicit_disclosure_prefix:
+                continue
+            changed_defs[term] = (def1, None, ["definition_removed"])
+            continue
+        c2_def = v2_by_index[def2.clause_index]
+        v2_cats = flagged_v2_cats.get(def2.clause_index, set())
+        new_disclosure = c2_def.has_explicit_disclosure_prefix and not c1_def.has_explicit_disclosure_prefix
+        if new_disclosure:
+            continue
+        silent_flags = sorted((v1_cats | v2_cats) & {"SILENT_WALKBACK", "MAGNITUDE_SHIFT", "DROPPED_COMMITMENT"})
+        disclosed_only = bool((v1_cats | v2_cats) & {"DISCLOSED_CORRECTION"}) and not silent_flags
+        tokens_changed = _canonical_def_tokens(def1.definition_text) != _canonical_def_tokens(def2.definition_text)
+        if silent_flags or (tokens_changed and not disclosed_only):
+            change_reasons: list[str] = list(silent_flags)
+            if _DEF_NARROWING_CUE_RE.search(def2.definition_text) and not _DEF_NARROWING_CUE_RE.search(def1.definition_text):
+                change_reasons.append("definition_narrowed")
+            elif tokens_changed and not change_reasons:
+                change_reasons.append("definition_altered")
+            changed_defs[term] = (def1, def2, change_reasons)
+
+    for term, (def1, def2, change_reasons) in changed_defs.items():
+        longer_terms = tuple(other for other in tracked_terms if other != term and term in other)
+        for c1, c2, _score in pairs:
+            if c2 is None:
+                continue
+            if c1.index == def1.clause_index or (def2 is not None and c2.index == def2.clause_index):
+                continue
+            if c2.has_explicit_disclosure_prefix and not c1.has_explicit_disclosure_prefix:
+                continue
+            if not _clause_references_term(c2.text, term, longer_terms):
+                continue
+            is_unchanged = _normalize_quotes(c1.text).casefold() == _normalize_quotes(c2.text).casefold()
+            if not is_unchanged and c2.index in flagged_v2_cats:
+                continue
+            def_loc = (
+                f"L{def1.line_no} -> L{def2.line_no}"
+                if def2 is not None
+                else f"L{def1.line_no} -> removed in v2"
+            )
+            state_phrase = "unchanged in text" if is_unchanged else "unflagged in text"
+            findings.append(
+                DiffFinding(
+                    category="EFFECTIVE_CHANGE_VIA_DEFINITION",
+                    severity="high",
+                    v1_line=c1.line_no,
+                    v2_line=c2.line_no,
+                    v1_clause=c1.text,
+                    v2_clause=c2.text,
+                    summary=(
+                        f"Effective change via modified definition of '{term}' "
+                        f"(definition {def_loc}): operative clause (L{c1.line_no} -> L{c2.line_no}) "
+                        f"is {state_phrase} but its binding scope shifted."
+                    ),
+                    details={
+                        "definition_term": term,
+                        "definition_v1_line": def1.line_no,
+                        "definition_v2_line": def2.line_no if def2 is not None else None,
+                        "definition_v1_clause": def1.clause_text,
+                        "definition_v2_clause": def2.clause_text if def2 is not None else "",
+                        "definition_removed": def2 is None,
+                        "operative_clause_unchanged": is_unchanged,
+                        "definition_change_reasons": list(change_reasons),
+                    },
                 )
             )
 
@@ -897,6 +1145,7 @@ def _run_claim_diff_ingested(
         counts.get("SILENT_WALKBACK", 0)
         + counts.get("MAGNITUDE_SHIFT", 0)
         + counts.get("DROPPED_COMMITMENT", 0)
+        + counts.get("EFFECTIVE_CHANGE_VIA_DEFINITION", 0)
     )
 
     learned_hard_blocks: list[dict[str, Any]] = []
@@ -963,6 +1212,13 @@ def _run_claim_diff_ingested(
         "after_guardrail_status": v2_status,
         "v1_clauses": len(v1_clauses),
         "v2_clauses": len(v2_clauses),
+        "coverage": {
+            "v1_clauses": len(v1_clauses),
+            "v2_clauses": len(v2_clauses),
+            "defined_terms_tracked": len(tracked_terms),
+            "defined_terms_changed": len(changed_defs),
+            "coverage_complete": True,
+        },
         "category_counts": counts,
         "silent_issue_count": silent_issues,
         "changes": [asdict(f) for f in findings],
@@ -1212,6 +1468,15 @@ def run_git_claim_diff(
 _MATRIX_CSS = (
     "body{margin:0;background:#FAF8F3;color:#1A1917;font:16px/1.55 Georgia,'Times New Roman',serif;}"
     ".page{max-width:1180px;margin:0 auto;padding:28px 24px 56px;}"
+    ".coverage-banner{background:#FFFFFF;color:#111111;border:2px solid #111111;border-left:8px solid #111111;"
+    "padding:10px 14px;margin:0 0 16px;font:600 .82rem/1.5 ui-monospace,Menlo,monospace;"
+    "display:flex;flex-wrap:wrap;align-items:center;gap:8px;}"
+    ".cov-badge{display:inline-block;padding:2px 8px;border:2px solid #111111;letter-spacing:.06em;"
+    "text-transform:uppercase;font-weight:700;}"
+    ".cov-badge.solid{background:#111111;color:#FFFFFF;}"
+    ".cov-badge.dashed{background:#FFFFFF;color:#111111;border-style:dashed;}"
+    ".cov-badge.double{background:#FFFFFF;color:#111111;border-width:3px;border-style:double;}"
+    ".cov-summary{color:#111111;}"
     "header{border-top:4px solid #1A1917;border-bottom:3px double #1A1917;padding:12px 0;margin-bottom:16px;}"
     ".kicker{font:700 .75rem system-ui,sans-serif;letter-spacing:.12em;text-transform:uppercase;color:#8B1E1E;}"
     "h1{margin:4px 0 0;font-size:1.9rem;line-height:1.15;}"
@@ -1225,7 +1490,12 @@ _MATRIX_CSS = (
     "border-bottom:2px solid #1A1917;}"
     ".cat{display:block;font:700 .74rem ui-monospace,Menlo,monospace;color:#8B1E1E;}"
     ".info .cat{color:#166534;}"
+    ".tag{display:inline-block;margin-top:3px;padding:1px 5px;border:1px solid #111111;"
+    "font:700 .68rem ui-monospace,Menlo,monospace;color:#111111;background:#FFFFFF;}"
+    ".flag .tag{background:#111111;color:#FFFFFF;}"
+    ".info .tag{border-style:dashed;}"
     ".ln{display:block;font:.74rem ui-monospace,Menlo,monospace;color:#59554D;}"
+    "@media print{body{background:#FFFFFF;color:#000000;}.coverage-banner,table{background:#FFFFFF;}}"
     "@media (max-width:760px){table{table-layout:auto;font-size:.85rem;}.page{padding:16px 10px 40px;}}"
 )
 
@@ -1246,32 +1516,69 @@ def render_claim_diff_html(report: dict[str, Any]) -> str:
     for change in report.get("changes") or []:
         if not isinstance(change, dict):
             continue
-        row_cls = "info" if change.get("category") == "DISCLOSED_CORRECTION" else "flag"
+        is_info = change.get("category") == "DISCLOSED_CORRECTION"
+        row_cls = "info" if is_info else "flag"
+        row_tag = "[DISCLOSED]" if is_info else "[SILENT FLAG]"
         details = change.get("details") if isinstance(change.get("details"), dict) else {}
         shift_items = "".join(
             f"<span class='ln'>{esc(s.get('before_raw', ''))} &rarr; {esc(s.get('after_raw', ''))}</span>"
             for s in details.get("numeric_shifts") or []
             if isinstance(s, dict)
         )
+        def_ref_html = ""
+        if details.get("definition_term"):
+            dv1 = details.get("definition_v1_line")
+            dv2 = details.get("definition_v2_line")
+            dloc = f"L{dv1} &rarr; L{dv2}" if dv2 is not None else f"L{dv1} &rarr; removed"
+            def_ref_html = (
+                f"<span class='ln'>Defined term: <strong>{esc(details.get('definition_term'))}</strong> "
+                f"(definition {dloc})</span>"
+            )
         rows.append(
             f"<tr class='{row_cls}'>"
             f"<td><span class='cat'>{esc(change.get('category', ''))}</span>"
-            f"<span class='ln'>{esc(change.get('severity', ''))}</span></td>"
+            f"<span class='ln'>{esc(change.get('severity', ''))}</span>"
+            f"<span class='tag'>{row_tag}</span></td>"
             f"{side(change.get('v1_line'), change.get('v1_clause'))}"
             f"{side(change.get('v2_line'), change.get('v2_clause'))}"
-            f"<td>{esc(change.get('summary', ''))}{shift_items}</td>"
+            f"<td>{esc(change.get('summary', ''))}{def_ref_html}{shift_items}</td>"
             "</tr>"
         )
     table_body = "".join(rows) or (
         "<tr><td colspan='4'>No walkbacks, dropped commitments, or numeric shifts detected.</td></tr>"
     )
 
+    cov = report.get("coverage") if isinstance(report.get("coverage"), dict) else {}
+    cov_v1 = cov.get("v1_clauses", report.get("v1_clauses", 0))
+    cov_v2 = cov.get("v2_clauses", report.get("v2_clauses", 0))
+    cov_terms = cov.get("defined_terms_tracked", 0)
+    cov_terms_changed = cov.get("defined_terms_changed", 0)
+    cov_complete = bool(cov.get("coverage_complete", True))
+    cov_state = "COMPLETE" if cov_complete else "INCOMPLETE"
+    silent_count = report.get("silent_issue_count", 0)
+    try:
+        has_silent = int(silent_count) > 0
+    except (TypeError, ValueError):
+        has_silent = bool(silent_count)
+    status_badge_cls = "solid" if has_silent else "double"
+    status_badge_txt = f"SILENT ISSUES: {esc(silent_count)}" if has_silent else "STATUS: 0 SILENT ISSUES"
+    coverage_banner_html = (
+        "<section class='coverage-banner' role='region' aria-label='Coverage and summary'>"
+        f"<span class='cov-badge {'solid' if cov_complete else 'dashed'}'>COVERAGE: {esc(cov_state)}</span>"
+        f"<span class='cov-badge {status_badge_cls}'>{status_badge_txt}</span>"
+        f"<span class='cov-summary'>COVERAGE: {esc(cov_state)} · "
+        f"v1={esc(cov_v1)} clauses · v2={esc(cov_v2)} clauses · "
+        f"Defined terms tracked={esc(cov_terms)} (changed={esc(cov_terms_changed)})</span>"
+        "</section>"
+    )
+
     counts = report.get("category_counts") if isinstance(report.get("category_counts"), dict) else {}
     counters = [
-        ("Silent issues", report.get("silent_issue_count", 0)),
+        ("Silent issues", silent_count),
         *sorted(counts.items()),
-        ("Before clauses", report.get("v1_clauses", 0)),
-        ("After clauses", report.get("v2_clauses", 0)),
+        ("Before clauses", cov_v1),
+        ("After clauses", cov_v2),
+        ("Defined terms tracked", cov_terms),
     ]
     counters_html = "".join(f"<li>{esc(label)}: <strong>{esc(value)}</strong></li>" for label, value in counters)
 
@@ -1288,6 +1595,7 @@ def render_claim_diff_html(report: dict[str, Any]) -> str:
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
         "<title>Silent-Walkback Matrix</title>"
         f"<style>{_MATRIX_CSS}</style></head><body><div class='page'>"
+        f"{coverage_banner_html}"
         "<header><div class='kicker'>Editorial Beast · Diff of Commitments</div>"
         "<h1>Silent-Walkback Matrix</h1></header>"
         f"{git_html}"

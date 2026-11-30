@@ -1909,7 +1909,9 @@ def _check_numeric_alignment(
                             and num.unit in ("count", "job", "$")
                             and ((num.unit == "$") == (sn.unit == "$" or governing_hdr.currency == "$"))
                         )
-                        if (governing_hdr is not None or _has_explicit_magnitude_suffix(sn)) and not _source_num_matches_draft_subject(
+                        if (
+                            governing_hdr is not None or num_is_pe or _has_explicit_magnitude_suffix(sn)
+                        ) and not _source_num_matches_draft_subject(
                             sent_subject_words, sent_series_tokens, vq_norm_q, sn, all_src_spans
                         ):
                             continue
@@ -1974,6 +1976,24 @@ def _check_numeric_alignment(
                                 continue
                             if sn.unit == "count" and sn.value == num.value:
                                 exact_hits.append(sn)
+                    if exact_hits and len(shared) >= 2 and _ANY_REVISION_CUE_RE.search(vq_norm_q):
+                        vq_sup_hits = _find_suppression_matches(vq_norm_q)
+                        if vq_sup_hits:
+                            vq_q_pieces = _scope_pieces(vq_norm_q)
+                            ex_clauses = {vq_q_pieces[_piece_at(vq_q_pieces, ex.span[0])][3] for ex in exact_hits}
+                            for s_tok, s_pos in vq_sup_hits:
+                                s_piece = vq_q_pieces[_piece_at(vq_q_pieces, s_pos)]
+                                if s_piece[3] not in ex_clauses:
+                                    continue
+                                if not _same_subject_series(sent_subject_words, vq_norm_q, s_pos):
+                                    continue
+                                before_s = vq_norm_q[s_piece[0] : s_pos]
+                                if _EXPLICIT_REV_TO_RE.search(before_s) or re.search(
+                                    r"\b(?:to|with|as)\s*$", before_s, re.I
+                                ):
+                                    exact_hits = []
+                                    cited_suppressed.append((scores[idx], src, vq, s_tok, shared))
+                                    break
                     if not exact_hits and num.value == 0 and len(shared) >= 2 and sup_matches:
                         chosen_tok = subject_sup[0] if subject_sup else sup_matches[0][0]
                         cited_suppressed.append((scores[idx], src, vq, chosen_tok, shared))
@@ -2099,18 +2119,22 @@ def _check_numeric_alignment(
                 elif cited_suppressed:
                     cited_suppressed.sort(key=lambda item: (item[0], len(item[4])), reverse=True)
                     _, _, top_vq, sup_tok, _ = cited_suppressed[0]
+                    sup_msg = (
+                        f"Draft states '{num.raw}' (0), but [{top_vq.source_id}:L{top_vq.line_start}] "
+                        f"reports suppressed/missing token '{sup_tok}' (UNVERIFIABLE — never coerce to 0)."
+                        if num.value == 0
+                        else f"Draft states '{num.raw}', but [{top_vq.source_id}:L{top_vq.line_start}] "
+                        f"revised/replaced the figure with suppressed/missing token '{sup_tok}' (UNVERIFIABLE)."
+                    )
                     findings.append(
                         Finding(
                             kind="SUPPRESSED_VALUE_AS_ZERO",
                             severity="high",
                             line_no=sent.line_no,
                             excerpt=sent.text,
-                            message=(
-                                f"Draft states '{num.raw}' (0), but [{top_vq.source_id}:L{top_vq.line_start}] "
-                                f"reports suppressed/missing token '{sup_tok}' (UNVERIFIABLE — never coerce to 0)."
-                            ),
+                            message=sup_msg,
                             suggestion=(
-                                f"Report the metric as suppressed/unavailable ({sup_tok}) rather than 0 "
+                                f"Report the metric as suppressed/unavailable ({sup_tok}) rather than {num.raw} "
                                 f'per [{top_vq.source_id}:L{top_vq.line_start}].'
                             ),
                             details={
@@ -4052,6 +4076,13 @@ def _extract_revision_targets_with_spans(
                     old_n = scaled_old
                 if scaled_new is not None:
                     new_n = scaled_new
+            if normalize_power_energy_unit(unit) is not None:
+                conv_old = _convert_power_energy_to_unit(old_n, unit)
+                conv_new = _convert_power_energy_to_unit(new_n, unit)
+                if conv_old is not None:
+                    old_n = conv_old
+                if conv_new is not None:
+                    new_n = conv_new
             ou, nu = old_n.unit, new_n.unit
             eff_ou = nu if ou == "count" and nu != "count" else ou
             eff_nu = ou if nu == "count" and ou != "count" else nu
@@ -5231,7 +5262,9 @@ def run_recheck(
                         ]
                         src_nums: list[ExtractedNumber] = []
                         for sn in in_scope_passage_nums:
-                            if (governing_hdr is not None or old_pe is not None) and not _source_num_matches_draft_subject(
+                            if (
+                                governing_hdr is not None or old_pe is not None or _has_explicit_magnitude_suffix(sn)
+                            ) and not _source_num_matches_draft_subject(
                                 locked_primary_words, locked_primary_series, vq_norm, sn, all_passage_spans
                             ):
                                 continue

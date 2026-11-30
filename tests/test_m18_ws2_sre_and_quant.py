@@ -1515,6 +1515,83 @@ class TestQuantG6Regressions(unittest.TestCase):
         self.assertEqual(reconcile_table_value("250", "250 Wh"), (False, Decimal("250"), "UNIT_MISMATCH"))
         self.assertEqual(reconcile_table_value("1 W", "1000 mW"), (True, Decimal("1000"), "HELD"))
 
+    def test_r8_all_five_regressions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            # R8 P1 #1: Recheck isolates '$31M for Cloud and $42M for Retail' even WITHOUT a scale header
+            r_c1 = t / "r_c1"
+            r_c2 = t / "r_c2"
+            r_c1.mkdir()
+            r_c2.mkdir()
+            (r_c1 / "inc.md").write_text(
+                "# Income Statement\n\nRetail division operating income was $31M in Q3 2026.\n",
+                encoding="utf-8",
+            )
+            (r_c2 / "inc.md").write_text(
+                "# Income Statement\n\nOperating income was $31M for Cloud and $42M for Retail in Q3 2026.\n",
+                encoding="utf-8",
+            )
+            d_c = t / "d_c.md"
+            d_c.write_text("Retail division operating income was $31M in Q3 2026 [S001].\n", encoding="utf-8")
+            l_c = t / "c.lock"
+            self.assertEqual(run_redline(d_c, receipts_dir=r_c1, lock_path=l_c, strict=True)["locked_claims_count"], 1)
+            rec_c = run_recheck(l_c, r_c2)
+            self.assertFalse(rec_c["ok"])
+            self.assertEqual(rec_c["claims"][0]["status"], "MAGNITUDE_DRIFT")
+
+            # R8 P1 #2: Same-unit power match (250 W solar) does NOT seal battery 250 W when battery is 500 mW
+            r_pw = t / "r_pw"
+            r_pw.mkdir()
+            (r_pw / "g.md").write_text(
+                "# Primary Filing\n\nGrid battery power rating was 500 mW and solar array power rating was 250 W in Q3.\n",
+                encoding="utf-8",
+            )
+            d_pw = t / "d_pw.md"
+            d_pw.write_text("The grid battery power rating was 250 W in Q3 [S001].\n", encoding="utf-8")
+            rep_pw = run_redline(d_pw, receipts_dir=r_pw, strict=True)
+            self.assertFalse(rep_pw["ok"])
+            self.assertIn("NUMERIC_DRIFT", [f["kind"] for f in rep_pw["findings"]])
+
+            # R8 P1 #3: Strict redline refuses to seal figure superseded by suppression ('revised from 31 to n.a.')
+            r_sup = t / "r_sup"
+            r_sup.mkdir()
+            (r_sup / "e.md").write_text(
+                "# Employment (in thousands)\n\nAlpine County semiconductor employment was revised from 31 to n.a. in October 2026.\n",
+                encoding="utf-8",
+            )
+            d_sup = t / "d_sup.md"
+            d_sup.write_text("Alpine County semiconductor employment was 31,000 in October 2026 [S001].\n", encoding="utf-8")
+            rep_sup = run_redline(d_sup, receipts_dir=r_sup, strict=True)
+            self.assertFalse(rep_sup["ok"])
+            self.assertEqual(rep_sup["locked_claims_count"], 0)
+
+            # R8 P2 #4: Revision pair across SI prefixes ('revised from 1 kW to 250000 mW') holds 250 W lock
+            r_si1 = t / "r_si1"
+            r_si2 = t / "r_si2"
+            r_si1.mkdir()
+            r_si2.mkdir()
+            (r_si1 / "g.md").write_text("# Grid Spec\n\nGrid battery power rating was 250 W in Q3.\n", encoding="utf-8")
+            (r_si2 / "g.md").write_text(
+                "# Grid Spec\n\nGrid battery power rating was revised from 1 kW to 250000 mW in Q3.\n",
+                encoding="utf-8",
+            )
+            d_si = t / "d_si.md"
+            d_si.write_text("Grid battery power rating was 250 W in Q3 [S001].\n", encoding="utf-8")
+            l_si = t / "si.lock"
+            self.assertEqual(run_redline(d_si, receipts_dir=r_si1, lock_path=l_si, strict=True)["locked_claims_count"], 1)
+            rec_si = run_recheck(l_si, r_si2)
+            self.assertTrue(rec_si["ok"], rec_si)
+            self.assertEqual(rec_si["claims"][0]["status"], "HELD")
+
+            # R8 P2 #5: Correctly rounded relative increase ('2.04% to 2.05%, an increase of 0.5% relative') passes
+            d_rnd = t / "d_rnd.md"
+            d_rnd.write_text(
+                "The default rate rose from 2.04% to 2.05%, an increase of 0.5% relative.\n",
+                encoding="utf-8",
+            )
+            rep_rnd = run_redline(d_rnd, strict=True, check_arithmetic=True)
+            self.assertTrue(rep_rnd["ok"], rep_rnd["findings"])
+
 
 if __name__ == "__main__":
     unittest.main()

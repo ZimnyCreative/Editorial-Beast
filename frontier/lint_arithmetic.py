@@ -1538,6 +1538,11 @@ def check_rate_delta_units(
         breakdown.delta_bps != 0
         and diff_vs_bps <= tol_bps
         and (rel_frac is None or abs(Fraction(breakdown.delta_bps) - rel_frac) > Fraction(tol_rel))
+        and not (
+            rel_frac is not None
+            and abs(claimed_frac - rel_frac) <= Fraction(tol_rel)
+            and abs(claimed_frac - rel_frac) <= Fraction(diff_vs_bps)
+        )
     ):
         with _decimal_ctx():
             shortfall_rel = abs(rel - claimed) if rel is not None else None

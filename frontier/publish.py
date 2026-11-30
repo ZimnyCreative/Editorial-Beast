@@ -84,8 +84,8 @@ _SAFE_UNIT_RE = re.compile(r"^[A-Za-z0-9 %$_./+-]{1,32}$")
 _SAFE_METRIC_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 _FALSIFIED_CLAIM_STATUSES = frozenset({"SIGN_FLIP", "MAGNITUDE_DRIFT", "QUOTE_DRIFTED", "FALSIFIED"})
 _UNVERIFIABLE_CLAIM_STATUSES = frozenset({"UNVERIFIABLE", "SOURCE_QUARANTINED", "UNDER_REVIEW"})
-_MAX_DECIMAL_INPUT_CHARS = 512
-_MAX_DECIMAL_SIG_DIGITS = 256
+_MAX_DECIMAL_INPUT_CHARS = 1024
+_MAX_DECIMAL_SIG_DIGITS = 512
 _MAX_DECIMAL_FIXED_CHARS = 120
 
 _SAFE_ARTICLE_HREF_RE = re.compile(r"[A-Za-z0-9._-]+\.html")
@@ -1602,11 +1602,14 @@ def _format_safe_decimal_str(raw: object) -> str | None:
         if "." in rendered:
             rendered = rendered.rstrip("0").rstrip(".")
         return "0" if rendered in ("", "-0") else rendered
-    # Exact compact scientific notation for extreme exponents (e.g. 1e-260) — bounded length, zero precision loss.
-    normalized = dec.normalize()
-    if normalized == 0:
+    # Exact unrounded scientific notation directly from tuple digits (never uses default 28-digit normalize()).
+    dstr = "".join(str(d) for d in tup.digits).rstrip("0")
+    if not dstr:
         return "0"
-    return str(normalized)
+    sign_ch = "-" if tup.sign else ""
+    adj = dec.adjusted()
+    mantissa = dstr[0] if len(dstr) == 1 else f"{dstr[0]}.{dstr[1:]}"
+    return f"{sign_ch}{mantissa}E{adj:+d}"
 
 
 def _normalize_disposition_label(
@@ -2031,17 +2034,15 @@ def _render_xray_status_strip(
             ).strip().upper()
 
             recheck_falsified = status in _FALSIFIED_CLAIM_STATUSES or status in {"REVISED", "SPIKED"}
+            is_carried_reversal = bool(raw_cid and raw_cid in carried_reversed)
             typed_falsified = bool(
                 raw_cid
                 and raw_cid in typed_affected
+                and not is_carried_reversal
                 and (report_disp in {"REVISED", "SPIKED"} or fe_verdict == "FALSIFIER_MET")
                 and not recheck_falsified
             )
-            claim_is_falsified = (
-                recheck_falsified
-                or typed_falsified
-                or (raw_cid and raw_cid in carried_reversed)
-            )
+            claim_is_falsified = recheck_falsified or typed_falsified or is_carried_reversal
             claim_is_blocked = (
                 (raw_cid and raw_cid in warrant_blocking)
                 or broad_block_active
@@ -2051,7 +2052,12 @@ def _render_xray_status_strip(
             )
 
             # Keep line number and SHA-256 strictly bound to the SAME source record that produced the verdict.
-            if typed_falsified:
+            if is_carried_reversal and not recheck_falsified:
+                # Carried reversals originated in an earlier run; never attribute them to a later run's filing.
+                safe_sid = ""
+                ln = None
+                sha_raw = ""
+            elif typed_falsified:
                 # Typed falsification must cite the typed evaluation's evidence hash (never the baseline claim hash).
                 safe_sid = ""
                 ln = None

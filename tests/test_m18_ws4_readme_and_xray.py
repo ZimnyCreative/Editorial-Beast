@@ -1139,6 +1139,45 @@ class XRayTwoSecondVisualLegibilityTests(unittest.TestCase):
         self.assertIn(f"sha256:{docket_sha[:10]}", docket_html)
         self.assertNotIn(f"sha256:{numeric_sha[:10]}", docket_html)
 
+        # 5) 31-significant-digit margin renders unrounded (no 28-digit normalize() truncation) and 1+1e-260 works;
+        #    carried reversals never borrow a later run's typed evidence hash.
+        sig31 = "1.234567890123456789012345678901E-200"
+        self.assertEqual(_format_safe_decimal_str(sig31), sig31)
+        obs260 = "1." + "0" * 259 + "1"
+        carried_sha = "7" * 64
+        carried_rep = {
+            "schema_version": "frontier-reconcile-v1",
+            "disposition": "REVISED",
+            "then_vs_now": "CHANGED_MIND",
+            "draft_sha256": draft_sha,
+            "lock_seal_sha256": "a" * 64,
+            "audit_head": "b" * 64,
+            "carried_reversed_claim_ids": ["C001"],
+            "typed_affected_claim_ids": ["C002"],
+            "claim_dispositions": [
+                {"claim_id": "C001", "disposition": "HELD", "recheck_status": "HELD", "sentence": "Carried reversal."},
+                {"claim_id": "C002", "disposition": "HELD", "recheck_status": "HELD", "sentence": "Fresh typed flip."},
+            ],
+            "falsifier_evaluation": {
+                "verdict": "FALSIFIER_MET",
+                "predicate_sha256": "2" * 64,
+                "sha256_evidence": carried_sha,
+                "comparator": ">=",
+                "threshold": "1",
+                "observed_value": obs260,
+                "margin": "1e-260",
+                "delta_from_threshold": "1e-260",
+                "evaluated_at_utc": "2026-11-30T00:00:00Z",
+                "reason_codes": [],
+                "clause_results": [],
+            },
+        }
+        carried_rep["reconcile_seal_sha256"] = compute_reconcile_seal(carried_rep)
+        carried_html = render_broadsheet_html(pkt, reconcile_report=carried_rep)
+        self.assertIn("FlipDistance: -1E-260 (FALSIFIER_MET · dir: down)", carried_html)
+        # C001 (carried) must NOT display C002's filing hash; C002 (fresh typed flip) displays it once.
+        self.assertEqual(carried_html.count(f"sha256:{carried_sha[:10]}"), 1)
+
     def test_legacy_csp_false_without_sidecars_omits_xray_v2_chrome(self) -> None:
         pkt = _base_packet()
         legacy = render_broadsheet_html(pkt, content_security_policy=False)

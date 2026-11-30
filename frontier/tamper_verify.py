@@ -136,7 +136,9 @@ def _verify_sibling_falsifier_predicate(
 ) -> None:
     """Recompute the predicate SHA-256 of a sibling falsifier spec and require exact match against the concession pin."""
     if "clauses" in sib_data:
-        spec: CompositeFalsifier | FalsifierPredicate = CompositeFalsifier.from_dict(sib_data)
+        spec: CompositeFalsifier | FalsifierPredicate = CompositeFalsifier.from_dict(
+            {k: v for k, v in sib_data.items() if k != "claim_ids"}
+        )
     elif "metric_id" in sib_data:
         spec = FalsifierPredicate.from_dict(
             {k: v for k, v in sib_data.items() if k not in {"claim_ids", "predicate_sha256"}}
@@ -957,7 +959,13 @@ def _run_tamper_mutations(target: Path, base_checks: list[dict[str, Any]]) -> di
         m1_dir = tmp_root / "m1_draft"
         cloned_m1 = _clone_target(target, m1_dir)
         draft_candidates = (
-            [p for p in cloned_m1.rglob("draft.md") if p.is_file() and (p.parent / "receipt.json").is_file()]
+            [
+                p
+                for p in cloned_m1.rglob("draft.md")
+                if "QUARANTINED_PARTIAL" not in p.parts
+                and p.is_file()
+                and (p.parent / "receipt.json").is_file()
+            ]
             if cloned_m1.is_dir()
             else []
         )

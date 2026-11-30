@@ -675,10 +675,8 @@ def evaluate_custom_pack(
             raw_bytes = _read_bounded(fp)
             rep = ingest_corpus_file(fp, guard, ks, audit, monitor)
             src = rep.sources[0]
-            try:
-                view = document_view(raw_bytes, ext)
-            except Exception:
-                view = None
+            decoded_text = raw_bytes.decode("utf-8", errors="replace")
+            view = document_view(ext, raw_bytes, decoded_text)
             if view is not None and ext == ".eml" and getattr(view, "mime_leaves", None):
                 leaf_results = [
                     inspect_with_envelopes(

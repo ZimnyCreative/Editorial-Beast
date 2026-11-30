@@ -84,9 +84,9 @@ _SAFE_UNIT_RE = re.compile(r"^[A-Za-z0-9 %$_./+-]{1,32}$")
 _SAFE_METRIC_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 _FALSIFIED_CLAIM_STATUSES = frozenset({"SIGN_FLIP", "MAGNITUDE_DRIFT", "QUOTE_DRIFTED", "FALSIFIED"})
 _UNVERIFIABLE_CLAIM_STATUSES = frozenset({"UNVERIFIABLE", "SOURCE_QUARANTINED", "UNDER_REVIEW"})
-_MAX_DECIMAL_INPUT_CHARS = 64
-_MAX_DECIMAL_SIG_DIGITS = 40
-_MAX_DECIMAL_EXPONENT = 30
+_MAX_DECIMAL_INPUT_CHARS = 128
+_MAX_DECIMAL_SIG_DIGITS = 85
+_MAX_DECIMAL_EXPONENT = 42
 
 _SAFE_ARTICLE_HREF_RE = re.compile(r"[A-Za-z0-9._-]+\.html")
 _HEX64_RE = re.compile(r"[0-9a-f]{64}")
@@ -1831,7 +1831,7 @@ def _validate_reconcile_report_for_render(
             if isinstance(c, dict) and c.get("claim_id")
         )
     is_canonical = "reconcile_seal_sha256" in report or report.get("schema_version") == "frontier-reconcile-v1"
-    if is_canonical:
+    if is_canonical or require_draft_binding:
         from frontier.reconcile import verify_reconcile_decision
 
         ok, _errors = verify_reconcile_decision(
@@ -1853,7 +1853,7 @@ def _validate_reconcile_report_for_render(
             return None
         if (is_canonical or require_draft_binding) and not supplied:
             return None
-    elif require_draft_binding:
+    elif is_canonical or require_draft_binding:
         return None
     return report
 

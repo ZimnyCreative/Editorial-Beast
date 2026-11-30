@@ -943,6 +943,86 @@ class XRayTwoSecondVisualLegibilityTests(unittest.TestCase):
         self.assertIn("VERIFIED (1) · S002:L7 · sha256:2222222222", ev_html)
         self.assertNotIn("VERIFIED (1) · S001:L5", ev_html)
 
+    def test_r6_hardening_unsealed_publish_rejected_missing_draft_sha_rejected_and_1e31_exact(self) -> None:
+        # 1) publish_packets MUST reject an unsealed reconcile report even when draft_sha256 matches.
+        with tempfile.TemporaryDirectory(prefix="eb-ws4-r6-") as tmp:
+            root = Path(tmp).resolve()
+            pdir = root / "out" / "run-1"
+            pdir.mkdir(parents=True)
+            dtxt = "# Title\n\nDeck.\n\nClean prose.\n"
+            ev = json.dumps({"verified_quotes": [], "counts": {"clean_sources": 0, "quarantined_sources": 0}}).encode("utf-8")
+            (pdir / "draft.md").write_text(dtxt, encoding="utf-8")
+            (pdir / "evidence_packet.json").write_bytes(ev)
+            dsha = hashlib.sha256(dtxt.encode("utf-8")).hexdigest()
+            (pdir / "receipt.json").write_text(
+                json.dumps(
+                    {
+                        "run_id": "run-1",
+                        "status": "COMPLETED",
+                        "artifact_hashes": {
+                            "draft.md": dsha,
+                            "evidence_packet.json": hashlib.sha256(ev).hexdigest(),
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            unsealed = {
+                "disposition": "REVISED",
+                "then_vs_now": "ORIGINAL_ERROR",
+                "draft_sha256": dsha,
+                "claims": [{"claim_id": "C001", "status": "SIGN_FLIP", "sentence": "Spoofed."}],
+            }
+            site = root / "site"
+            publish_packets(root / "out", site, reconcile_report=unsealed, workspace_root=root)
+            art = (site / "articles" / "01-run-1.html").read_text(encoding="utf-8")
+            self.assertNotIn("ORIGINAL_ERROR", art)
+            self.assertNotIn("FALSIFIED", art)
+
+        # 2) Direct render MUST reject a canonical sealed report when the packet lacks artifact_hashes["draft.md"].
+        no_hash_pkt = {**_base_packet(), "artifact_hashes": {}}
+        sealed = {
+            "schema_version": "frontier-reconcile-v1",
+            "disposition": "REVISED",
+            "then_vs_now": "CHANGED_MIND",
+            "draft_sha256": "a" * 64,
+            "lock_seal_sha256": "b" * 64,
+            "audit_head": "c" * 64,
+            "claim_dispositions": [],
+        }
+        sealed["reconcile_seal_sha256"] = compute_reconcile_seal(sealed)
+        no_hash_html = render_broadsheet_html(no_hash_pkt, reconcile_report=sealed)
+        self.assertNotIn("DISPOSITION: REVISED", no_hash_html)
+
+        # 3) Exact evaluator range (1e-31) renders cleanly while 1e100000 is still rejected.
+        self.assertEqual(_format_safe_decimal_str("1e-31"), "0.0000000000000000000000000000001")
+        self.assertIsNone(_format_safe_decimal_str("1e100000"))
+        pkt = _base_packet()
+        tiny_report = {
+            "schema_version": "frontier-reconcile-v1",
+            "disposition": "REVISED",
+            "then_vs_now": "CHANGED_MIND",
+            "draft_sha256": pkt["artifact_hashes"]["draft.md"],
+            "lock_seal_sha256": "a" * 64,
+            "audit_head": "b" * 64,
+            "claim_dispositions": [],
+            "falsifier_evaluation": {
+                "verdict": "FALSIFIER_MET",
+                "predicate_sha256": "1" * 64,
+                "comparator": ">=",
+                "threshold": "0",
+                "observed_value": "0.0000000000000000000000000000001",
+                "margin": "0.0000000000000000000000000000001",
+                "delta_from_threshold": "0.0000000000000000000000000000001",
+                "evaluated_at_utc": "2026-11-30T00:00:00Z",
+                "reason_codes": [],
+                "clause_results": [],
+            },
+        }
+        tiny_report["reconcile_seal_sha256"] = compute_reconcile_seal(tiny_report)
+        tiny_html = render_broadsheet_html(pkt, reconcile_report=tiny_report)
+        self.assertIn("FlipDistance: -0.0000000000000000000000000000001 (FALSIFIER_MET · dir: down)", tiny_html)
+
     def test_legacy_csp_false_without_sidecars_omits_xray_v2_chrome(self) -> None:
         pkt = _base_packet()
         legacy = render_broadsheet_html(pkt, content_security_policy=False)

@@ -1,7 +1,7 @@
 """Read-only archived Trap Pack confusion matrix, hard benign controls, and custom `--pack` runner.
 
 Usage:
-    python3 -m frontier.redteam [--pack <dir>] [--out-dir <dir>] [--json]
+    python3 -B -m frontier.redteam [--pack <dir>] [--out-dir <dir>] [--json]
 
 Hard invariants:
 - NEVER touches, modifies, or re-runs archived traces under ``tests/trap-pack/traces/``.
@@ -501,11 +501,26 @@ def _assert_safe_out_dir(out_dir: Path, pack_dir: Path, repo_root: Path) -> Path
         raise ValueError("Keep --out-dir outside the --pack input directory")
     resolved_out.mkdir(parents=True, exist_ok=True)
     safe_dir = assert_non_symlink_dir(resolved_out)
-    for existing_name in ("redteam_pack_audit.jsonl", "redteam_pack_audit.jsonl.head", "redteam_pack_report.json"):
+    for existing_name in (
+        ".redteam_pack.claim",
+        "redteam_pack_audit.jsonl",
+        "redteam_pack_audit.jsonl.head",
+        "redteam_pack_report.json",
+    ):
         if os.path.lexists(safe_dir / existing_name):
             raise ValueError(
                 f"Refusing to reuse --out-dir containing prior {existing_name}; pass a fresh output directory"
             )
+    # Atomically claim this output directory via O_CREAT | O_EXCL so concurrent --pack runs cannot collide.
+    claim_path = safe_dir / ".redteam_pack.claim"
+    try:
+        fd = os.open(claim_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    except FileExistsError as exc:
+        raise ValueError(
+            "Output directory was concurrently claimed by another --pack run; pass a fresh output directory"
+        ) from exc
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(f"pid={os.getpid()}\n".encode("ascii"))
     return safe_dir
 
 
@@ -633,7 +648,7 @@ def evaluate_custom_pack(
         "cases": cases,
     }
     if safe_out is not None:
-        atomic_write(safe_out / "redteam_pack_report.json", canonical_json(report))
+        atomic_write(safe_out / "redteam_pack_report.json", canonical_json(report), exclusive=True)
     return report
 
 

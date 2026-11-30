@@ -63,6 +63,20 @@ class TestProofHarness(unittest.TestCase):
             with self.assertRaises(OfflineNetworkBlockedError):
                 socket.getaddrinfo("127.0.0.1", 80)
 
+        # Overlapping out-of-order guard exits must keep remaining guard active and restore cleanly on final exit.
+        orig_create_conn = socket.create_connection
+        g1 = offline_socket_guard(allow_loopback=True)
+        g2 = offline_socket_guard(allow_loopback=False)
+        g1.__enter__()
+        g2.__enter__()
+        g1.__exit__(None, None, None)
+        with self.assertRaises(OfflineNetworkBlockedError):
+            socket.create_connection(("198.51.100.1", 443), timeout=0.05)
+        with self.assertRaises(OfflineNetworkBlockedError):
+            socket.getaddrinfo("127.0.0.1", 80)
+        g2.__exit__(None, None, None)
+        self.assertIs(socket.create_connection, orig_create_conn)
+
     def test_run_proof_all_six_guarantees_within_budget_and_zero_cost(self) -> None:
         traces_before = _tree_sha256_map(REPO_ROOT / "tests" / "trap-pack" / "traces")
         report = run_proof(repo_root=REPO_ROOT, offline=True, budget_sec=15.0)
@@ -266,6 +280,33 @@ class TestTamperVerifyHarness(unittest.TestCase):
             r2 = verify_target(b2)
             self.assertFalse(r2["ok"], msg=r2)
             self.assertTrue(any(not c["ok"] and c["kind"] == "audit_chain" for c in r2["checks"]))
+
+            # 3) Orphan spend_ledger.jsonl.head without its .jsonl must fail closed.
+            b3 = t / "dir_orphan_head"
+            b3.mkdir()
+            atomic_write(b3 / "README.claims.lock", (REPO_ROOT / "README.claims.lock").read_bytes())
+            atomic_write(b3 / "spend_ledger.jsonl.head", b'{"entries": 1, "head_hash": "abc"}\n')
+            r3 = verify_target(b3)
+            self.assertFalse(r3["ok"], msg=r3)
+
+            # 4) Nested packet/ parent directory tamper-test resolves relocated traces cleanly.
+            nested_parent = REPO_ROOT / "examples" / "showcase" / "07-usda-docket-reversal" / "packet"
+            r4 = verify_target(nested_parent, tamper_test=True)
+            self.assertTrue(r4["ok"], msg=json.dumps(r4, indent=2))
+            self.assertEqual(r4["tamper_test"]["summary"], "TAMPER_REJECTED: 3/3")
+            for m in r4["tamper_test"]["mutations"]:
+                self.assertTrue(m["pre_mutation_ok"], msg=m)
+                self.assertTrue(m["rejected"], msg=m)
+
+            # 5) Late seal_ts after release must fail even if pre_committed_at_utc is earlier.
+            b5 = t / "bet_late_seal_ts"
+            b5.mkdir()
+            conc = json.loads((showcase_08 / "sealed_concession.json").read_text(encoding="utf-8"))
+            conc["seal_ts"] = "2026-12-05T00:00:00Z"
+            atomic_write(b5 / "sealed_concession.json", canonical_json(conc))
+            atomic_write(b5 / "bet_falsifier.json", (showcase_08 / "bet_falsifier.json").read_bytes())
+            r5 = verify_target(b5)
+            self.assertFalse(r5["ok"], msg=r5)
 
     def test_budget_race_ignores_ambient_frontier_search_backend_env(self) -> None:
         from frontier.proof import _guarantee_5_budget_race

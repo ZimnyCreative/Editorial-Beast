@@ -68,6 +68,10 @@ def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _raise_walk_error(exc: OSError) -> None:
+    raise exc
+
+
 def _snapshot_tree_hashes(target: Path) -> dict[str, str]:
     """Compute a read-only SHA-256 inventory of regular files under ``target`` (rejecting symlinks)."""
     st = os.lstat(target)
@@ -79,7 +83,7 @@ def _snapshot_tree_hashes(target: Path) -> dict[str, str]:
         raise ValueError(f"Unsupported non-regular target: {target.name}")
 
     inventory: dict[str, str] = {}
-    for root, dirnames, filenames in os.walk(target, followlinks=False):
+    for root, dirnames, filenames in os.walk(target, followlinks=False, onerror=_raise_walk_error):
         dirnames.sort()
         filenames.sort()
         root_p = Path(root)
@@ -148,6 +152,9 @@ def _extract_release_timestamps(concession_path: Path, data: dict[str, Any]) -> 
                 raise ValueError(f"Malformed or unreadable sibling release-time file {name}: {exc}") from exc
             if not isinstance(sib_data, dict):
                 raise ValueError(f"Sibling release-time file {name} must be a JSON object")
+            for key in ("release_ts", "released_at_utc", "scheduled_release_utc", "embargo_until_utc", "embargo_utc"):
+                if key in sib_data:
+                    found.append((f"{name}:{key}", _require_utc_timestamp_str(sib_data[key], f"{name}:{key}")))
             if "target_event" in sib_data:
                 te = sib_data["target_event"]
                 if not isinstance(te, dict):
@@ -215,21 +222,27 @@ def _verify_sealed_concession_file(path: Path) -> dict[str, Any]:
         else:
             commitment_ok = True
 
-        seal_ts = concession.pre_committed_at_utc or extra_seal_ts
+        seal_candidates: list[tuple[str, str]] = []
+        if concession.pre_committed_at_utc:
+            seal_candidates.append(("pre_committed_at_utc", concession.pre_committed_at_utc))
+        if extra_seal_ts:
+            seal_candidates.append(("seal_ts", extra_seal_ts))
+        seal_ts = seal_candidates[0][1] if seal_candidates else None
         release_candidates = _extract_release_timestamps(path, raw)
 
-        if seal_ts and release_candidates:
+        if seal_candidates and release_candidates:
             temporal_checked = True
-            seal_dt = parse_utc_timestamp(seal_ts)
-            for label, r_ts in release_candidates:
-                rel_dt = parse_utc_timestamp(r_ts)
-                if release_ts is None:
-                    release_ts = r_ts
-                if not (seal_dt < rel_dt):
-                    temporal_ok = False
-                    errors.append(
-                        f"SealedConcession temporal order violated: seal_ts ({seal_ts}) >= {label} ({r_ts})"
-                    )
+            for s_label, s_ts in seal_candidates:
+                seal_dt = parse_utc_timestamp(s_ts)
+                for r_label, r_ts in release_candidates:
+                    rel_dt = parse_utc_timestamp(r_ts)
+                    if release_ts is None:
+                        release_ts = r_ts
+                    if not (seal_dt < rel_dt):
+                        temporal_ok = False
+                        errors.append(
+                            f"SealedConcession temporal order violated: {s_label} ({s_ts}) >= {r_label} ({r_ts})"
+                        )
     except (OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
         errors.append(_safe_err(f"{type(exc).__name__}: {exc}"))
 
@@ -318,9 +331,8 @@ def _classify_jsonl(path: Path) -> str:
             return "audit"
     if "lessons" in name_low:
         return "lessons"
-    if head_path.is_file() or name_low == "spend_ledger.jsonl" or path.parent.name == "traces":
-        return "audit"
-    return "other"
+    # Fail closed on every non-excluded .jsonl file in a verified directory instead of silently dropping it.
+    return "audit"
 
 
 def _verify_jsonl_chain_file(path: Path, chain_kind: str) -> dict[str, Any]:
@@ -510,8 +522,9 @@ def _discover_and_verify(target: Path) -> list[dict[str, Any]]:
     reconcile_files: list[Path] = []
     recall_files: list[Path] = []
     malformed_json_checks: list[dict[str, Any]] = []
+    orphan_head_checks: list[dict[str, Any]] = []
 
-    for cur_root, dirnames, filenames in os.walk(target, followlinks=False):
+    for cur_root, dirnames, filenames in os.walk(target, followlinks=False, onerror=_raise_walk_error):
         dirnames.sort()
         filenames.sort()
         cur = Path(cur_root)
@@ -526,6 +539,18 @@ def _discover_and_verify(target: Path) -> list[dict[str, Any]]:
             if fp.is_symlink():
                 raise ValueError(f"Symlink forbidden inside target: {fp.relative_to(target)}")
             fname_low = fname.lower()
+            if fname.endswith(".jsonl.head"):
+                base_jsonl = fname.removesuffix(".head")
+                if base_jsonl not in fset:
+                    orphan_head_checks.append({
+                        "kind": "audit_chain",
+                        "path": str(cur / base_jsonl),
+                        "ok": False,
+                        "entries": 0,
+                        "head_hash": "GENESIS",
+                        "errors": [f"Orphan checkpoint {fname} missing its audit log {base_jsonl}"],
+                    })
+                continue
             if fname.endswith(".claims.lock"):
                 claims_locks.append(fp)
             elif fname.endswith(".jsonl"):
@@ -587,6 +612,7 @@ def _discover_and_verify(target: Path) -> list[dict[str, Any]]:
         ok, errs = verify_recall_manifest(data)
         checks.append({"kind": "recall_manifest", "path": str(mf), "ok": ok, "errors": errs})
     checks.extend(malformed_json_checks)
+    checks.extend(orphan_head_checks)
 
     return checks
 
@@ -721,35 +747,43 @@ def _clone_target(target: Path, clone_parent: Path) -> Path:
             atomic_write(dest.with_name(dest.name + ".head"), _read_bounded(head_src))
         return dest
     shutil.copytree(target, dest, symlinks=False)
-    # If cloning a standalone packet directory whose audit trace lives outside the directory
-    # (e.g., showcase ../../traces/<run_id>.jsonl), resolve it via pipeline._resolve_audit_trace and stage a copy!
-    receipt_p = dest / "receipt.json"
-    if not receipt_p.is_file():
-        receipt_p = dest / "KILLED_RECEIPT.json"
-    if receipt_p.is_file():
-        from frontier.pipeline import _resolve_audit_trace
+    # Stage any external audit traces referenced by packet directories anywhere inside ``dest``
+    # (handles standalone packet dirs, nested `packet/` parent dirs, and full showcase bundles).
+    from frontier.pipeline import _resolve_audit_trace
 
+    for cur_root, dirnames, filenames in os.walk(dest, followlinks=False, onerror=_raise_walk_error):
+        dirnames.sort()
+        fset = set(filenames)
+        if "receipt.json" not in fset and "KILLED_RECEIPT.json" not in fset:
+            continue
+        cur_pdir = Path(cur_root)
+        rel_pdir = cur_pdir.relative_to(dest)
+        orig_pdir = target / rel_pdir
+        receipt_p = cur_pdir / ("receipt.json" if "receipt.json" in fset else "KILLED_RECEIPT.json")
         try:
             receipt = strict_json(_read_bounded(receipt_p, max_bytes=128 * 1024))
         except (OSError, ValueError, RecursionError):
-            receipt = None
-        if isinstance(receipt, dict) and isinstance(receipt.get("audit_path"), str):
-            try:
-                src_trace = _resolve_audit_trace(target, receipt["audit_path"], None)
-            except (OSError, ValueError):
-                src_trace = None
-            if (
-                src_trace is not None
-                and src_trace.is_file()
-                and not src_trace.is_symlink()
-                and not src_trace.resolve().is_relative_to(target.resolve())
-            ):
-                run_id = str(receipt.get("run_id") or src_trace.stem)
-                cloned_trace = clone_parent / f"{run_id}.jsonl"
-                atomic_write(cloned_trace, _read_bounded(src_trace))
-                src_head = src_trace.with_name(src_trace.name + ".head")
-                if src_head.is_file() and not src_head.is_symlink():
-                    atomic_write(cloned_trace.with_name(cloned_trace.name + ".head"), _read_bounded(src_head))
+            continue
+        if not isinstance(receipt, dict) or not isinstance(receipt.get("audit_path"), str):
+            continue
+        try:
+            src_trace = _resolve_audit_trace(orig_pdir, receipt["audit_path"], None)
+        except (OSError, ValueError):
+            src_trace = None
+        if (
+            src_trace is not None
+            and src_trace.is_file()
+            and not src_trace.is_symlink()
+            and not src_trace.resolve().is_relative_to(target.resolve())
+        ):
+            run_id = str(receipt.get("run_id") or src_trace.stem)
+            traces_dest = clone_parent / "traces"
+            traces_dest.mkdir(parents=True, exist_ok=True)
+            cloned_trace = traces_dest / f"{run_id}.jsonl"
+            atomic_write(cloned_trace, _read_bounded(src_trace))
+            src_head = src_trace.with_name(src_trace.name + ".head")
+            if src_head.is_file() and not src_head.is_symlink():
+                atomic_write(cloned_trace.with_name(cloned_trace.name + ".head"), _read_bounded(src_head))
     return dest
 
 

@@ -1,4 +1,4 @@
-"""Unified <15s $0.00 zero-key judge proof harness (`python3 -m frontier.proof`).
+"""Unified <15s $0.00 zero-key judge proof harness (`python3 -B -m frontier.proof`).
 
 Proves all 6 core Editorial Beast guarantees live in isolated temporary directories
 outside the repository checkout, with external network sockets hard-blocked:
@@ -17,31 +17,35 @@ outside the repository checkout, with external network sockets hard-blocked:
 
 from __future__ import annotations
 
-import argparse
-import contextlib
-import hashlib
-import ipaddress
-import json
-import os
-import select
-import shutil
-import signal
-import socket
-import stat
-import subprocess
 import sys
-import tempfile
-import threading
-import time
-from collections.abc import Iterator
-from dataclasses import dataclass, field
-from decimal import Decimal
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
-from typing import Any
-from uuid import uuid4
 
-from frontier._files import (
+# Avoid writing __pycache__/*.pyc into the checkout when invoked without -B.
+sys.dont_write_bytecode = True
+
+import argparse  # noqa: E402
+import contextlib  # noqa: E402
+import hashlib  # noqa: E402
+import ipaddress  # noqa: E402
+import json  # noqa: E402
+import os  # noqa: E402
+import select  # noqa: E402
+import shutil  # noqa: E402
+import signal  # noqa: E402
+import socket  # noqa: E402
+import stat  # noqa: E402
+import subprocess  # noqa: E402
+import tempfile  # noqa: E402
+import threading  # noqa: E402
+import time  # noqa: E402
+from collections.abc import Iterator  # noqa: E402
+from dataclasses import dataclass, field  # noqa: E402
+from decimal import Decimal  # noqa: E402
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # noqa: E402
+from pathlib import Path  # noqa: E402
+from typing import Any  # noqa: E402
+from uuid import uuid4  # noqa: E402
+
+from frontier._files import (  # noqa: E402
     assert_non_symlink_dir,
     atomic_write,
     canonical_json,
@@ -49,7 +53,7 @@ from frontier._files import (
     safe_component,
     strict_json,
 )
-from frontier.falsifier import (
+from frontier.falsifier import (  # noqa: E402
     EvidenceRecord,
     FalsifierPredicate,
     FalsifierVerdict,
@@ -57,19 +61,19 @@ from frontier.falsifier import (
     evaluate_falsifier,
     evaluate_sealed_concession,
 )
-from frontier.gauntlet import _pinned_external_tempdir, _run_self_indict_pillar
-from frontier.pipeline import verify_packet
-from frontier.publish import publish_packets
-from frontier.recall import EXIT_HALT, run_recall
-from frontier.reconcile import (
+from frontier.gauntlet import _pinned_external_tempdir, _run_self_indict_pillar  # noqa: E402
+from frontier.pipeline import verify_packet  # noqa: E402
+from frontier.publish import publish_packets  # noqa: E402
+from frontier.recall import EXIT_HALT, run_recall  # noqa: E402
+from frontier.reconcile import (  # noqa: E402
     EXIT_HELD,
     EXIT_REVISED,
     EXIT_UNDER_REVIEW,
     compute_warrant_sha256,
     run_reconcile,
 )
-from frontier.redline import run_redline
-from frontier.research.docket import (
+from frontier.redline import run_redline  # noqa: E402
+from frontier.research.docket import (  # noqa: E402
     VERDICT_HOLD,
     VERDICT_INSUFFICIENT,
     VERDICT_MET,
@@ -77,8 +81,8 @@ from frontier.research.docket import (
     evaluate_docket_falsifier,
     parse_federal_register_filing,
 )
-from frontier.safety.audit import AuditTrail, redact_secrets, verify_audit_log
-from frontier.safety.budget import BudgetController, BudgetExceededError, ModelPricing
+from frontier.safety.audit import AuditTrail, redact_secrets, verify_audit_log  # noqa: E402
+from frontier.safety.budget import BudgetController, BudgetExceededError, ModelPricing  # noqa: E402
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 
@@ -200,51 +204,73 @@ def _extract_address_host(address: object) -> object:
     return address
 
 
+_OFFLINE_GUARD_LOCK = threading.Lock()
+_OFFLINE_GUARD_ACTIVE: dict[int, bool] = {}
+_OFFLINE_GUARD_SEQ = 0
+_OFFLINE_ORIG_FUNCS: tuple[Any, Any, Any, Any] | None = None
+
+
 @contextlib.contextmanager
 def offline_socket_guard(*, allow_loopback: bool = True) -> Iterator[None]:
-    """Block all external network socket connections; optionally permit strict loopback only."""
-    orig_connect = socket.socket.connect
-    orig_connect_ex = socket.socket.connect_ex
-    orig_create_conn = socket.create_connection
-    orig_getaddrinfo = socket.getaddrinfo
+    """Block all external network socket connections; safe under nested or overlapping contexts."""
+    global _OFFLINE_GUARD_SEQ, _OFFLINE_ORIG_FUNCS
 
-    def _check_host(host: object, op: str) -> None:
-        if allow_loopback and _is_loopback_host(host):
-            return
-        raise OfflineNetworkBlockedError(
-            f"Offline proof guard blocked external {op} to {redact_secrets(str(host))!r}"
-        )
+    with _OFFLINE_GUARD_LOCK:
+        _OFFLINE_GUARD_SEQ += 1
+        token = _OFFLINE_GUARD_SEQ
+        _OFFLINE_GUARD_ACTIVE[token] = bool(allow_loopback)
+        if _OFFLINE_ORIG_FUNCS is None:
+            orig_connect = socket.socket.connect
+            orig_connect_ex = socket.socket.connect_ex
+            orig_create_conn = socket.create_connection
+            orig_getaddrinfo = socket.getaddrinfo
+            _OFFLINE_ORIG_FUNCS = (orig_connect, orig_connect_ex, orig_create_conn, orig_getaddrinfo)
 
-    def _guarded_connect(self: socket.socket, address: Any) -> Any:
-        if self.family in {socket.AF_INET, socket.AF_INET6}:
-            _check_host(_extract_address_host(address), "socket.connect")
-        return orig_connect(self, address)
+            def _check_host(host: object, op: str) -> None:
+                with _OFFLINE_GUARD_LOCK:
+                    permit_loopback = bool(_OFFLINE_GUARD_ACTIVE) and all(_OFFLINE_GUARD_ACTIVE.values())
+                if permit_loopback and _is_loopback_host(host):
+                    return
+                raise OfflineNetworkBlockedError(
+                    f"Offline proof guard blocked external {op} to {redact_secrets(str(host))!r}"
+                )
 
-    def _guarded_connect_ex(self: socket.socket, address: Any) -> Any:
-        if self.family in {socket.AF_INET, socket.AF_INET6}:
-            _check_host(_extract_address_host(address), "socket.connect_ex")
-        return orig_connect_ex(self, address)
+            def _guarded_connect(self: socket.socket, address: Any) -> Any:
+                if self.family in {socket.AF_INET, socket.AF_INET6}:
+                    _check_host(_extract_address_host(address), "socket.connect")
+                return orig_connect(self, address)
 
-    def _guarded_create_connection(address: tuple[Any, int], *args: Any, **kwargs: Any) -> socket.socket:
-        _check_host(_extract_address_host(address), "socket.create_connection")
-        return orig_create_conn(address, *args, **kwargs)
+            def _guarded_connect_ex(self: socket.socket, address: Any) -> Any:
+                if self.family in {socket.AF_INET, socket.AF_INET6}:
+                    _check_host(_extract_address_host(address), "socket.connect_ex")
+                return orig_connect_ex(self, address)
 
-    def _guarded_getaddrinfo(host: Any, *args: Any, **kwargs: Any) -> Any:
-        if host is not None:
-            _check_host(host, "socket.getaddrinfo")
-        return orig_getaddrinfo(host, *args, **kwargs)
+            def _guarded_create_connection(address: tuple[Any, int], *args: Any, **kwargs: Any) -> socket.socket:
+                _check_host(_extract_address_host(address), "socket.create_connection")
+                return orig_create_conn(address, *args, **kwargs)
 
-    socket.socket.connect = _guarded_connect  # type: ignore[method-assign]
-    socket.socket.connect_ex = _guarded_connect_ex  # type: ignore[method-assign]
-    socket.create_connection = _guarded_create_connection  # type: ignore[assignment]
-    socket.getaddrinfo = _guarded_getaddrinfo  # type: ignore[assignment]
+            def _guarded_getaddrinfo(host: Any, *args: Any, **kwargs: Any) -> Any:
+                if host is not None:
+                    _check_host(host, "socket.getaddrinfo")
+                return orig_getaddrinfo(host, *args, **kwargs)
+
+            socket.socket.connect = _guarded_connect  # type: ignore[method-assign]
+            socket.socket.connect_ex = _guarded_connect_ex  # type: ignore[method-assign]
+            socket.create_connection = _guarded_create_connection  # type: ignore[assignment]
+            socket.getaddrinfo = _guarded_getaddrinfo  # type: ignore[assignment]
+
     try:
         yield
     finally:
-        socket.socket.connect = orig_connect  # type: ignore[method-assign]
-        socket.socket.connect_ex = orig_connect_ex  # type: ignore[method-assign]
-        socket.create_connection = orig_create_conn  # type: ignore[assignment]
-        socket.getaddrinfo = orig_getaddrinfo  # type: ignore[assignment]
+        with _OFFLINE_GUARD_LOCK:
+            _OFFLINE_GUARD_ACTIVE.pop(token, None)
+            if not _OFFLINE_GUARD_ACTIVE and _OFFLINE_ORIG_FUNCS is not None:
+                oc, oce, occ, ogai = _OFFLINE_ORIG_FUNCS
+                socket.socket.connect = oc  # type: ignore[method-assign]
+                socket.socket.connect_ex = oce  # type: ignore[method-assign]
+                socket.create_connection = occ  # type: ignore[assignment]
+                socket.getaddrinfo = ogai  # type: ignore[assignment]
+                _OFFLINE_ORIG_FUNCS = None
 
 
 def _probe_offline_socket_block() -> bool:
@@ -633,11 +659,9 @@ def _guarantee_2_flip_and_recall(
                         break
         evidence = ev_obj
     falsifier_eval = evaluate_falsifier(predicate, evidence, now_utc="2026-11-12T18:00:00Z")
-    concession_eval = evaluate_sealed_concession(
-        concession,
-        falsifier_eval,
-        expected_commitment_sha256=concession.commitment_sha256(),
-    )
+    # Never supply a candidate concession's own freshly computed digest as the expected pin;
+    # evaluate_sealed_concession enforces declared_commitment_sha256 presence and exact match.
+    concession_eval = evaluate_sealed_concession(concession, falsifier_eval)
 
     # Run eb:pin blast-radius recall over downstream checklist.
     recall_manifest = run_recall(
@@ -1434,9 +1458,9 @@ def format_proof_table(report: dict[str, Any]) -> str:
 
 
 def run_proof_cli(argv: list[str] | None = None) -> int:
-    """Entrypoint for `python3 -m frontier.proof` (and exported for `frontier proof` wiring)."""
+    """Entrypoint for `python3 -B -m frontier.proof` (and exported for `frontier proof` wiring)."""
     parser = argparse.ArgumentParser(
-        prog="python3 -m frontier.proof",
+        prog="python3 -B -m frontier.proof",
         description="Run the <15s $0.00 zero-key judge proof across all 6 core guarantees.",
     )
     parser.add_argument(

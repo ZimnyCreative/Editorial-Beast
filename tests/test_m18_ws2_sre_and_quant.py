@@ -1667,6 +1667,70 @@ class TestQuantG6Regressions(unittest.TestCase):
             rep_98 = run_redline(d_98, strict=True, check_arithmetic=True)
             self.assertTrue(rep_98["ok"], rep_98["findings"])
 
+    def test_r10_all_five_regressions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            # R10 P1 #1: 'revised from 250 W to approximately 250 Wh' fails both strict redline and recheck
+            r_a1 = t / "r_a1"
+            r_a2 = t / "r_a2"
+            r_a1.mkdir()
+            r_a2.mkdir()
+            (r_a1 / "g.md").write_text("# Grid Spec\n\nGrid battery power rating was 250 W in Q3.\n", encoding="utf-8")
+            (r_a2 / "g.md").write_text(
+                "# Grid Spec\n\nGrid battery power rating was revised from 250 W to approximately 250 Wh in Q3.\n",
+                encoding="utf-8",
+            )
+            d_a = t / "d_a.md"
+            d_a.write_text("Grid battery power rating was 250 W in Q3 [S001].\n", encoding="utf-8")
+            l_a = t / "a.lock"
+            self.assertEqual(run_redline(d_a, receipts_dir=r_a1, lock_path=l_a, strict=True)["locked_claims_count"], 1)
+            rec_a = run_recheck(l_a, r_a2)
+            self.assertFalse(rec_a["ok"])
+            self.assertEqual(rec_a["claims"][0]["status"], "MAGNITUDE_DRIFT")
+            rep_a_fresh = run_redline(d_a, receipts_dir=r_a2, strict=True)
+            self.assertFalse(rep_a_fresh["ok"])
+            self.assertEqual(rep_a_fresh["locked_claims_count"], 0)
+
+            # R10 P1 #2: Same-unit superseded revision 'revised from 250 W to 500 W' fails strict redline with NUMERIC_DRIFT
+            r_same = t / "r_same"
+            r_same.mkdir()
+            (r_same / "g.md").write_text(
+                "# Grid Spec\n\nGrid battery power rating was revised from 250 W to 500 W in Q3.\n",
+                encoding="utf-8",
+            )
+            rep_same = run_redline(d_a, receipts_dir=r_same, strict=True)
+            self.assertFalse(rep_same["ok"])
+            self.assertEqual(rep_same["locked_claims_count"], 0)
+            self.assertIn("NUMERIC_DRIFT", [f["kind"] for f in rep_same["findings"]])
+
+            # R10 P1 #3: Uncited 250 W claim rejected against 'revised from 250 W to 250 Wh'
+            d_unc = t / "d_unc.md"
+            d_unc.write_text("Grid battery power rating was 250 W in Q3.\n", encoding="utf-8")
+            rep_unc = run_redline(d_unc, receipts_dir=r_a2, strict=True)
+            self.assertFalse(rep_unc["ok"])
+            self.assertEqual(rep_unc["locked_claims_count"], 0)
+
+            # R10 P2 #4: Sibling metric's revision in second clause does NOT reject valid unchanged battery claim
+            r_sib = t / "r_sib"
+            r_sib.mkdir()
+            (r_sib / "g.md").write_text(
+                "# Grid Spec\n\nGrid battery power rating was 250 W in Q3; solar array power rating was revised from 250 W to 250 Wh in Q3.\n",
+                encoding="utf-8",
+            )
+            rep_sib = run_redline(d_a, receipts_dir=r_sib, strict=True)
+            self.assertTrue(rep_sib["ok"], rep_sib["findings"])
+            self.assertEqual(rep_sib["locked_claims_count"], 1)
+
+            # R10 P2 #5: 'approx.' does NOT split sentence in strict arithmetic redline
+            d_ap = t / "d_ap.md"
+            d_ap.write_text(
+                "The default rate rose from 4% to 5%, an increase of approx. 100% relative.\n",
+                encoding="utf-8",
+            )
+            rep_ap = run_redline(d_ap, strict=True, check_arithmetic=True)
+            self.assertFalse(rep_ap["ok"])
+            self.assertIn("UNIT_MISMATCH", [f["kind"] for f in rep_ap["findings"]])
+
 
 if __name__ == "__main__":
     unittest.main()

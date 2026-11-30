@@ -18,7 +18,7 @@ import math
 import re
 import tempfile
 import unicodedata
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Mapping, Sequence
 from urllib.parse import unquote
@@ -68,6 +68,7 @@ _WATCHDOG_SEARCH_BACKENDS = (
 )
 
 MAX_PREDICATE_TERMS = 12
+BLOCKED_PREDICATE_REDACTION = "[REDACTED:BLOCKED_PREDICATE]"
 MAX_SEARCH_HITS = 5
 MAX_HIT_TITLE_CHARS = 300
 MAX_HIT_SNIPPET_CHARS = 2000
@@ -845,13 +846,15 @@ def run_check_falsifiers(
 
             pred = extract_scrubbed_predicate(pos, extra_secrets=extra_secrets)
             if not pred.airlock_verified:
+                # The blocked text may be a secret, so the alert copies none of it, nor does its predicate.
+                safe_run_id = redact_secrets(pos.run_id, extra_secrets=extra_secrets)
                 alerts.append(
                     FalsifierAlert(
-                        run_id=pos.run_id,
-                        topic=pos.topic,
-                        title=pos.title,
-                        falsifier=pos.falsifier,
-                        predicate=pred,
+                        run_id=safe_run_id,
+                        topic=BLOCKED_PREDICATE_REDACTION,
+                        title=BLOCKED_PREDICATE_REDACTION,
+                        falsifier=BLOCKED_PREDICATE_REDACTION,
+                        predicate=replace(pred, run_id=safe_run_id, topic=BLOCKED_PREDICATE_REDACTION),
                         status="BLOCKED_PREDICATE",
                         best_coverage=0.0,
                         matches=(),
@@ -1006,6 +1009,11 @@ def register_watchdog_subparser(subparsers: argparse._SubParsersAction) -> argpa
     p.add_argument("--min-overlap", type=float, default=0.25, help="Minimum lexical overlap ratio to flag a candidate (default: 0.25)")
     p.add_argument("--trigger-threshold", type=float, default=0.40, help="Overlap ratio + delta cue required for TRIGGER_CANDIDATE (default: 0.40)")
     p.add_argument("--include-reversed", action="store_true", help="Also scan positions already marked reversed in revisions.jsonl")
+    p.add_argument(
+        "--exit-on-trigger",
+        action="store_true",
+        help="Exit 3 when one or more TRIGGER_CANDIDATE alerts are detected (lexical lead only; never auto-retracts)",
+    )
     p.add_argument("--json", action="store_true", help="Emit JSON report")
     return p
 
@@ -1138,7 +1146,7 @@ def main(argv: list[str] | None = None) -> int:
                     f"  [{alert['status']}] {alert['run_id']} ({alert['topic']}) · "
                     f"query={alert['predicate']['query_text']!r} · cov={alert['best_coverage']:.2f}"
                 )
-        return 0
+        return 3 if (args.exit_on_trigger and report["trigger_candidates"] > 0) else 0
     return 2
 
 

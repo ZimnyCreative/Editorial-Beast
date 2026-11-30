@@ -1,0 +1,33 @@
+{
+  "schema_version": "frontier-variant-plan-v1",
+  "variants": [
+    {
+      "variant_id": "full_edition",
+      "label": "Full Edition Print Master",
+      "artifact_path": "master_full.md",
+      "artifact_sha256": "493bad9fd5df35b5aebb69985200e43046035a0f261e95631576e4a36f874592",
+      "required_claims": [
+        {
+          "lock_seal": "4ee1b835f2deddca170c1dd74a127466a8387f25bea25b824933f72aed5edda5",
+          "claim_id": "C001"
+        },
+        {
+          "lock_seal": "4ee1b835f2deddca170c1dd74a127466a8387f25bea25b824933f72aed5edda5",
+          "claim_id": "C003"
+        }
+      ]
+    },
+    {
+      "variant_id": "narrow_edition",
+      "label": "Observation-Only Edition Print Master",
+      "artifact_path": "master_narrow.md",
+      "artifact_sha256": "dae06ece0d24913297468afa1e322e6e39a619e51f64498c5515270023ee97f8",
+      "required_claims": [
+        {
+          "lock_seal": "4ee1b835f2deddca170c1dd74a127466a8387f25bea25b824933f72aed5edda5",
+          "claim_id": "C003"
+        }
+      ]
+    }
+  ]
+}

@@ -1988,6 +1988,104 @@ class CsvBinaryReconcileAndExitCodeTests(unittest.TestCase):
             for cid in disproved_ids:
                 self.assertIn(cid, rep_r2["carried_reversed_claim_ids"])
 
+    def test_g6_r11_regressions_infeed_skip_parent_conflict_watchdog_timeout_oversized_and_blank_ask(self) -> None:
+        import hashlib
+
+        from frontier import reconcile as reconcile_mod
+        from frontier.redline import run_redline
+        from frontier.safety.killswitch import KillSwitch
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            receipts = root / "receipts"
+            receipts.mkdir()
+            filing = (
+                "Published: 2026-10-01T12:00:00Z\n"
+                "The agency reported 420 inspected sites across 14 districts in October.\n"
+            )
+            (receipts / "01_filing.txt").write_text(filing, encoding="utf-8")
+            draft = root / "draft.md"
+            draft.write_text(
+                "The agency reported 420 inspected sites across 14 districts in October [S001].\n",
+                encoding="utf-8",
+            )
+            lock_path = root / "draft.claims.lock"
+            run_redline(draft, receipts_dir=receipts, lock_path=lock_path, killswitch=KillSwitch(root / "ks", root))
+            filing_sha = hashlib.sha256(filing.encode("utf-8")).hexdigest()
+
+            # (1) Unreadable/skipped in-feed manifest withholds parent provenance (conflict=True, digests={}).
+            p_base = root / "skip_infeed"
+            p_feed = p_base / "feed"
+            p_feed.mkdir(parents=True)
+            (p_feed / "01_filing.txt").write_text(filing, encoding="utf-8")
+            (p_base / reconcile_mod._MANIFEST_NAME).write_text(
+                f"{filing_sha}  feed/01_filing.txt\n", encoding="utf-8"
+            )
+            cap = reconcile_mod._load_source_manifests(
+                p_feed, [], [f"feed:{reconcile_mod._MANIFEST_NAME}"]
+            )
+            self.assertTrue(cap.conflict)
+            self.assertEqual(dict(cap.digests), {})
+
+            # (2) Incomplete feed intake can never resolve a watchdog_trigger blocker.
+            fake_blocker = {
+                "kind": "watchdog_trigger",
+                "id": "run-1",
+                "predicate_sha256": "a" * 64,
+                "claim_ids": ["C001"],
+            }
+            fake_watchdog = {
+                "quarantined_feed_sources": [],
+                "alerts": [{"run_id": "run-1", "status": "CLEAR", "topic": "t", "title": "t", "falsifier": "f"}],
+            }
+            with mock.patch.object(reconcile_mod, "_watchdog_predicate_sha256", return_value="a" * 64):
+                self.assertFalse(
+                    reconcile_mod._prior_blocker_resolved(
+                        fake_blocker,
+                        row_dispositions={"C001": "HELD"},
+                        typed_results={},
+                        watchdog_report=fake_watchdog,
+                        memory_run_ids={"run-1"},
+                        draft_checked_clean=True,
+                        feed_intake_failed=True,
+                    )
+                )
+                self.assertTrue(
+                    reconcile_mod._prior_blocker_resolved(
+                        fake_blocker,
+                        row_dispositions={"C001": "HELD"},
+                        typed_results={},
+                        watchdog_report=fake_watchdog,
+                        memory_run_ids={"run-1"},
+                        draft_checked_clean=True,
+                        feed_intake_failed=False,
+                    )
+                )
+
+            # (3) Oversized in-feed manifest (> _MAX_FILE_BYTES) exits 4 UNDER_REVIEW, replaces prior HELD report,
+            #     and writes a warrant (never exit 1!).
+            o_root = root / "oversized"
+            o_feed = o_root / "feed"
+            o_feed.mkdir(parents=True)
+            (o_feed / "01_filing.txt").write_text(filing, encoding="utf-8")
+            (o_feed / reconcile_mod._MANIFEST_NAME).write_bytes(b"a" * (reconcile_mod._MAX_FILE_BYTES + 1))
+            out_o = o_root / "report.json"
+            warrant_o = o_root / "warrant.json"
+            out_o.write_text(json.dumps({"disposition": "HELD"}), encoding="utf-8")
+            code_o, stdout_o, err_o = _run_cli([
+                "reconcile", "--lock", str(lock_path), "--feed-dir", str(o_feed),
+                "--out", str(out_o), "--warrant-out", str(warrant_o),
+                "--state-dir", str(o_root / "state"), "--json",
+            ])
+            self.assertEqual(code_o, 4, err_o)
+            self.assertEqual(json.loads(stdout_o)["disposition"], "UNDER_REVIEW")
+            self.assertEqual(json.loads(out_o.read_text(encoding="utf-8"))["disposition"], "UNDER_REVIEW")
+            self.assertTrue(warrant_o.is_file())
+
+            # (4) Blank `frontier ask "" --backend mock` preserves M8 exit 1 contract.
+            code_b, _, err_b = _run_cli(["ask", "", "--backend", "mock"])
+            self.assertEqual(code_b, 1, err_b)
+
 
 if __name__ == "__main__":
     unittest.main()

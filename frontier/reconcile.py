@@ -403,6 +403,10 @@ def _load_json(path: Path, label: str) -> Any:
         raise ValueError(f"Malformed {label} JSON: {redact_secrets(str(exc))}") from None
 
 
+class _FeedIntakeLimitError(ValueError):
+    """Feed directory exceeded the bounded intake cap; fails closed as UNDER_REVIEW with a warrant."""
+
+
 def _collect_files(
     root: Path,
     origin: str,
@@ -477,9 +481,16 @@ def _collect_files(
                         continue
                     raise
                 if len(raw) > _MAX_FILE_BYTES:
+                    if origin == "feed":
+                        skipped.append(f"{origin}:{rel}")
+                        if intake_meta is not None:
+                            intake_meta["reg_failed"].add(rel)
+                        continue
                     raise ValueError(f"{origin} file exceeds {_MAX_FILE_BYTES}-byte limit: {redact_secrets(rel)}")
                 total += len(raw)
                 if len(files) >= _MAX_INTAKE_FILES or total > _MAX_INTAKE_BYTES:
+                    if origin == "feed":
+                        raise _FeedIntakeLimitError(f"{origin} directory exceeds the bounded intake limit")
                     raise ValueError(f"{origin} directory exceeds the bounded intake limit")
                 text = raw.decode("utf-8", errors="replace")
                 files.append(
@@ -887,7 +898,11 @@ def _inspect_source_manifests(
     for name, digest in authoritative:
         conflict = digests.setdefault(name, digest) != digest or conflict
     if parent is not None:
-        conflict = conflict or any(digests.get(name) != digest for name, digest in in_feed or [])
+        conflict = (
+            conflict
+            or f"feed:{_MANIFEST_NAME}" in feed_skipped
+            or any(digests.get(name) != digest for name, digest in in_feed or [])
+        )
     return _CapturedManifests(
         parent is not None,
         in_feed is not None,
@@ -1404,6 +1419,9 @@ def _prior_blocker_resolved(
                 return False
         return True
     if kind == "watchdog_trigger":
+        # Require complete feed intake so an empty/partial timeout snapshot can never clear a live trigger.
+        if feed_intake_failed:
+            return False
         # Without the digest of what was scored, nothing shows that a later check covers the same predicate.
         predicate_sha = blocker.get("predicate_sha256")
         if not _is_hex64(predicate_sha):
@@ -2559,7 +2577,7 @@ def run_reconcile(
                     )
                 else:
                     feed_files, feed_skipped = _collect_files(resolved_feed, "feed", assert_alive)
-            except (TimeoutError, OSError) as exc:
+            except (TimeoutError, OSError, _FeedIntakeLimitError) as exc:
                 feed_intake_error = f"feed_intake_error: {redact_secrets(str(exc) or type(exc).__name__)}"
                 feed_files, feed_skipped = [], []
                 audit.append("reconcile", "feed_intake_failed", "reconcile", {
@@ -2575,14 +2593,12 @@ def run_reconcile(
             if not feed_lookup_error and not feed_intake_error and not feed_manifest_error:
                 try:
                     manifest_snapshot = _inspect_source_manifests(resolved_feed, feed_files, feed_skipped)
-                except (TimeoutError, OSError) as exc:
+                except (TimeoutError, OSError, ValueError) as exc:
                     feed_manifest_error = f"feed_manifest_error: {redact_secrets(str(exc) or type(exc).__name__)}"
                     audit.append("reconcile", "feed_intake_failed", "reconcile", {
                         "error_type": type(exc).__name__,
                         "detail": feed_manifest_error,
                     })
-                except ValueError:
-                    manifest_snapshot = _CapturedManifests(False, False, MappingProxyType({}), True, False, False)
         elif feed_intake_error or feed_manifest_error:
             captured_manifests = _CapturedManifests(False, False, MappingProxyType({}), True, False, False)
             manifest_snapshot = captured_manifests
@@ -2590,7 +2606,7 @@ def run_reconcile(
             try:
                 captured_manifests = _load_source_manifests(resolved_feed, feed_files, feed_skipped)
                 manifest_snapshot = captured_manifests
-            except (TimeoutError, OSError) as exc:
+            except (TimeoutError, OSError, ValueError) as exc:
                 feed_manifest_error = f"feed_manifest_error: {redact_secrets(str(exc) or type(exc).__name__)}"
                 captured_manifests = _CapturedManifests(False, False, MappingProxyType({}), True, False, False)
                 manifest_snapshot = captured_manifests

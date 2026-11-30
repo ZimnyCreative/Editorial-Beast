@@ -762,7 +762,7 @@ def _run(args):
             file=sys.stderr,
         )
     if args.command == "ask" and not (args.headline or "").strip():
-        raise CliUsageError("frontier ask requires a non-empty working headline")
+        raise ValueError("frontier ask requires a non-empty working headline")
     raw_queries = tuple(q.strip() for q in (args.search_queries or ()) if q and q.strip())
     if config.search_backend != "local":
         try:

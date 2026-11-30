@@ -418,8 +418,8 @@ def _collect_files(
     while pending:
         parts = pending.pop()
         try:
-            with directory_fd(root.joinpath(*parts)) as dir_fd:
-                names = sorted(os.listdir(dir_fd))
+            dir_ctx = directory_fd(root.joinpath(*parts))
+            dir_fd = dir_ctx.__enter__()
         except (TimeoutError, OSError):
             if origin == "feed" and parts:
                 rel_dir = "/".join(parts)
@@ -429,7 +429,18 @@ def _collect_files(
                     intake_meta["dir_failed"].add(rel_dir)
                 continue
             raise
-        with directory_fd(root.joinpath(*parts)) as dir_fd:
+        try:
+            try:
+                names = sorted(os.listdir(dir_fd))
+            except (TimeoutError, OSError):
+                if origin == "feed" and parts:
+                    rel_dir = "/".join(parts)
+                    skipped.append(f"{origin}:{rel_dir}")
+                    if intake_meta is not None:
+                        intake_meta["dirs"].discard(rel_dir)
+                        intake_meta["dir_failed"].add(rel_dir)
+                    continue
+                raise
             for name in names:
                 if name.startswith("."):
                     continue
@@ -481,6 +492,8 @@ def _collect_files(
                         "origin": origin,
                     }
                 )
+        finally:
+            dir_ctx.__exit__(None, None, None)
     files.sort(key=lambda item: item["rel_path"])
     return files, skipped
 
@@ -2771,7 +2784,7 @@ def run_reconcile(
         }
         for row in unresolved
     ]
-    checked_feed_rels = {item["rel_path"] for item in feed_files}
+    checked_feed_rels = {item["rel_path"] for item in admitted if item["origin"] == "feed"}
     checked_feed_dirs = set(feed_intake_meta["dirs"])
     reg_failed_rels = feed_intake_meta["reg_failed"]
     dir_failed_rels = feed_intake_meta["dir_failed"]

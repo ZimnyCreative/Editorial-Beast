@@ -1525,8 +1525,8 @@ def _assert_git_repo_root(repo_dir: Path, op_kill: KillSwitch) -> None:
         raise ValueError(f"--repo must be the root of a git repository: {repo_dir}")
 
 
-def _external_temp_root(*forbidden_roots: Path | None) -> str | None:
-    """Choose a temporary directory strictly outside ``forbidden_roots`` (ignores TMPDIR inside a repo)."""
+def _external_temp_root(*forbidden_roots: Path | None) -> str:
+    """Choose a temporary directory strictly outside ``forbidden_roots``; fail closed if none is writable."""
     blocked = [p.resolve() for p in forbidden_roots if p is not None]
     candidates = [
         Path(tempfile.gettempdir()),
@@ -1543,7 +1543,7 @@ def _external_temp_root(*forbidden_roots: Path | None) -> str | None:
         if any(resolved == b or resolved.is_relative_to(b) for b in blocked):
             continue
         return str(resolved)
-    return None
+    raise ValueError("No writable temporary directory available outside the repository or protected paths")
 
 
 def _git_object_query(repo_dir: Path, flag: str, rev: str, git_file: str, op_kill: KillSwitch) -> str:

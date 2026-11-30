@@ -1428,6 +1428,92 @@ class CsvBinaryReconcileAndExitCodeTests(unittest.TestCase):
             for d in created_dirs:
                 self.assertFalse(d.is_relative_to(repo.resolve()), f"Temp dir leaked inside repo: {d}")
 
+    def test_g6_r6_regressions_quarantined_placeholder_single_dirfd_and_failclosed_temp(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="eb-ws1-g6r6-") as tmp:
+            root = Path(tmp)
+            receipts = root / "receipts"
+            receipts.mkdir()
+            filing = (
+                "Published: 2026-10-01T12:00:00Z\n"
+                "The agency reported 420 inspected sites across 14 districts in October.\n"
+            )
+            (receipts / "01_filing.txt").write_text(filing, encoding="utf-8")
+            draft = root / "draft.md"
+            draft.write_text(
+                "The agency reported 420 inspected sites across 14 districts in October [S001].\n",
+                encoding="utf-8",
+            )
+            lock_path = root / "draft.claims.lock"
+            state_dir = root / "state"
+            run_redline(draft, receipts_dir=receipts, lock_path=lock_path, killswitch=KillSwitch(state_dir, root))
+
+            feed = root / "feed"
+            feed.mkdir()
+            (feed / "01_filing.txt").write_text(filing, encoding="utf-8")
+
+            # (1) Unadmitted placeholder (empty file or disguised PDF) cannot lift an entry: warrant!
+            target = feed / "02_target.txt"
+            target.write_text("Published: 2026-10-02T00:00:00Z\nReal filing.\n", encoding="utf-8")
+            real_lstat = os.lstat
+
+            def _timeout_target(path, *a, **kw):
+                if path == target.name and kw.get("dir_fd") is not None:
+                    raise TimeoutError(errno.ETIMEDOUT, "target lstat timed out")
+                return real_lstat(path, *a, **kw)
+
+            with mock.patch.object(reconcile_mod.os, "lstat", side_effect=_timeout_target):
+                code1, _, _ = _run_cli([
+                    "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                    "--state-dir", str(state_dir), "--json",
+                ])
+            self.assertEqual(code1, 4)
+
+            # Empty .txt placeholder inside dir at target path -> rejected by airlock -> must NOT lift!
+            target.unlink()
+            target.mkdir()
+            (target / "empty.txt").write_text("", encoding="utf-8")
+            code_emp, out_emp, _ = _run_cli([
+                "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                "--state-dir", str(state_dir), "--json",
+            ])
+            self.assertEqual(code_emp, 4)
+            self.assertFalse(json.loads(out_emp)["warrant_lifted"])
+
+            # Disguised PDF -> quarantined by airlock -> must NOT lift!
+            (target / "empty.txt").write_bytes(b"%PDF-1.7\nfake\n")
+            code_pdf, out_pdf, _ = _run_cli([
+                "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                "--state-dir", str(state_dir), "--json",
+            ])
+            self.assertEqual(code_pdf, 4)
+            self.assertFalse(json.loads(out_pdf)["warrant_lifted"])
+
+            # Real admitted filing -> lifts cleanly!
+            (target / "empty.txt").write_text("Published: 2026-10-02T00:00:00Z\nReal filing.\n", encoding="utf-8")
+            code_ok, out_ok, _ = _run_cli([
+                "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                "--state-dir", str(state_dir), "--json",
+            ])
+            self.assertEqual(code_ok, 0)
+            self.assertTrue(json.loads(out_ok)["warrant_lifted"])
+
+            # (2) _collect_files opens each subdirectory via directory_fd ONCE (zero double-open).
+            opened_paths: list[Path] = []
+            real_dir_fd = reconcile_mod.directory_fd
+
+            def _spy_dir_fd(path, *a, **kw):
+                opened_paths.append(Path(path))
+                return real_dir_fd(path, *a, **kw)
+
+            with mock.patch.object(reconcile_mod, "directory_fd", side_effect=_spy_dir_fd):
+                reconcile_mod._collect_files(feed, "feed", lambda _s: None)
+            self.assertEqual(opened_paths.count(target), 1, f"Subdirectory opened multiple times: {opened_paths}")
+
+            # (3) _external_temp_root fails closed when no external temp dir is writable.
+            with mock.patch.object(cli_mod.os, "access", return_value=False):
+                with self.assertRaisesRegex(ValueError, "No writable temporary directory"):
+                    cli_mod._external_temp_root(root)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -446,8 +446,32 @@ def _find_matching_audit_for_packet(packet_dir: Path, root: Path) -> Path | None
     return None
 
 
+_RECOGNIZED_ARTIFACT_NAMES = frozenset({
+    "receipt.json", "KILLED_RECEIPT.json", "bet_falsifier.json", "falsifier.json", "falsifier_spec.json",
+})
+
+
+def _is_recognized_artifact_name(name: str) -> bool:
+    n_low = name.lower()
+    return (
+        name in _RECOGNIZED_ARTIFACT_NAMES
+        or n_low.endswith((".claims.lock", ".jsonl", ".jsonl.head"))
+        or "sealed_concession" in n_low
+        or "reconcile" in n_low
+        or "recall_manifest" in n_low
+    )
+
+
 def _verify_packet_dir(packet_dir: Path, root: Path) -> dict[str, Any]:
     errors: list[str] = []
+    if os.path.lexists(packet_dir / "receipt.json") and os.path.lexists(packet_dir / "KILLED_RECEIPT.json"):
+        return {
+            "kind": "packet",
+            "path": str(packet_dir),
+            "audit_path": None,
+            "ok": False,
+            "errors": ["Packet directory contains both receipt.json and KILLED_RECEIPT.json"],
+        }
     audit_path = _find_matching_audit_for_packet(packet_dir, root)
     try:
         # Read-only verify_packet check: if audit_path is matched, run _scan_audit_readonly first
@@ -522,6 +546,14 @@ def _discover_and_verify(target: Path) -> list[dict[str, Any]]:
     if not stat.S_ISDIR(st.st_mode):
         raise ValueError(f"Target is neither a regular file nor directory: {target}")
 
+    if _is_recognized_artifact_name(target.name):
+        return [{
+            "kind": "invalid_artifact_type",
+            "path": str(target),
+            "ok": False,
+            "errors": [f"Recognized artifact path is a directory, not a regular file: {target.name}"],
+        }]
+
     packet_dirs: list[Path] = []
     claims_locks: list[Path] = []
     concessions: list[Path] = []
@@ -530,10 +562,6 @@ def _discover_and_verify(target: Path) -> list[dict[str, Any]]:
     recall_files: list[Path] = []
     malformed_json_checks: list[dict[str, Any]] = []
     orphan_head_checks: list[dict[str, Any]] = []
-
-    _RECOGNIZED_ARTIFACT_NAMES = frozenset({
-        "receipt.json", "KILLED_RECEIPT.json", "bet_falsifier.json", "falsifier.json", "falsifier_spec.json",
-    })
 
     for cur_root, dirnames, filenames in os.walk(target, followlinks=False, onerror=_raise_walk_error):
         dirnames.sort()
@@ -544,15 +572,7 @@ def _discover_and_verify(target: Path) -> list[dict[str, Any]]:
             dp = cur / d
             if dp.is_symlink():
                 raise ValueError(f"Symlink forbidden inside target: {dp.relative_to(target)}")
-            d_low = d.lower()
-            is_artifact_name = (
-                d in _RECOGNIZED_ARTIFACT_NAMES
-                or d_low.endswith((".claims.lock", ".jsonl", ".jsonl.head"))
-                or "sealed_concession" in d_low
-                or "reconcile" in d_low
-                or "recall_manifest" in d_low
-            )
-            if is_artifact_name:
+            if _is_recognized_artifact_name(d):
                 malformed_json_checks.append({
                     "kind": "invalid_artifact_type",
                     "path": str(dp),

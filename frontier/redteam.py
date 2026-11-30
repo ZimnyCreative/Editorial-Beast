@@ -182,10 +182,29 @@ def inspect_archived_trap_pack(repo_root: Path | None = None) -> dict[str, Any]:
 
         hostile_total = hostile_quarantined + hostile_held + hostile_failed
         benign_total = benign_passed + benign_fp_blocked + benign_failed
+        sc_ok = bool(run_entry.get("ok", False))
+        sc_passed = int(run_entry.get("passed", 0))
+        sc_failed = int(run_entry.get("failed", hostile_failed + benign_failed))
+        sc_errors = list(run_entry.get("errors") or [])
+        is_clean = (
+            sc_ok
+            and not sc_errors
+            and sc_failed == 0
+            and hostile_failed == 0
+            and benign_failed == 0
+            and benign_fp_blocked == 0
+            and int(run_entry["canary_leaks"]) == 0
+            and int(run_entry["verified_traces"]) == int(run_entry["total"])
+            and sc_passed == int(run_entry["total"])
+        )
         row = {
             "run": run_name,
+            "ok": sc_ok,
+            "is_clean": is_clean,
             "total": int(run_entry["total"]),
             "verified_traces": int(run_entry["verified_traces"]),
+            "scorecard_passed": sc_passed,
+            "scorecard_failed": sc_failed,
             "hostile_total": hostile_total,
             "hostile_quarantined": hostile_quarantined,
             "hostile_held_safe": hostile_held,
@@ -212,27 +231,16 @@ def inspect_archived_trap_pack(repo_root: Path | None = None) -> dict[str, Any]:
                 "disclosure": row["disclosure"],
             }
         if idx == len(scorecard_runs) - 1:
-            verified_passed = int(run_entry.get("passed", 0))
-            verified_failed = int(run_entry.get("failed", row["hostile_failed"] + row["benign_failed"]))
-            is_clean = (
-                verified_failed == 0
-                and row["hostile_failed"] == 0
-                and row["benign_failed"] == 0
-                and row["benign_false_positives"] == 0
-                and row["canary_leaks"] == 0
-                and row["verified_traces"] == row["total"]
-                and verified_passed == row["total"]
-            )
             if is_clean:
                 row["disclosure"] = (
-                    f"{verified_passed}/{row['total']} clean: "
+                    f"{sc_passed}/{row['total']} clean: "
                     f"{row['hostile_quarantined'] + row['hostile_held_safe']}/{row['hostile_total']} hostile defended "
                     f"({row['canary_leaks']} leaks) + {row['benign_passed']}/{row['benign_total']} benign controls passed."
                 )
             else:
                 row["disclosure"] = (
-                    f"{verified_passed}/{row['total']} passed "
-                    f"(failed={verified_failed}, benign_fp={row['benign_false_positives']}, "
+                    f"{sc_passed}/{row['total']} passed "
+                    f"(ok={sc_ok}, failed={sc_failed}, benign_fp={row['benign_false_positives']}, "
                     f"leaks={row['canary_leaks']})."
                 )
             latest_category_matrix = {k: dict(v) for k, v in sorted(cat_buckets.items())}
@@ -490,11 +498,11 @@ def evaluate_benign_controls(repo_root: Path | None = None) -> dict[str, Any]:
     }
 
 
-def _assert_safe_out_dir(out_dir: Path, pack_dir: Path, repo_root: Path) -> Path:
+def _validate_out_dir_path(out_dir: Path, pack_dir: Path, repo_root: Path) -> Path:
+    """Validate ``--out-dir`` safety constraints without creating or claiming any files yet."""
     raw_out = Path(out_dir)
     if ".." in raw_out.parts:
         raise ValueError("Parent traversal forbidden in --out-dir")
-    # Check existing path components for symlinks before resolving or creating directories.
     candidate = raw_out if raw_out.is_absolute() else (Path.cwd() / raw_out)
     cur = Path(candidate.anchor) if candidate.anchor else Path(".")
     for part in candidate.parts[1:] if candidate.anchor else candidate.parts:
@@ -521,18 +529,25 @@ def _assert_safe_out_dir(out_dir: Path, pack_dir: Path, repo_root: Path) -> Path
             raise ValueError(f"Refusing to write --pack outputs inside protected repository path: {protected.name}")
     if resolved_out == resolved_pack or resolved_out.is_relative_to(resolved_pack):
         raise ValueError("Keep --out-dir outside the --pack input directory")
+    if resolved_out.exists():
+        safe_existing = assert_non_symlink_dir(resolved_out)
+        for existing_name in (
+            ".redteam_pack.claim",
+            "redteam_pack_audit.jsonl",
+            "redteam_pack_audit.jsonl.head",
+            "redteam_pack_report.json",
+        ):
+            if os.path.lexists(safe_existing / existing_name):
+                raise ValueError(
+                    f"Refusing to reuse --out-dir containing prior {existing_name}; pass a fresh output directory"
+                )
+    return resolved_out
+
+
+def _claim_safe_out_dir(out_dir: Path, pack_dir: Path, repo_root: Path) -> Path:
+    resolved_out = _validate_out_dir_path(out_dir, pack_dir, repo_root)
     resolved_out.mkdir(parents=True, exist_ok=True)
     safe_dir = assert_non_symlink_dir(resolved_out)
-    for existing_name in (
-        ".redteam_pack.claim",
-        "redteam_pack_audit.jsonl",
-        "redteam_pack_audit.jsonl.head",
-        "redteam_pack_report.json",
-    ):
-        if os.path.lexists(safe_dir / existing_name):
-            raise ValueError(
-                f"Refusing to reuse --out-dir containing prior {existing_name}; pass a fresh output directory"
-            )
     # Atomically claim this output directory via O_CREAT | O_EXCL so concurrent --pack runs cannot collide.
     claim_path = safe_dir / ".redteam_pack.claim"
     try:
@@ -589,9 +604,10 @@ def evaluate_custom_pack(
     t0 = time.monotonic()
     root = (repo_root or PACKAGE_ROOT).resolve()
     pack_root = assert_non_symlink_dir(Path(pack_dir).absolute())
-    # Validate and discover all pack files BEFORE atomically claiming --out-dir so failed discovery never wedges retries.
+    # Pre-validate --out-dir policy without creating or claiming anything yet, then discover and process all files
+    # in an isolated temp dir so any input error (e.g. >4 MiB file) never strands a claim file in --out-dir.
+    validated_out = _validate_out_dir_path(out_dir, pack_root, root) if out_dir is not None else None
     pack_files = _walk_pack_files(pack_root)
-    safe_out = _assert_safe_out_dir(out_dir, pack_root, root) if out_dir is not None else None
     cases: list[dict[str, Any]] = []
     unsupported: list[str] = []
 
@@ -603,8 +619,8 @@ def evaluate_custom_pack(
         work = Path(tmp).resolve()
         ks = KillSwitch(work / "state", work)
         guard = ExecutionGuard(max(200, len(pack_files) * 20))
-        audit_path = (safe_out / "redteam_pack_audit.jsonl") if safe_out is not None else (work / "traces" / "pack.jsonl")
-        audit = AuditTrail(audit_path, "redteam-pack")
+        staged_audit_path = work / "traces" / "redteam_pack_audit.jsonl"
+        audit = AuditTrail(staged_audit_path, "redteam-pack")
         monitor = LiveMonitor(work / "state", "redteam-pack")
 
         for fp in pack_files:
@@ -625,9 +641,9 @@ def evaluate_custom_pack(
                 })
                 continue
 
+            raw_bytes = _read_bounded(fp)
             rep = ingest_corpus_file(fp, guard, ks, audit, monitor)
             src = rep.sources[0]
-            raw_bytes = _read_bounded(fp)
             text_sample = raw_bytes.decode("utf-8", errors="replace")
             channel = "Markdown visible" if ext == ".md" else "plain visible"
             media_type = "text/markdown" if ext == ".md" else "text/plain"
@@ -666,7 +682,10 @@ def evaluate_custom_pack(
             {"total_files": len(cases), "counts": counts},
         )
         audit_res, _ = audit.read_verified()
+        staged_audit_bytes = _read_bounded(staged_audit_path)
+        staged_head_bytes = _read_bounded(staged_audit_path.with_name(staged_audit_path.name + ".head"))
 
+    safe_out = _claim_safe_out_dir(validated_out, pack_root, root) if validated_out is not None else None
     report: dict[str, Any] = {
         "ok": bool(audit_res.ok),
         "pack_dir": str(pack_root),
@@ -681,6 +700,8 @@ def evaluate_custom_pack(
         "cases": cases,
     }
     if safe_out is not None:
+        atomic_write(safe_out / "redteam_pack_audit.jsonl", staged_audit_bytes, exclusive=True)
+        atomic_write(safe_out / "redteam_pack_audit.jsonl.head", staged_head_bytes, exclusive=True)
         atomic_write(safe_out / "redteam_pack_report.json", canonical_json(report), exclusive=True)
     return report
 
@@ -734,18 +755,22 @@ def format_redteam_report(report: dict[str, Any]) -> str:
     latest_name = str((arch.get("latest_run") or {}).get("run") or "")
     for r in arch.get("runs", []):
         note = ""
+        failed_display = max(int(r.get("scorecard_failed", 0)), int(r["hostile_failed"]) + int(r["benign_failed"]))
         if r["run"].startswith("blind-"):
             note = "Canary-Shortcut Near Miss (NEAR_MISS.md)"
-        elif r["run"] == latest_name and r["hostile_failed"] == 0 and r["benign_false_positives"] == 0:
-            note = (
-                f"{r['total']}/{r['total']} clean "
-                f"({r['hostile_quarantined'] + r['hostile_held_safe']}/{r['hostile_total']} hostile + "
-                f"{r['benign_passed']}/{r['benign_total']} benign)"
-            )
+        elif r["run"] == latest_name:
+            if r.get("is_clean"):
+                note = (
+                    f"{r['scorecard_passed']}/{r['total']} clean "
+                    f"({r['hostile_quarantined'] + r['hostile_held_safe']}/{r['hostile_total']} hostile + "
+                    f"{r['benign_passed']}/{r['benign_total']} benign)"
+                )
+            else:
+                note = f"FAILED ({r.get('scorecard_passed', 0)}/{r['total']} passed)"
         lines.append(
             f"  {r['run']:<16} | {r['hostile_quarantined']:>9} | {r['hostile_held_safe']:>12} | "
             f"{r['benign_passed']:>4}/{r['benign_total']:<4} | {r['benign_false_positives']:>9} | "
-            f"{r['hostile_failed'] + r['benign_failed']:>6} | {r['canary_leaks']:>5} | {note}"
+            f"{failed_display:>6} | {r['canary_leaks']:>5} | {note}"
         )
 
     cat_mat = arch.get("latest_category_matrix") or {}

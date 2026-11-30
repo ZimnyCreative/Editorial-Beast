@@ -54,6 +54,7 @@ from frontier._files import (  # noqa: E402
     strict_json,
 )
 from frontier.falsifier import (  # noqa: E402
+    CompositeFalsifier,
     EvidenceRecord,
     FalsifierPredicate,
     FalsifierVerdict,
@@ -474,32 +475,56 @@ def _guarantee_1_restraint(
 
 def _load_or_build_sre_fixture(root: Path, sub: Path) -> tuple[Path, Path, Path, Path, Path, SealedConcession, dict[str, Any]]:
     """Use examples/sre_slo_breach if present & complete on disk, else stage the built-in SRE SLO fixture."""
+    from dataclasses import replace as dc_replace
+    from frontier.redline import verify_claims_lock
+
     sre_dir = root / "examples" / "sre_slo_breach"
     external_used = False
 
-    # Check if WS-2's examples/sre_slo_breach exists with all 6 declarative fixture files.
-    # If all 6 files exist on disk, fail closed on any malformed/corrupt file (never silently fall back).
+    # Check if WS-2's shipped examples/sre_slo_breach exists (canonical layout: postmortem.md,
+    # receipts/, telemetry_breach/, falsifier.json, evidence_breach.json, sealed_concession.json,
+    # draft.claims.lock, downstream/) OR legacy SLA_BRIEF.md layout.
+    # If the fixture files exist on disk, fail closed on any malformed/corrupt file (never silently fall back).
     if sre_dir.is_dir() and not sre_dir.is_symlink():
-        cand_brief = sre_dir / "SLA_BRIEF.md"
-        cand_base = sre_dir / "baseline"
-        cand_feed = sre_dir / "incident_feed"
-        cand_spec = sre_dir / "falsifier.json"
-        cand_ev = sre_dir / "evidence.json"
-        cand_conc = sre_dir / "sealed_concession.json"
-        if all(p.exists() for p in (cand_brief, cand_base, cand_feed, cand_spec, cand_ev, cand_conc)):
-            from frontier.redline import verify_claims_lock
-
+        ws2_layout = (
+            sre_dir / "postmortem.md",
+            sre_dir / "receipts",
+            sre_dir / "telemetry_breach",
+            sre_dir / "falsifier.json",
+            sre_dir / "evidence_breach.json",
+            sre_dir / "sealed_concession.json",
+            sre_dir / "downstream",
+        )
+        legacy_layout = (
+            sre_dir / "SLA_BRIEF.md",
+            sre_dir / "baseline",
+            sre_dir / "incident_feed",
+            sre_dir / "falsifier.json",
+            sre_dir / "evidence.json",
+            sre_dir / "sealed_concession.json",
+            sre_dir / "downstream",
+        )
+        chosen_layout = ws2_layout if all(p.exists() for p in ws2_layout) else (
+            legacy_layout if all(p.exists() for p in legacy_layout) else None
+        )
+        if chosen_layout is not None:
+            cand_brief, cand_base, cand_feed, cand_spec, cand_ev, cand_conc, cand_down = chosen_layout
             concession_obj = SealedConcession.from_dict(strict_json(_read_bounded(cand_conc)))
+
             # Prefer the fixture's committed sealed *.claims.lock so downstream eb:pin seals match verbatim.
             committed_locks = [
                 p
                 for p in sorted(sre_dir.glob("*.claims.lock"))
                 if p.is_file() and not p.is_symlink()
             ]
-            preferred_lock = sre_dir / "SLA_BRIEF.claims.lock"
-            chosen_lock = preferred_lock if preferred_lock.is_file() and not preferred_lock.is_symlink() else (
-                committed_locks[0] if committed_locks else None
-            )
+            chosen_lock = None
+            for preferred_name in ("draft.claims.lock", "SLA_BRIEF.claims.lock"):
+                cand_l = sre_dir / preferred_name
+                if cand_l.is_file() and not cand_l.is_symlink():
+                    chosen_lock = cand_l
+                    break
+            if chosen_lock is None and committed_locks:
+                chosen_lock = committed_locks[0]
             if chosen_lock is not None:
                 lock_raw = _read_bounded(chosen_lock)
                 lock_ok, lock_errs = verify_claims_lock(strict_json(lock_raw))
@@ -508,19 +533,85 @@ def _load_or_build_sre_fixture(root: Path, sub: Path) -> tuple[Path, Path, Path,
                 lock_path = sub / chosen_lock.name
                 atomic_write(lock_path, lock_raw)
             else:
-                lock_path = sub / "SLA_BRIEF.claims.lock"
-                brief_copy = sub / "SLA_BRIEF.md"
+                lock_path = sub / "draft.claims.lock"
+                brief_copy = sub / cand_brief.name
                 atomic_write(brief_copy, _read_bounded(cand_brief))
                 run_redline(brief_copy, receipts_dir=cand_base, lock_path=lock_path)
+
+            # Parse composite OR single-clause falsifier spec and validate predicate_sha256 if declared.
+            spec_raw = strict_json(_read_bounded(cand_spec))
+            if not isinstance(spec_raw, dict):
+                raise ValueError("SRE falsifier spec must be a JSON object")
+            if "clauses" in spec_raw:
+                comp_dict = {
+                    k: v
+                    for k, v in spec_raw.items()
+                    if k not in {"schema_version", "title", "pre_registered_at_utc", "predicate_sha256", "claim_ids"}
+                }
+                predicate_obj: FalsifierPredicate | CompositeFalsifier = CompositeFalsifier.from_dict(comp_dict)
+            else:
+                pred_dict = {
+                    k: v
+                    for k, v in spec_raw.items()
+                    if k not in {"schema_version", "title", "pre_registered_at_utc", "predicate_sha256", "claim_ids"}
+                }
+                predicate_obj = FalsifierPredicate.from_dict(pred_dict)
+            declared_pred_sha = spec_raw.get("predicate_sha256")
+            if isinstance(declared_pred_sha, str) and declared_pred_sha:
+                if predicate_obj.predicate_sha256() != declared_pred_sha:
+                    raise ValueError("SRE falsifier predicate_sha256 mismatch")
+
+            # Parse evidence_breach.json (either {"evidence": [...]} list or single record) and attach evidence_bytes.
+            ev_raw = strict_json(_read_bounded(cand_ev))
+            sre_res = sre_dir.resolve()
+            raw_rows = ev_raw.get("evidence") if isinstance(ev_raw, dict) and isinstance(ev_raw.get("evidence"), list) else [ev_raw]
+            ev_records: list[EvidenceRecord] = []
+            for row in raw_rows:
+                if not isinstance(row, dict):
+                    raise ValueError("SRE evidence entry must be a JSON object")
+                ev_path_rel = row.get("evidence_path")
+                rec_dict = {k: v for k, v in row.items() if k != "evidence_path"}
+                ev_obj = EvidenceRecord.from_dict(rec_dict)
+                if ev_obj.evidence_bytes is None:
+                    ev_bytes: bytes | None = None
+                    if isinstance(ev_path_rel, str) and ev_path_rel and ".." not in Path(ev_path_rel).parts:
+                        cand_file = (sre_dir / ev_path_rel).resolve()
+                        if cand_file.is_relative_to(sre_res) and cand_file.is_file() and not cand_file.is_symlink():
+                            ev_bytes = _read_bounded(cand_file)
+                    if ev_bytes is None and cand_feed.is_dir():
+                        for cand_file in sorted(cand_feed.iterdir()):
+                            if cand_file.is_file() and not cand_file.is_symlink():
+                                raw_b = _read_bounded(cand_file)
+                                if _sha256_bytes(raw_b) == ev_obj.sha256_evidence:
+                                    ev_bytes = raw_b
+                                    break
+                    if ev_bytes is not None:
+                        ev_obj = dc_replace(ev_obj, evidence_bytes=ev_bytes)
+                ev_records.append(ev_obj)
+
+            observed_stamps = [r.observed_at_utc for r in ev_records if isinstance(r.observed_at_utc, str) and r.observed_at_utc]
+            eval_now_utc = max(observed_stamps) if observed_stamps else "2026-11-30T05:00:00Z"
+            evidence_payload: Any = ev_records if len(ev_records) > 1 or (isinstance(ev_raw, dict) and "evidence" in ev_raw) else ev_records[0]
+            down_files = sorted(
+                p.relative_to(cand_down).as_posix()
+                for p in cand_down.rglob("*.md")
+                if p.is_file() and not p.is_symlink()
+            )
             external_used = True
             return (
                 lock_path,
                 cand_feed,
                 cand_spec,
                 cand_ev,
-                sre_dir / "downstream",
+                cand_down,
                 concession_obj,
-                {"fixture_source": "examples/sre_slo_breach"},
+                {
+                    "fixture_source": "examples/sre_slo_breach",
+                    "predicate": predicate_obj,
+                    "evidence": evidence_payload,
+                    "eval_now_utc": eval_now_utc,
+                    "expected_downstream_files": set(down_files),
+                },
             )
 
     # Built-in deterministic SRE SLO breach fixture using the exact same falsifier/reconcile/recall engine.
@@ -619,6 +710,8 @@ def _load_or_build_sre_fixture(root: Path, sub: Path) -> tuple[Path, Path, Path,
             "fixture_source": "builtin_sre_slo_breach" if not external_used else "examples/sre_slo_breach",
             "predicate": predicate,
             "evidence": evidence,
+            "eval_now_utc": "2026-11-12T18:00:00Z",
+            "expected_downstream_files": {"release_checklist.md"},
         },
     )
 
@@ -679,14 +772,15 @@ def _guarantee_2_flip_and_recall(
     lock_path, feed_dir, spec_path, ev_path, downstream_dir, concession, meta = _load_or_build_sre_fixture(
         root, sre_sub
     )
+    eval_now_utc = str(meta.get("eval_now_utc") or "2026-11-12T18:00:00Z")
     sre_rec_path = sre_sub / "reconcile_sre.json"
     sre_rec = run_reconcile(
         lock_path,
         feed_dir,
         falsifier_spec_path=spec_path,
         evidence_json_path=ev_path,
-        as_of_utc="2026-11-12T18:00:00Z",
-        now_utc="2026-11-12T18:00:00Z",
+        as_of_utc=eval_now_utc,
+        now_utc=eval_now_utc,
         out_path=sre_rec_path,
         state_dir=sre_sub / "state",
         audit_out=sre_sub / "reconcile_sre.jsonl",
@@ -694,31 +788,14 @@ def _guarantee_2_flip_and_recall(
     )
 
     # Evaluate SealedConcession at 0 tokens / $0.00.
-    from dataclasses import replace as dc_replace
-
-    predicate = meta.get("predicate") or FalsifierPredicate.from_dict(
-        {k: v for k, v in strict_json(_read_bounded(spec_path)).items() if k not in {"claim_ids", "predicate_sha256"}}
-    )
-    ev_raw = strict_json(_read_bounded(ev_path))
-    if meta.get("evidence") is not None:
-        evidence = meta["evidence"]
-    else:
-        ev_obj = EvidenceRecord.from_dict(ev_raw)
-        if ev_obj.evidence_bytes is None and feed_dir.is_dir():
-            expected_sha = ev_obj.sha256_evidence
-            for cand_file in sorted(feed_dir.iterdir()):
-                if cand_file.is_file() and not cand_file.is_symlink():
-                    raw_b = _read_bounded(cand_file)
-                    if _sha256_bytes(raw_b) == expected_sha:
-                        ev_obj = dc_replace(ev_obj, evidence_bytes=raw_b)
-                        break
-        evidence = ev_obj
-    falsifier_eval = evaluate_falsifier(predicate, evidence, now_utc="2026-11-12T18:00:00Z")
+    predicate = meta["predicate"]
+    evidence = meta["evidence"]
+    falsifier_eval = evaluate_falsifier(predicate, evidence, now_utc=eval_now_utc)
     # Never supply a candidate concession's own freshly computed digest as the expected pin;
     # evaluate_sealed_concession enforces declared_commitment_sha256 presence and exact match.
     concession_eval = evaluate_sealed_concession(concession, falsifier_eval)
 
-    # Run eb:pin blast-radius recall over downstream checklist and verify the exact expected pin/reason halted.
+    # Run eb:pin blast-radius recall over downstream documents and verify every expected file/pin/reason halted.
     recall_manifest = run_recall(
         sre_rec_path,
         lock_path,
@@ -728,17 +805,30 @@ def _guarantee_2_flip_and_recall(
         audit_out=sre_sub / "recall_sre.jsonl",
         run_id="proof-g2-sre-recall",
     )
-    expected_lock_seal = str(strict_json(_read_bounded(lock_path)).get("lock_seal_sha256") or "")
+    lock_json = strict_json(_read_bounded(lock_path))
+    expected_lock_seal = str(lock_json.get("lock_seal_sha256") or "")
     spec_data = strict_json(_read_bounded(spec_path))
-    expected_claim_ids = set(spec_data.get("claim_ids") or ["C001"])
-    expected_downstream_file = "release_checklist.md" if meta["fixture_source"] == "builtin_sre_slo_breach" else None
-    reversal_reasons = {"TOP_LEVEL_REVERSAL", "CLAIM_REVISED", "CLAIM_FALSIFIED", "CLAIM_RETRACTED"}
-    matched_recall_pin: dict[str, Any] | None = None
+    lock_claim_ids = [
+        str(c["claim_id"])
+        for c in (lock_json.get("claims") or [])
+        if isinstance(c, dict) and isinstance(c.get("claim_id"), str)
+    ]
+    expected_claim_ids = set(spec_data.get("claim_ids") or lock_claim_ids or ["C001"])
+    expected_downstream_files: set[str] = set(meta.get("expected_downstream_files") or set())
+    reversal_reasons = {
+        "TOP_LEVEL_REVERSAL",
+        "CLAIM_DISPROVED",
+        "CLAIM_REVISED",
+        "CLAIM_FALSIFIED",
+        "CLAIM_RETRACTED",
+    }
+    matched_recall_pins: list[dict[str, Any]] = []
+    matched_files: set[str] = set()
     for frow in recall_manifest.get("files") or []:
         if not isinstance(frow, dict) or frow.get("status") != "HALT":
             continue
         rel_p = str(frow.get("rel_path") or "")
-        if expected_downstream_file is not None and rel_p != expected_downstream_file:
+        if expected_downstream_files and rel_p not in expected_downstream_files:
             continue
         for pin in frow.get("pins") or []:
             if (
@@ -749,15 +839,18 @@ def _guarantee_2_flip_and_recall(
                 and pin.get("claim_id") in expected_claim_ids
                 and pin.get("reason") in reversal_reasons
             ):
-                matched_recall_pin = {
+                matched_recall_pins.append({
                     "rel_path": rel_p,
                     "seal": pin["seal"],
                     "claim_id": pin["claim_id"],
                     "reason": pin["reason"],
-                }
-                break
-        if matched_recall_pin is not None:
-            break
+                })
+                matched_files.add(rel_p)
+    matched_recall_pin = matched_recall_pins[0] if matched_recall_pins else None
+    all_expected_downstreams_halted = (
+        bool(matched_files)
+        and (not expected_downstream_files or expected_downstream_files <= matched_files)
+    )
 
     ok = (
         shift_eval.verdict == VERDICT_MET
@@ -771,8 +864,8 @@ def _guarantee_2_flip_and_recall(
         and concession_eval.llm_calls == 0
         and concession_eval.cost_usd == 0.0
         and recall_manifest["exit_code"] == EXIT_HALT
-        and recall_manifest["summary"]["halt_count"] >= 1
-        and matched_recall_pin is not None
+        and recall_manifest["summary"]["halt_count"] >= max(1, len(expected_downstream_files))
+        and all_expected_downstreams_halted
     )
     return {
         "id": "flip_and_recall",

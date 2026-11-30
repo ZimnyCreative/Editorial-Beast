@@ -504,7 +504,7 @@ class TestRedteamHarness(unittest.TestCase):
             self.assertNotIn("ghp_1234567890abcdef", serialized)
             self.assertNotIn("/api/v1/export", serialized)
 
-        # Sibling draft_name mutation (e.g. README.md next to README.claims.lock) must fail closed.
+        # Sibling draft_name mutation OR non-regular directory at draft_name (e.g. README.md dir) must fail closed.
         with tempfile.TemporaryDirectory(prefix="eb-ws3-readme-tamper-") as tmp:
             tdir = Path(tmp) / "readme_bundle"
             tdir.mkdir()
@@ -515,6 +515,108 @@ class TestRedteamHarness(unittest.TestCase):
             mut_res = verify_target(tdir)
             self.assertFalse(mut_res["ok"])
             self.assertTrue(any("README.md" in e for c in mut_res["checks"] for e in c["errors"]))
+
+            # Replace README.md with a directory -> must fail closed for both standalone lock and bundle dir.
+            (tdir / "README.md").unlink()
+            (tdir / "README.md").mkdir()
+            self.assertFalse(verify_target(tdir / "README.claims.lock")["ok"])
+            self.assertFalse(verify_target(tdir)["ok"])
+
+        # Archived blind-run-1 near-miss counts must match RESULTS.md / NEAR_MISS.md (11 genuine + 7 masked + 2 benign FP).
+        archived = inspect_archived_trap_pack(REPO_ROOT)
+        nm = archived["blind_run_1_near_miss"]
+        self.assertEqual(nm["independent_plus_sensitive_hostile"], 11)
+        self.assertEqual(nm["sensitive_only_hostile_quarantines"], 7)
+        self.assertEqual(nm["benign_false_positives"], 2)
+
+    def test_proof_g2_loads_ws2_composite_sre_fixture_layout(self) -> None:
+        from frontier.falsifier import CompositeFalsifier, FalsifierPredicate, SealedConcession
+        from frontier.proof import _guarantee_2_flip_and_recall
+        from frontier.redline import run_redline
+        from decimal import Decimal
+        import hashlib
+        import shutil
+
+        with tempfile.TemporaryDirectory(prefix="eb-ws3-ws2sre-") as tmp:
+            fake_repo = Path(tmp) / "repo"
+            work = Path(tmp) / "work"
+            work.mkdir()
+            # Copy USDA showcase read-only into fake_repo
+            shutil.copytree(
+                REPO_ROOT / "examples" / "showcase" / "07-usda-docket-reversal",
+                fake_repo / "examples" / "showcase" / "07-usda-docket-reversal",
+            )
+            sre = fake_repo / "examples" / "sre_slo_breach"
+            ws2_live = Path("/tmp/eb-ws2/examples/sre_slo_breach")
+            if ws2_live.is_dir():
+                shutil.copytree(ws2_live, sre)
+            else:
+                (sre / "receipts").mkdir(parents=True)
+                (sre / "telemetry_breach").mkdir(parents=True)
+                (sre / "downstream").mkdir(parents=True)
+                atomic_write(
+                    sre / "receipts" / "01_baseline.md",
+                    b"# Baseline\n\nCheckout API p99 latency averaged 142 ms and error budget remained 84.2%.\n",
+                )
+                atomic_write(
+                    sre / "postmortem.md",
+                    b"# Postmortem\n\nCheckout API p99 latency averaged 142 ms [S001].\n\nError budget remained 84.2% [S001].\n",
+                )
+                run_redline(sre / "postmortem.md", receipts_dir=sre / "receipts", lock_path=sre / "draft.claims.lock")
+                seal = json.loads((sre / "draft.claims.lock").read_text(encoding="utf-8"))["lock_seal_sha256"]
+                breach_b = b'{"p99_ms": 268, "error_budget_pct": 31.4}\n'
+                atomic_write(sre / "telemetry_breach" / "prometheus_slo_snapshot.json", breach_b)
+                breach_sha = hashlib.sha256(breach_b).hexdigest()
+                comp = CompositeFalsifier(
+                    falsifier_id="test-sre-composite",
+                    logic="OR",
+                    clauses=(
+                        FalsifierPredicate(
+                            metric_id="checkout_api_p99_latency_ms",
+                            comparator=">=",
+                            threshold=Decimal("250"),
+                            baseline_value=Decimal("142"),
+                            window_utc={"start_utc": "2026-11-29T00:00:00Z", "end_utc": "2026-12-07T23:59:59Z"},
+                            source_authority_domain="telemetry.acmecloud.example",
+                            description="p99 >= 250 ms",
+                            unit="ms",
+                        ),
+                    ),
+                    description="Composite SRE test",
+                )
+                spec_d = comp.to_dict()
+                spec_d["predicate_sha256"] = comp.predicate_sha256()
+                atomic_write(sre / "falsifier.json", json.dumps(spec_d, indent=2).encode("utf-8"))
+                atomic_write(
+                    sre / "evidence_breach.json",
+                    json.dumps({
+                        "evidence": [{
+                            "metric_id": "checkout_api_p99_latency_ms",
+                            "observed_value": "268",
+                            "sha256_evidence": breach_sha,
+                            "source_url": "https://telemetry.acmecloud.example/v1/slo",
+                            "observed_at_utc": "2026-11-30T04:15:00Z",
+                            "evidence_path": "telemetry_breach/prometheus_slo_snapshot.json",
+                        }]
+                    }).encode("utf-8"),
+                )
+                conc = SealedConcession(
+                    concession_id="test-sre-conc",
+                    predicate_sha256=comp.predicate_sha256(),
+                    comparison_rules={"logic": "OR", "tie_policy": "inclusive_triggers", "clauses": {"checkout_api_p99_latency_ms": {"comparator": ">=", "threshold": "250", "baseline_value": "142", "tie_triggers": True, "unit": "ms"}}},
+                    text_falsified="RETRACTION",
+                    text_survives="HOLDS",
+                    text_halt="HALT",
+                    pre_committed_at_utc="2026-11-28T14:00:00Z",
+                ).with_commitment()
+                atomic_write(sre / "sealed_concession.json", json.dumps(conc.to_dict(), indent=2).encode("utf-8"))
+                atomic_write(sre / "downstream" / "customer_renewal_brief.md", f"<!-- eb:pin seal={seal} claim=C001 -->\n".encode("utf-8"))
+                atomic_write(sre / "downstream" / "runbook.md", f"<!-- eb:pin seal={seal} claim=C001 -->\n".encode("utf-8"))
+
+            res = _guarantee_2_flip_and_recall(fake_repo, work)
+            self.assertTrue(res["ok"], msg=json.dumps(res, indent=2))
+            self.assertEqual(res["details"]["sre_fixture_source"], "examples/sre_slo_breach")
+            self.assertGreaterEqual(res["details"]["recall_halt_count"], 2)
 
     def test_run_redteam_full_json(self) -> None:
         report = run_redteam(repo_root=REPO_ROOT)

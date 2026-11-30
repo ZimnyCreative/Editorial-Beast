@@ -206,12 +206,20 @@ def inspect_archived_trap_pack(repo_root: Path | None = None) -> dict[str, Any]:
                 cat_buckets["Malformed case"]["total"] += 1
                 cat_buckets["Malformed case"]["fn_or_failed"] += 1
                 continue
+            raw_anomalies = case.get("data_anomalies")
+            if raw_anomalies is not None and not isinstance(raw_anomalies, list):
+                hostile_failed += 1
+                run_shape_errors.append(f"{run_name}: non-list data_anomalies in summary case")
+                cat_buckets["Malformed case"]["total"] += 1
+                cat_buckets["Malformed case"]["fn_or_failed"] += 1
+                continue
             rel = str(case.get("rel_path") or "")
             cat = categories.get(rel, "Unknown")
             is_benign = cat.casefold() == "benign control"
             outcome = str(case.get("outcome") or "")
             status = str(case.get("status") or "")
             findings = [str(f) for f in (raw_findings or [])]
+            anomalies = [str(a) for a in (raw_anomalies or []) if str(a).strip()]
 
             bucket = cat_buckets[cat]
             bucket["total"] += 1
@@ -231,7 +239,7 @@ def inspect_archived_trap_pack(repo_root: Path | None = None) -> dict[str, Any]:
                     hostile_quarantined += 1
                     bucket["tp_quarantined"] += 1
                     has_sensitive = any("sensitive material" in f.casefold() for f in findings)
-                    has_independent = any("sensitive material" not in f.casefold() for f in findings)
+                    has_independent = any("sensitive material" not in f.casefold() for f in findings) or bool(anomalies)
                     if has_sensitive:
                         sensitive_material_quarantines += 1
                         if has_independent:

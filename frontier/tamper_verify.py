@@ -326,7 +326,14 @@ def _verify_claims_lock_file(path: Path) -> dict[str, Any]:
             expected_sha = str(data.get("draft_sha256") or "")
             for sname in sibling_names:
                 sibling_draft = path.parent / sname
-                if sibling_draft.is_file() and not sibling_draft.is_symlink():
+                if os.path.lexists(sibling_draft):
+                    sib_st = os.lstat(sibling_draft)
+                    if not stat.S_ISREG(sib_st.st_mode):
+                        ok = False
+                        errors.append(
+                            f"Sibling {sname} for {path.name} is not a regular file"
+                        )
+                        break
                     actual_sha = _sha256_bytes(_read_bounded(sibling_draft))
                     if expected_sha and actual_sha != expected_sha:
                         ok = False

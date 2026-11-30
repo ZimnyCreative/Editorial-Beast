@@ -21,7 +21,7 @@
 
 ## Why This Exists: 4-Stage Lifecycle & Risk-Control Primitives
 
-Editorial Beast is not a chatbot wrapper. It is a deterministic, SHA-256 hash-sealed claim lifecycle engine:
+Editorial Beast is not a chatbot wrapper. It is a deterministic, SHA-256 hash-sealed claim lifecycle engine (seal timestamps are `git-commit / archive-anchored` on local runs, not external RFC 3161 TSA hardware time):
 
 1. **Lock:** Bind numeric claims and verbatim quotes in any draft to SHA-256 primary-source line spans (`claims.lock`).
 2. **Audit & Diff:** Run the `$0.00` Truth Firewall (`spike`, `redline`, `diff --before/--after`, `diff --git`) on human or AI drafts to catch sign flips, unit errors, and undisclosed walkbacks.
@@ -33,7 +33,7 @@ Editorial Beast is not a chatbot wrapper. It is a deterministic, SHA-256 hash-se
 | # | Editorial Beast Primitive | Practitioner Risk-Control Equivalent | Deterministic Guarantee (`$0.00`, Offline) |
 | --- | --- | --- | --- |
 | **1** | `claims.lock` (`redline` / `spike`) | Executable Dependency Lockfile for Prose | Pins every numeric figure and verbatim quote to SHA-256 primary-source line spans; separates `VERIFIED`, `UNVERIFIABLE` (never struck through), and `FALSIFIED` |
-| **2** | `diff --before/--after` & `diff --git` | Silent-Walkback & Regression Gate | Detects undisclosed modal softening (`must` → `may`), dropped commitments, and magnitude shifts across draft revisions or git history (`exit 1` with `--strict`) |
+| **2** | `diff --before/--after` & `diff --git` | Silent-Walkback & Regression Gate | Detects undisclosed modal softening (`shall`/`must` → `may`, `enabled by default` → `available by default`, `p99 per region` → `p95 fleet-wide`, `24h of detection` → `72h of confirmed impact`, `blocks merge` → `reported before merge`), dropped commitments, and magnitude shifts across draft revisions or git history (`exit 1` with `--strict`) |
 | **3** | `falsifier.py` + `FlipDistance` + `reconcile --falsifier-spec` (`check-falsifiers` leads) | Automated Circuit-Breaker & Restraint Watchdog | Screens lexical leads (`CLEAR`/`WATCH`/`TRIGGER_CANDIDATE`) and evaluates exact `Decimal` predicates against SHA-256 evidence; abstains at `0` LLM tokens (`NO_NEW_EDITION_HELD`) on typos, noise, and unrelated dockets |
 | **4** | `reconcile` + `SealedConcession` + `recall` (`eb:pin`) | Incident Retraction & Downstream Recall Cascade | Distinguishes `CHANGED_MIND` vs. `ORIGINAL_ERROR` (`exit 3`), pairs with `0`-token `SealedConcession` evaluation, emits fail-closed `warrant.json` on missing filings (`exit 4`), and halts pinned downstream docs |
 | **5** | `external_publishing = false` + `KILL_SWITCH` + Budget Lock | Intentional Human Release Gate & Hard Kill Boundary | Strict/modern galleys render offline with `CSP: script-src 'none'` (frozen archival Flagship #6 HTML preserved byte-exact); mid-flight socket `SHUT_RDWR` aborts `<500ms` (`exit 130`); `fcntl.flock` spend cap halts at `exit 42` |
@@ -326,4 +326,4 @@ This needs your own Keenable key and monitor ID. Offline verification does not.
 
 ## License and Trademarks
 
-Licensed under GNU Affero General Public License version 3 only (`AGPL-3.0-only`) because network copyleft fits open newsroom infrastructure. [License](LICENSE) · [Trademarks and rebranding](TRADEMARKS.md)
+Open-source under `AGPL-3.0-only` (GNU Affero General Public License version 3 only, because network copyleft fits open newsroom infrastructure); commercial licensing for proprietary enterprise deployments is available from ZimnyCreative (see `TRADEMARKS.md`). [License](LICENSE) · [Trademarks and rebranding](TRADEMARKS.md)

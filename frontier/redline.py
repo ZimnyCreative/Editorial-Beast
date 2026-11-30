@@ -684,11 +684,27 @@ def _is_near_copy_of_draft(text: str, draft_norm_sha: str, draft_shingles: froze
     return False
 
 
+_ALT_LINE_SEPARATORS = str.maketrans({ch: " " for ch in "\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"})
+
+
+def _update_fence_state(line: str, in_fence: bool, fence_marker: str) -> tuple[bool, bool, str]:
+    """Track CommonMark-style `` ``` `` / ``~~~`` fences matching the opening marker."""
+    lead = line.lstrip(" \t")
+    if lead.startswith(("```", "~~~")):
+        marker = lead[:3]
+        if not in_fence:
+            return True, True, marker
+        if marker == fence_marker:
+            return True, False, ""
+    return False, in_fence, fence_marker
+
+
 def _join_paragraphs_with_linemap(raw_text: str) -> list[tuple[int, str, list[int], list[int]]]:
     """Join soft-wrapped paragraphs, returning ``(para_idx, joined_text, char_starts, line_nos)``."""
     lines = raw_text.splitlines()
     paragraphs: list[tuple[int, str, list[int], list[int]]] = []
     in_fence = False
+    fence_marker = ""
     para_idx = 0
     buf: list[tuple[int, str]] = []
 
@@ -716,13 +732,13 @@ def _join_paragraphs_with_linemap(raw_text: str) -> list[tuple[int, str, list[in
         buf.clear()
 
     for line_no, line in enumerate(lines, start=1):
-        stripped = line.strip()
-        if stripped.startswith(("```", "~~~")):
+        is_fence, in_fence, fence_marker = _update_fence_state(line, in_fence, fence_marker)
+        if is_fence:
             _flush()
-            in_fence = not in_fence
             continue
         if in_fence:
             continue
+        stripped = line.strip()
         if _FOOTER_HEADING_RE.match(line):
             _flush()
             break
@@ -932,13 +948,14 @@ def detect_meta_narration(raw_text: str) -> list[Finding]:
     """Tier 1C: Flag AI sandbox / harness meta-narration leaks with exact line numbers."""
     findings: list[Finding] = []
     in_fence = False
+    fence_marker = ""
     for line_no, line in enumerate(raw_text.splitlines(), start=1):
-        stripped = line.strip()
-        if stripped.startswith(("```", "~~~")):
-            in_fence = not in_fence
+        is_fence, in_fence, fence_marker = _update_fence_state(line, in_fence, fence_marker)
+        if is_fence:
             continue
         if in_fence:
             continue
+        stripped = line.strip()
         if _FOOTER_HEADING_RE.match(line):
             break
         if stripped.upper().startswith("PRIVATE DRAFT — FOR HUMAN EDITORIAL REVIEW"):
@@ -2071,8 +2088,9 @@ def _sanitize_preserving_raw_fences(raw_text: str, *, strip_invisible: bool = Tr
 
     Splits ``raw_text`` into lines *before* removing invisible characters so odd line endings
     like ``CR + U+200B + LF`` never shift line counts. Tracks CommonMark code fences strictly
-    from raw lines (ignoring a line-1 BOM) and neutralizes any fake fence tokens exposed by
-    sanitization so no downstream detector can be blinded by an invisible-prefixed fence.
+    from raw lines (ignoring a line-1 BOM and using ASCII space/tab indentation only), normalizes
+    non-LF Unicode/control line separators to spaces so every detector agrees 1:1 on line numbers,
+    and neutralizes any fake fence tokens exposed by sanitization.
     """
     raw_lines = raw_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     out: list[str] = []
@@ -2080,22 +2098,16 @@ def _sanitize_preserving_raw_fences(raw_text: str, *, strip_invisible: bool = Tr
     fence_marker = ""
     for idx, raw_line in enumerate(raw_lines):
         probe = raw_line[1:] if idx == 0 and raw_line.startswith("\ufeff") else raw_line
-        raw_stripped = probe.strip()
-        if raw_stripped.startswith(("```", "~~~")):
-            marker = raw_stripped[:3]
-            if not in_fence:
-                in_fence = True
-                fence_marker = marker
-            elif marker == fence_marker:
-                in_fence = False
-                fence_marker = ""
-            out.append(probe)
+        is_fence, in_fence, fence_marker = _update_fence_state(probe, in_fence, fence_marker)
+        if is_fence:
+            out.append(probe.translate(_ALT_LINE_SEPARATORS))
             continue
         if in_fence:
-            out.append(probe)
+            out.append(probe.translate(_ALT_LINE_SEPARATORS))
             continue
         cleaned = _without_format_chars(probe) if strip_invisible else probe
-        if cleaned.strip().startswith(("```", "~~~")):
+        cleaned = cleaned.translate(_ALT_LINE_SEPARATORS)
+        if cleaned.lstrip(" \t").startswith(("```", "~~~")):
             cleaned = cleaned.replace("```", "   ").replace("~~~", "   ")
         out.append(cleaned)
     return "\n".join(out)
@@ -2112,17 +2124,10 @@ def detect_unicode_numeric_hazards(raw_text: str, effective_text: str | None = N
     in_fence = False
     fence_marker = ""
     for line_no, line in enumerate(safe_text.replace("\r\n", "\n").replace("\r", "\n").split("\n"), start=1):
-        stripped = line.strip()
-        if stripped.startswith(("```", "~~~")):
-            marker = stripped[:3]
-            if not in_fence:
-                in_fence = True
-                fence_marker = marker
-            elif marker == fence_marker:
-                in_fence = False
-                fence_marker = ""
+        is_fence, in_fence, fence_marker = _update_fence_state(line, in_fence, fence_marker)
+        if is_fence:
             continue
-        if in_fence or not stripped:
+        if in_fence or not line.strip():
             continue
         for item in lint_unicode_numeric_hazards(line):
             details = item.to_dict()

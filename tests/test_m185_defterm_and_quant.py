@@ -573,6 +573,58 @@ class TestUnicodeNumericHazardGuard(unittest.TestCase):
             self.assertIn("AI_META_NARRATION", blind_kinds, msg=blind_rep)
             self.assertIn("QUOTE_UNSOURCED", blind_kinds, msg=blind_rep)
 
+            # G6-R6 P2-A: U+2028 mid-line fake fence (with and without U+200B) + leading U+2028 fence + line alignment.
+            for fname, prefix in (
+                ("ls_with_zwsp.md", "Intro line.\u2028\u200b```\n"),
+                ("ls_plain.md", "Intro line.\u2028```\n"),
+            ):
+                ls_dp = Path(tmp) / fname
+                ls_dp.write_text(
+                    prefix
+                    + "Delays fell from 40 to 30 while total trips fell from 1,000 to 500 across the network.\n"
+                    + "In this run, I can inspect only the prompt JSON and the token sequence I generate.\n"
+                    + 'The director declared "totally fabricated quote never in the filing" [S001:L1].\n',
+                    encoding="utf-8",
+                )
+                ls_rep = run_redline(ls_dp, receipts_dir=receipts, strict=True, check_arithmetic=True)
+                ls_kinds = {f["kind"] for f in ls_rep["findings"]}
+                self.assertIn("MATH_INVERSION", ls_kinds, msg=ls_rep)
+                self.assertIn("AI_META_NARRATION", ls_kinds, msg=ls_rep)
+                self.assertIn("QUOTE_UNSOURCED", ls_kinds, msg=ls_rep)
+
+            lead_ls_dp = Path(tmp) / "lead_ls.md"
+            lead_ls_dp.write_text("\u2028```\nThroughput hit 10⁶ requests.\n", encoding="utf-8")
+            lead_ls_rep = run_redline(lead_ls_dp, strict=True, check_arithmetic=True)
+            self.assertEqual(
+                {f["line_no"] for f in lead_ls_rep["findings"] if f["kind"] == UNICODE_NUMERIC_HAZARD},
+                {2},
+                msg=lead_ls_rep,
+            )
+
+            # G6-R6 P2-B: mixed fence markers (``` / ~~~ / ```) must close cleanly and not blind following prose.
+            mixed_dp = Path(tmp) / "mixed_fence.md"
+            mixed_dp.write_text(
+                "```\n~~~\n```\n"
+                "Delays fell from 40 to 30 while total trips fell from 1,000 to 500 across the network.\n",
+                encoding="utf-8",
+            )
+            mixed_rep = run_redline(mixed_dp, strict=True, check_arithmetic=True)
+            self.assertIn("MATH_INVERSION", {f["kind"] for f in mixed_rep["findings"]}, msg=mixed_rep)
+
+            # G6-R6 line-number agreement across U+2028 and \x0c separators.
+            for sep_name, sep_char in (("ls", "\u2028"), ("ff", "\x0c")):
+                sep_dp = Path(tmp) / f"sep_{sep_name}.md"
+                sep_dp.write_text(
+                    f"Header{sep_char}subtext.\n"
+                    "Throughput hit 10⁶ requests and in this run, I can inspect only the prompt JSON.\n",
+                    encoding="utf-8",
+                )
+                sep_rep = run_redline(sep_dp, strict=True, check_arithmetic=True)
+                uni_lines = {f["line_no"] for f in sep_rep["findings"] if f["kind"] == UNICODE_NUMERIC_HAZARD}
+                meta_lines = {f["line_no"] for f in sep_rep["findings"] if f["kind"] == "AI_META_NARRATION"}
+                self.assertEqual(uni_lines, {2}, msg=sep_rep)
+                self.assertEqual(meta_lines, {2}, msg=sep_rep)
+
 
 if __name__ == "__main__":
     unittest.main()

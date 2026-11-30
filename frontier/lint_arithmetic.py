@@ -939,10 +939,13 @@ _RATE_SHARED_SUBJ_AND_RE = re.compile(
     r"gained|gaining|added|adding|hiked|hiking|fell|falling|dropped|dropping|declined|declining|"
     r"decreased|decreasing|cut|cutting|slipped|slipping|lost|losing|shed|shedding|up|down|"
     r"was|were|is|are|marked|marking|represented|representing|equaled|equaling|"
-    r"a\b|an\b|by\b|[+\-−]\d)",
+    r"(?:a|an)\s+[+\-−]?\d|by\b|[+\-−]\d)",
     re.I,
 )
-_POWER_AFTER_BOUNDARY_RE = re.compile(r"[,;]|\b(?:and|while|whereas|but)\b", re.I)
+_POWER_AFTER_BOUNDARY_RE = re.compile(
+    r"[,;]|\b(?:and|while|whereas|but|because|since|as|after|before|when|if|although|though)\b",
+    re.I,
+)
 
 
 def _split_rate_clauses(sentence: str) -> list[str]:
@@ -999,13 +1002,13 @@ _RATE_SIGNED_APPOSITIVE_RE = re.compile(
 
 _POWER_ENERGY_TOKEN_RE = re.compile(
     r"(?<![A-Za-z0-9.])(?P<val>" + _QUANT_DEC_RE + r")\s*"
-    r"(?P<unit>(?:kWh|MWh|GWh|TWh|kW|MW|GW|TW|"
-    r"(?i:kilowatt[-\s]+hours?|megawatt[-\s]+hours?|gigawatt[-\s]+hours?|terawatt[-\s]+hours?|"
-    r"kilowatts?|megawatts?|gigawatts?|terawatts?)))\b"
+    r"(?P<unit>(?:kWh|MWh|GWh|TWh|Wh|kW|MW|GW|TW|W|"
+    r"(?i:kilowatt[-\s]+hours?|megawatt[-\s]+hours?|gigawatt[-\s]+hours?|terawatt[-\s]+hours?|watt[-\s]+hours?|"
+    r"kilowatts?|megawatts?|gigawatts?|terawatts?|watts?)))\b"
 )
 _DUAL_POWER_ENERGY_RE = re.compile(
-    r"\b(?:kW|MW|GW|TW)\s*/\s*\d+(?:[.,]\d+)?\s*(?:kWh|MWh|GWh|TWh)\b"
-    r"|\b(?:kWh|MWh|GWh|TWh)\s*/\s*\d+(?:[.,]\d+)?\s*(?:kW|MW|GW|TW)\b"
+    r"\b(?:kW|MW|GW|TW|W)\s*/\s*\d+(?:[.,]\d+)?\s*(?:kWh|MWh|GWh|TWh|Wh)\b"
+    r"|\b(?:kWh|MWh|GWh|TWh|Wh)\s*/\s*\d+(?:[.,]\d+)?\s*(?:kW|MW|GW|TW|W)\b"
 )
 _DURATION_QUALIFIER_RE = re.compile(
     r"\b(?:for\s+\d+(?:\.\d+)?\s+hours?|\d+(?:\.\d+)?[-\s]+hours?\b|per\s+hour\b|average\s+load\b)",
@@ -1293,25 +1296,27 @@ def reconcile_table_value(
         return False, None, QUANT_UNVERIFIABLE
     prose_dec, prose_unit = parse_accounting_decimal(prose_value, field="prose_value")
     headers = detect_table_scale_headers(scale_header_text) if scale_header_text else []
+    cell_raw_clean = cell.raw.strip().rstrip(")").strip()
+    cell_has_explicit_suffix = bool(
+        re.search(r"(?:(?i:thousand|million|billion|trillion|\bk\b)|[MBT])$", cell_raw_clean)
+    )
 
-    if cell.value == prose_dec and (
-        prose_unit == cell.unit or prose_unit == "count" or cell.unit == "count"
-    ):
-        return True, cell.value, "HELD"
-
-    for header in headers:
-        if prose_unit == "$" and cell.unit != "$" and header.currency != "$":
-            continue
-        with _exact_decimal_context(prose_dec, cell.value, header.multiplier):
-            scaled = cell.value * header.multiplier
-        if scaled == prose_dec:
-            return True, scaled, "HELD"
-
-    if headers:
-        with _exact_decimal_context(prose_dec, cell.value, headers[0].multiplier):
-            scaled_default = cell.value * headers[0].multiplier
+    if headers and not cell_has_explicit_suffix and cell.unit in ("count", "$"):
+        governing = headers[-1]
+        if prose_unit == "$" and cell.unit != "$" and governing.currency != "$":
+            scaled_default = cell.value
+        else:
+            with _exact_decimal_context(prose_dec, cell.value, governing.multiplier):
+                scaled_default = cell.value * governing.multiplier
+            if scaled_default == prose_dec:
+                return True, scaled_default, "HELD"
     else:
+        if cell.value == prose_dec and (
+            prose_unit == cell.unit or prose_unit == "count" or cell.unit == "count"
+        ):
+            return True, cell.value, "HELD"
         scaled_default = cell.value
+
     if prose_dec != 0 and scaled_default != 0 and (prose_dec > 0) != (scaled_default > 0):
         return False, scaled_default, "SIGN_FLIP"
     return False, scaled_default, "MAGNITUDE_DRIFT"
@@ -1374,7 +1379,13 @@ def check_rate_delta_units(
         f"{breakdown.delta_bps:+} bps ({breakdown.delta_pp:+} pp, {rel_str} relative)"
     )
 
-    if breakdown.delta_pp != 0 and claimed != 0 and (claimed > 0) != (breakdown.delta_pp > 0):
+    expected_dir_ref = breakdown.relative_pct if unit == "%" else breakdown.delta_pp
+    if (
+        expected_dir_ref is not None
+        and expected_dir_ref != 0
+        and claimed != 0
+        and (claimed > 0) != (expected_dir_ref > 0)
+    ):
         return [
             ArithmeticFinding(
                 code=BPS_PP_RELATIVE_PCT_CONFLATION,

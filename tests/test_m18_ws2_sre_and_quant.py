@@ -958,6 +958,144 @@ class TestQuantG6Regressions(unittest.TestCase):
             [POWER_ENERGY_UNIT_MISMATCH],
         )
 
+    def test_r3_all_eleven_regressions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            # R3 P1 #1: Explicit revision phrase under (in thousands) scales target before comparison
+            rv1 = t / "rv1"
+            rv2 = t / "rv2"
+            rv1.mkdir()
+            rv2.mkdir()
+            (rv1 / "p.md").write_text(
+                "# Table A (in thousands)\n\nManufacturing payrolls gained 31 in October 2026.\n",
+                encoding="utf-8",
+            )
+            (rv2 / "p.md").write_text(
+                "# Table A (in thousands)\n\nManufacturing payrolls were revised from 31 to 31,000 in October 2026.\n",
+                encoding="utf-8",
+            )
+            pd = t / "pd.md"
+            pd.write_text("Manufacturing payrolls gained 31,000 in October 2026 [S001].\n", encoding="utf-8")
+            plock = t / "p.lock"
+            self.assertTrue(run_redline(pd, receipts_dir=rv1, lock_path=plock, strict=True)["ok"])
+            rec = run_recheck(plock, rv2)
+            self.assertFalse(rec["ok"])
+            self.assertEqual(rec["claims"][0]["status"], "MAGNITUDE_DRIFT")
+
+            # R3 P1 #2: Draft sentence mentioning another industry in second clause still catches suppressed zero
+            r_sup = t / "r_sup"
+            r_sup.mkdir()
+            (r_sup / "s.md").write_text(
+                "Alpine County semiconductor employment was (D), while mining employment was 0 in October 2026.\n",
+                encoding="utf-8",
+            )
+            d_sup = t / "d_sup.md"
+            d_sup.write_text(
+                "Alpine County semiconductor employment was 0 jobs while mining employment was weak in October 2026 [S001].\n",
+                encoding="utf-8",
+            )
+            rep_sup = run_redline(d_sup, receipts_dir=r_sup, strict=True)
+            self.assertFalse(rep_sup["ok"])
+            self.assertIn("SUPPRESSED_VALUE_AS_ZERO", [f["kind"] for f in rep_sup["findings"]])
+
+            # R3 P1 #3: Setext headings ('===') reset governing scale headers
+            r_setext = t / "r_setext"
+            r_setext.mkdir()
+            (r_setext / "st.md").write_text(
+                "Cloud ($ in millions)\n"
+                "=====================\n\n"
+                "Cloud segment revenue totaled $31 in Q3 2026.\n\n"
+                "Retail\n"
+                "======\n\n"
+                "Retail segment fee totaled $31 in Q3 2026.\n",
+                encoding="utf-8",
+            )
+            d_setext = t / "d_setext.md"
+            d_setext.write_text("Retail segment fee totaled $31M in Q3 2026 [S001].\n", encoding="utf-8")
+            rep_setext = run_redline(d_setext, receipts_dir=r_setext, strict=True)
+            self.assertFalse(rep_setext["ok"])
+            self.assertIn("NUMERIC_DRIFT", [f["kind"] for f in rep_setext["findings"]])
+
+            # R3 P1 #4: Bare parenthesized integer (42) under ($ in millions) is negative -$42M
+            r_int = t / "r_int"
+            r_int.mkdir()
+            (r_int / "i.md").write_text(
+                "# Income ($ in millions)\n\nRetail division operating income was (42) in Q3 2026.\n",
+                encoding="utf-8",
+            )
+            d_int = t / "d_int.md"
+            d_int.write_text("Retail division operating income was $42M in Q3 2026 [S001].\n", encoding="utf-8")
+            rep_int = run_redline(d_int, receipts_dir=r_int, strict=True)
+            self.assertFalse(rep_int["ok"])
+            self.assertIn("NUMERIC_DRIFT", [f["kind"] for f in rep_int["findings"]])
+            self.assertTrue(rep_int["findings"][0]["details"]["sign_flip"])
+
+            # R3 P1 #5: Padded explicit suffix ($42.5M ) is NOT double-scaled under ($ in millions)
+            r_pad = t / "r_pad"
+            r_pad.mkdir()
+            (r_pad / "pad.md").write_text(
+                "# Income ($ in millions)\n\nRetail division operating income was ($42.5M ) in Q3 2026.\n",
+                encoding="utf-8",
+            )
+            d_pad = t / "d_pad.md"
+            d_pad.write_text("Retail division operating loss was $42.5T in Q3 2026 [S001].\n", encoding="utf-8")
+            rep_pad = run_redline(d_pad, receipts_dir=r_pad, strict=True)
+            self.assertFalse(rep_pad["ok"])
+            self.assertIn("NUMERIC_DRIFT", [f["kind"] for f in rep_pad["findings"]])
+
+            # R3 P1 #6: Non-scaled unit (%) under ($ in millions) still detects NUMERIC_DRIFT
+            r_pct = t / "r_pct"
+            r_pct.mkdir()
+            (r_pct / "pct.md").write_text(
+                "# Summary ($ in millions)\n\nGross margin for Cloud stood at 12% in Q3 2026.\n",
+                encoding="utf-8",
+            )
+            d_pct = t / "d_pct.md"
+            d_pct.write_text("Gross margin for Cloud stood at 22% in Q3 2026 [S001].\n", encoding="utf-8")
+            rep_pct = run_redline(d_pct, receipts_dir=r_pct, strict=True)
+            self.assertFalse(rep_pct["ok"])
+            self.assertIn("NUMERIC_DRIFT", [f["kind"] for f in rep_pct["findings"]])
+
+            # R3 P2 #8: Base W vs Wh caught as UNIT_MISMATCH
+            r_w = t / "r_w"
+            r_w.mkdir()
+            (r_w / "w.md").write_text("The portable battery pack delivered 250 Wh in testing.\n", encoding="utf-8")
+            d_w = t / "d_w.md"
+            d_w.write_text("The portable battery pack delivered 250 W in testing [S001].\n", encoding="utf-8")
+            rep_w = run_redline(d_w, receipts_dir=r_w, strict=True)
+            self.assertFalse(rep_w["ok"])
+            self.assertIn("UNIT_MISMATCH", [f["kind"] for f in rep_w["findings"]])
+
+        # R3 P1 #7: reconcile_table_value does NOT hold raw "$31" under "($ in millions)"
+        ok_raw, val_raw, st_raw = reconcile_table_value("$31", "$31", scale_header_text="Revenue ($ in millions)")
+        self.assertFalse(ok_raw)
+        self.assertEqual(val_raw, Decimal("31000000"))
+        self.assertEqual(st_raw, "MAGNITUDE_DRIFT")
+
+        # R3 P2 #8: Base W vs Wh prose check
+        self.assertEqual(
+            [f.code for f in lint_quant_units("The charger consumed 250 W during the cycle.")],
+            [POWER_ENERGY_UNIT_MISMATCH],
+        )
+
+        # R3 P2 #9: 'and a competing bank' splits cleanly
+        self.assertEqual(
+            lint_quant_units("Default rates moved from 4% to 5%, and a competing bank grew 10%."),
+            [],
+        )
+
+        # R3 P2 #10: causal 'because' clause does not exempt power unit in energy context
+        self.assertEqual(
+            [f.code for f in lint_quant_units("The utility consumed 5 MW because the generator ran for 2 hours.")],
+            [POWER_ENERGY_UNIT_MISMATCH],
+        )
+
+        # R3 P2 #11: Negative baseline -2% -> -1% gives -50% relative change (not direction mismatch)
+        self.assertEqual(
+            check_rate_delta_units(before_pct="-2", after_pct="-1", claimed_change="-50", claimed_unit="%"),
+            [],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

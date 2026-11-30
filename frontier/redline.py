@@ -225,9 +225,9 @@ _PART_WHOLE_CUE_RE = re.compile(
 
 # Numeric extraction: strict left boundary, no quadratic sign-space backtracking, scoped case-insensitive units.
 _UNIT_ALT = (
-    r"(?:%|(?:kWh|MWh|GWh|TWh|kW|MW|GW|TW|"
-    r"(?i:kilowatt[-\s]+hours?|megawatt[-\s]+hours?|gigawatt[-\s]+hours?|terawatt[-\s]+hours?|"
-    r"kilowatts?|megawatts?|gigawatts?|terawatts?|"
+    r"(?:%|(?:kWh|MWh|GWh|TWh|Wh|kW|MW|GW|TW|W|"
+    r"(?i:kilowatt[-\s]+hours?|megawatt[-\s]+hours?|gigawatt[-\s]+hours?|terawatt[-\s]+hours?|watt[-\s]+hours?|"
+    r"kilowatts?|megawatts?|gigawatts?|terawatts?|watts?|"
     r"basis\s+points?|bps|percentage\s+points?|pp|percent|k|thousand|million|billion|trillion|"
     r"days?|hours?|minutes?|weeks?|months?|years?|copies|books|items|readers|accounts|sites|trips|delays|jobs|ms)|M|B|T|m)\b)"
 )
@@ -1546,7 +1546,7 @@ def _find_suppression_token(text: str) -> str | None:
 
 
 def _has_explicit_magnitude_suffix(num: ExtractedNumber) -> bool:
-    raw = num.raw.strip().rstrip(")")
+    raw = num.raw.strip().rstrip(")").strip()
     return bool(_EXPLICIT_MAG_SUFFIX_RE.search(raw))
 
 
@@ -1554,15 +1554,23 @@ _TABLE_SECTION_BOUNDARY_RE = re.compile(
     r"^\s*(?:#{1,6}\s+|(?:table|schedule|exhibit)\s+[A-Za-z0-9]|(?:---+|\*\*\*+|___+)\s*$)",
     re.I,
 )
+_SETEXT_UNDERLINE_RE = re.compile(r"^\s*(?:={2,}|-{2,})\s*$")
 
 
 def _detect_table_boundaries(text: str) -> list[int]:
-    """Return 1-based line numbers where a new section or table starts."""
-    return [
-        line_no
-        for line_no, line in enumerate(text.splitlines(), start=1)
-        if _TABLE_SECTION_BOUNDARY_RE.match(line)
-    ]
+    """Return 1-based line numbers where a new section or table starts (ATX, Setext, Table/Schedule, HR)."""
+    lines = text.splitlines()
+    boundaries: list[int] = []
+    for idx, line in enumerate(lines):
+        line_no = idx + 1
+        if _SETEXT_UNDERLINE_RE.match(line) and idx > 0 and lines[idx - 1].strip():
+            # Setext heading underline: the new section starts at the heading title line above it.
+            if not boundaries or boundaries[-1] != line_no - 1:
+                boundaries.append(line_no - 1)
+        elif _TABLE_SECTION_BOUNDARY_RE.match(line):
+            if not boundaries or boundaries[-1] != line_no:
+                boundaries.append(line_no)
+    return boundaries
 
 
 def _governing_scale_header(
@@ -1584,10 +1592,33 @@ def _governing_scale_header(
     return governing
 
 
+def _is_bare_parenthesized_in_text(sn: ExtractedNumber, text: str) -> bool:
+    """True in O(1) when unsigned ``sn`` is wrapped in parentheses ``( 42 )`` inside ``text``."""
+    if not text or sn.raw.lstrip().startswith(("+", "-", "(")):
+        return False
+    start, end = sn.span
+    if start <= 0 or end >= len(text):
+        return False
+    left_i = start - 1
+    while left_i >= 0 and start - left_i <= 4 and text[left_i] in (" ", "\t"):
+        left_i -= 1
+    right_i = end
+    n_len = len(text)
+    while right_i < n_len and right_i - end <= 4 and text[right_i] in (" ", "\t"):
+        right_i += 1
+    if not (left_i >= 0 and text[left_i] == "(" and right_i < n_len and text[right_i] == ")"):
+        return False
+    if re.match(r"^\)[ \t]{0,4}\d{3}[-.\s]\d{4}\b", text[right_i : min(n_len, right_i + 20)]):
+        return False
+    return True
+
+
 def _apply_governing_table_scale(
     sn: ExtractedNumber,
     target_unit: str,
     header: TableScaleHeader | None,
+    *,
+    source_text: str = "",
 ) -> ExtractedNumber | None:
     """Apply a single governing table scale header to an eligible unscaled table cell."""
     if header is None or _has_explicit_magnitude_suffix(sn):
@@ -1596,7 +1627,10 @@ def _apply_governing_table_scale(
         return None
     if target_unit == "$" and sn.unit != "$" and header.currency != "$":
         return None
-    scaled = sn.value * header.multiplier
+    base_val = sn.value
+    if base_val > 0 and source_text and _is_bare_parenthesized_in_text(sn, source_text):
+        base_val = -base_val
+    scaled = base_val * header.multiplier
     return ExtractedNumber(
         raw=sn.raw,
         value=scaled,
@@ -1787,7 +1821,7 @@ def _check_numeric_alignment(
                 cited_pe_mismatch: list[tuple[float, CorpusSource, VerifiedQuote, ExtractedNumber, set[str]]] = []
                 cited_suppressed: list[tuple[float, CorpusSource, VerifiedQuote, str, set[str]]] = []
                 num_is_pe = normalize_power_energy_unit(num.unit) is not None
-                sent_subject_words = _all_normalized_words(norm_sent)
+                sent_subject_words = _all_normalized_words(_extract_claim_clause(norm_sent, num.span[0]) or norm_sent)
                 for idx, (src, vq) in enumerate(quote_pool):
                     if vq.source_id not in external_cited_ids:
                         continue
@@ -1807,16 +1841,21 @@ def _check_numeric_alignment(
                     for sn in all_src_nums:
                         if num.value == 0 and not _same_subject_series(sent_subject_words, vq_norm_q, sn.span[0]):
                             continue
+                        is_scale_eligible = (
+                            governing_hdr is not None
+                            and not _has_explicit_magnitude_suffix(sn)
+                            and sn.unit in ("count", "$")
+                            and num.unit in ("count", "job", "$")
+                            and not (num.unit == "$" and sn.unit != "$" and governing_hdr.currency != "$")
+                        )
                         scaled_sn = (
-                            _apply_governing_table_scale(sn, num.unit, governing_hdr)
-                            if len(shared) >= 2
+                            _apply_governing_table_scale(sn, num.unit, governing_hdr, source_text=vq_norm_q)
+                            if (is_scale_eligible and len(shared) >= 2)
                             else None
                         )
                         if scaled_sn is not None:
                             src_nums.append(scaled_sn)
-                        elif governing_hdr is None and _units_compatible(sn.unit, num.unit):
-                            src_nums.append(sn)
-                        elif governing_hdr is not None and _has_explicit_magnitude_suffix(sn) and _units_compatible(sn.unit, num.unit):
+                        elif not is_scale_eligible and _units_compatible(sn.unit, num.unit):
                             src_nums.append(sn)
                     exact_hits = [
                         sn for sn in src_nums
@@ -2026,8 +2065,11 @@ def _check_numeric_alignment(
             prev_verified_nums = same_para_prev_verified + verified_operand_pool
             continue
 
-        sent_subject_words_uncited = _all_normalized_words(_normalize_quotes(sent.text))
+        norm_sent_uncited = _normalize_quotes(sent.text)
         for num in nums:
+            sent_subject_words_uncited = _all_normalized_words(
+                _extract_claim_clause(norm_sent_uncited, num.span[0]) or norm_sent_uncited
+            )
             # Uncited sentence: preserve strict top-BM25-quote-only check so lower-ranked coincidences cannot mask conflicts.
             if not ranked_indices or scores[ranked_indices[0]] <= 0.0:
                 continue
@@ -2056,10 +2098,21 @@ def _check_numeric_alignment(
                 for sn in docs_filtered_nums[idx]:
                     if num.value == 0 and not _same_subject_series(sent_subject_words_uncited, vq_norm_q, sn.span[0]):
                         continue
-                    scaled_sn = _apply_governing_table_scale(sn, num.unit, governing_hdr)
+                    is_scale_eligible = (
+                        governing_hdr is not None
+                        and not _has_explicit_magnitude_suffix(sn)
+                        and sn.unit in ("count", "$")
+                        and num.unit in ("count", "job", "$")
+                        and not (num.unit == "$" and sn.unit != "$" and governing_hdr.currency != "$")
+                    )
+                    scaled_sn = (
+                        _apply_governing_table_scale(sn, num.unit, governing_hdr, source_text=vq_norm_q)
+                        if is_scale_eligible
+                        else None
+                    )
                     if scaled_sn is not None:
                         src_nums.append(scaled_sn)
-                    elif sn.unit == num.unit:
+                    elif not is_scale_eligible and sn.unit == num.unit:
                         src_nums.append(sn)
                 if num_is_pe:
                     for sn in docs_filtered_nums[idx]:
@@ -3859,7 +3912,10 @@ def _strip_stat_method_phrases(text: str) -> str:
 
 
 def _extract_revision_targets_with_spans(
-    text: str, unit: str,
+    text: str,
+    unit: str,
+    *,
+    governing_hdr: TableScaleHeader | None = None,
 ) -> tuple[str, list[tuple[Decimal, Decimal, tuple[int, int], tuple[int, int]]]]:
     """Extract ``(old_val, new_val, full_match_span, new_span)`` from revision phrases in ``norm``."""
     out: list[tuple[Decimal, Decimal, tuple[int, int], tuple[int, int]]] = []
@@ -3870,15 +3926,24 @@ def _extract_revision_targets_with_spans(
             new_nums = extract_numbers(m.group("new"))
             if not old_nums or not new_nums:
                 continue
-            ou, nu = old_nums[0].unit, new_nums[0].unit
+            old_n = old_nums[0]
+            new_n = new_nums[0]
+            if governing_hdr is not None:
+                scaled_old = _apply_governing_table_scale(old_n, unit, governing_hdr, source_text=m.group("old"))
+                scaled_new = _apply_governing_table_scale(new_n, unit, governing_hdr, source_text=m.group("new"))
+                if scaled_old is not None:
+                    old_n = scaled_old
+                if scaled_new is not None:
+                    new_n = scaled_new
+            ou, nu = old_n.unit, new_n.unit
             eff_ou = nu if ou == "count" and nu != "count" else ou
             eff_nu = ou if nu == "count" and ou != "count" else nu
             new_start = m.start("new") + new_nums[0].span[0]
             new_end = m.start("new") + new_nums[0].span[1]
             if eff_ou == unit and eff_nu == unit:
-                out.append((old_nums[0].value, new_nums[0].value, m.span(), (new_start, new_end)))
+                out.append((old_n.value, new_n.value, m.span(), (new_start, new_end)))
             elif unit not in ("%", "$") and ou == "count" and nu == "count":
-                out.append((old_nums[0].value, new_nums[0].value, m.span(), (new_start, new_end)))
+                out.append((old_n.value, new_n.value, m.span(), (new_start, new_end)))
     return norm, out
 
 
@@ -4846,7 +4911,14 @@ def run_recheck(
                         is_verbatim_locked = bool(
                             locked_src_q_toks and _is_contiguous_subseq(locked_src_q_toks, _quote_tokens(vq.text))
                         )
-                        rev_text, rev_pairs = _extract_revision_targets_with_spans(vq.text, old_unit)
+                        governing_hdr = _governing_scale_header(
+                            recheck_scale_headers.get(src.source_id, []),
+                            vq.line_start,
+                            recheck_table_boundaries.get(src.source_id, []),
+                        )
+                        rev_text, rev_pairs = _extract_revision_targets_with_spans(
+                            vq.text, old_unit, governing_hdr=governing_hdr
+                        )
                         vq_pieces = _scope_pieces(vq_norm)
                         rev_pieces = _scope_pieces(rev_text)
                         in_scope_rev_clauses = {
@@ -4928,14 +5000,11 @@ def run_recheck(
                             and not _is_negated_or_hypothetical(vq_norm, sn.span[0])
                             and _same_subject_series(locked_scope_words, vq_norm, sn.span[0])
                         ]
-                        governing_hdr = _governing_scale_header(
-                            recheck_scale_headers.get(src.source_id, []),
-                            vq.line_start,
-                            recheck_table_boundaries.get(src.source_id, []),
-                        )
                         src_nums: list[ExtractedNumber] = []
                         for sn in in_scope_passage_nums:
-                            scaled_sn = _apply_governing_table_scale(sn, old_unit, governing_hdr)
+                            scaled_sn = _apply_governing_table_scale(
+                                sn, old_unit, governing_hdr, source_text=vq_norm
+                            )
                             if scaled_sn is not None:
                                 src_nums.append(scaled_sn)
                             elif sn.unit == old_unit:

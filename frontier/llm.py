@@ -537,18 +537,41 @@ class _Cancellation:
                 raise OSError("Request was cancelled")
             self._socket = sock
 
+    def _resolve_addresses(self, address, fallback: float | None):
+        rem = self.remaining_timeout(fallback)
+        if self._deadline is None:
+            return socket.getaddrinfo(*address, type=socket.SOCK_STREAM)
+        # Bound DNS resolution to the remaining monotonic wall-clock budget.
+        resolved_q: Queue = Queue(maxsize=1)
+
+        def _lookup():
+            try:
+                resolved_q.put((True, socket.getaddrinfo(*address, type=socket.SOCK_STREAM)))
+            except BaseException as exc:
+                resolved_q.put((False, exc))
+
+        t = threading.Thread(target=_lookup, name="frontier-dns-lookup", daemon=True)
+        t.start()
+        try:
+            ok, value = resolved_q.get(timeout=rem)
+        except Empty:
+            raise TimeoutError("DNS resolution exceeded monotonic wall-clock deadline") from None
+        self.remaining_timeout()
+        if not ok:
+            raise value
+        return value
+
     def connect(self, address, timeout, source_address):
         if isinstance(timeout, (int, float)) and timeout > 0:
             self.set_deadline(time.monotonic() + float(timeout))
+        fallback = timeout if isinstance(timeout, (int, float)) else None
         # Fail fast pre-connect if deadline is already exhausted before DNS/TCP.
-        self.remaining_timeout(timeout if isinstance(timeout, (int, float)) else None)
+        self.remaining_timeout(fallback)
         last_error = None
-        for family, sock_type, proto, _, target in socket.getaddrinfo(
-            *address, type=socket.SOCK_STREAM,
-        ):
+        for family, sock_type, proto, _, target in self._resolve_addresses(address, fallback):
             if self.cancelled:
                 raise OSError("Request was cancelled")
-            rem = self.remaining_timeout(timeout if isinstance(timeout, (int, float)) else None)
+            rem = self.remaining_timeout(fallback)
             sock = socket.socket(family, sock_type, proto)
             try:
                 self.attach(sock)
@@ -711,6 +734,8 @@ def _read_response_bounded(
         cancellation.apply_deadline()
         want = min(65536, max_bytes + 1 - total)
         chunk = read_chunk(want)
+        # Re-check wall-clock budget after EVERY read (including delayed EOF).
+        cancellation.remaining_timeout()
         if not chunk:
             break
         chunks.append(chunk)
@@ -719,6 +744,7 @@ def _read_response_bounded(
             raise error_cls(size_error)
     if cancellation.cancelled:
         raise OSError("Request was cancelled")
+    cancellation.remaining_timeout()
     return b"".join(chunks)
 
 
@@ -733,6 +759,8 @@ def _urllib_transport(url: str, body: bytes, headers: dict, timeout: float,
     request = Request(url, data=body, headers=headers, method="POST")
     try:
         with opener.open(request, timeout=effective_timeout) as response:
+            # Verify HTTP status/header read finished within the monotonic deadline.
+            cancellation.apply_deadline()
             body = _read_response_bounded(
                 response,
                 _MAX_RESPONSE_BYTES,
@@ -741,6 +769,7 @@ def _urllib_transport(url: str, body: bytes, headers: dict, timeout: float,
                 error_cls=GeminiApiError,
             )
     except HTTPError as error:
+        cancellation.remaining_timeout()
         metadata = None
         with error:
             if error.code in _UNBILLED_REJECT_STATUS:
@@ -1544,6 +1573,7 @@ class OpenAICompatibleBackend(LLMBackend):
                     cancellation.check_before_dispatch()
                     rem = cancellation.remaining_timeout(self.config.step_timeout_sec)
                     with opener.open(http_req, timeout=rem) as response:
+                        cancellation.apply_deadline()
                         raw = _read_response_bounded(
                             response,
                             _MAX_RESPONSE_BYTES,

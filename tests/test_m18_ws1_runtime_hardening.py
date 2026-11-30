@@ -543,6 +543,205 @@ class CsvBinaryReconcileAndExitCodeTests(unittest.TestCase):
         self.assertEqual(code, 130)
         self.assertIn("operator stop", err)
 
+        # 2: invalid flag combinations (e.g. --backend replay without --replay-file).
+        code, _, err = _run_cli(["run", "--backend", "replay"])
+        self.assertEqual(code, 2)
+        self.assertIn("--replay-file", err)
+
+        # Lazy subcommand --help exits 0 cleanly even when module is not yet present.
+        for cmd, mod_name in (
+            ("proof", "frontier.proof"),
+            ("verify", "frontier.tamper_verify"),
+            ("redteam", "frontier.redteam"),
+        ):
+            with mock.patch.dict(sys.modules, {mod_name: None}):
+                code_h, out_h, err_h = _run_cli([cmd, "--help"])
+            self.assertEqual((code_h, err_h), (0, ""))
+            self.assertIn(cmd, out_h)
+
+    def test_g6_r1_regressions_warrant_lift_feed_lookup_git_binary_dns_and_orphan_pg(self) -> None:
+        # (1) + (2): Missing timed-out supplement cannot lift warrant; feed lookup TimeoutError fails closed at exit 4.
+        with tempfile.TemporaryDirectory(prefix="eb-ws1-g6r1-") as tmp:
+            root = Path(tmp)
+            receipts = root / "receipts"
+            receipts.mkdir()
+            (receipts / "01_filing.txt").write_text(
+                "Published: 2026-10-01T12:00:00Z\n"
+                "The agency reported 420 inspected sites across 14 districts in October.\n",
+                encoding="utf-8",
+            )
+            draft = root / "draft.md"
+            draft.write_text(
+                "The agency reported 420 inspected sites across 14 districts in October [S001].\n",
+                encoding="utf-8",
+            )
+            lock_path = root / "draft.claims.lock"
+            state_dir = root / "state"
+            run_redline(draft, receipts_dir=receipts, lock_path=lock_path, killswitch=KillSwitch(state_dir, root))
+
+            feed = root / "feed"
+            feed.mkdir()
+            (feed / "01_filing.txt").write_text(
+                "Published: 2026-10-01T12:00:00Z\n"
+                "The agency reported 420 inspected sites across 14 districts in October.\n",
+                encoding="utf-8",
+            )
+            out_report = root / "reconcile.json"
+            warrant_out = root / "warrant.json"
+
+            # Baseline HELD at exit 0.
+            code0, out0, _ = _run_cli([
+                "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                "--out", str(out_report), "--warrant-out", str(warrant_out),
+                "--state-dir", str(state_dir), "--json",
+            ])
+            self.assertEqual(code0, 0)
+            self.assertEqual(json.loads(out0)["disposition"], "HELD")
+
+            # Feed lookup timeout at _input_dir must exit 4, emit warrant, and replace saved HELD report!
+            real_input_dir = reconcile_mod._input_dir
+
+            def _timeout_feed_lookup(path, label):
+                if label == "feed":
+                    raise TimeoutError("feed lookup timed out")
+                return real_input_dir(path, label)
+
+            with mock.patch.object(reconcile_mod, "_input_dir", side_effect=_timeout_feed_lookup):
+                code_lu, out_lu, err_lu = _run_cli([
+                    "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                    "--out", str(out_report), "--warrant-out", str(warrant_out),
+                    "--state-dir", str(state_dir), "--json",
+                ])
+            self.assertEqual(code_lu, 4, err_lu)
+            self.assertEqual(json.loads(out_lu)["disposition"], "UNDER_REVIEW")
+            self.assertTrue(warrant_out.is_file())
+            self.assertEqual(json.loads(out_report.read_text(encoding="utf-8"))["disposition"], "UNDER_REVIEW")
+
+            # Recover cleanly -> lifts "*" blocker.
+            code_rec, out_rec, _ = _run_cli([
+                "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                "--out", str(out_report), "--warrant-out", str(warrant_out),
+                "--state-dir", str(state_dir), "--json",
+            ])
+            self.assertEqual(code_rec, 0)
+            self.assertTrue(json.loads(out_rec)["warrant_lifted"])
+
+            # Timed-out supplement creates file-specific blocker; deleting it must NOT lift the warrant!
+            supp = feed / "02_slow_supplement.txt"
+            supp.write_text("Published: 2026-10-02T00:00:00Z\nSupplement.\n", encoding="utf-8")
+            real_open = reconcile_mod.open_regular_at
+
+            def _timeout_supp(parent_fd, name, flags, *args, **kwargs):
+                if name == "02_slow_supplement.txt":
+                    raise TimeoutError("supplement read timed out")
+                return real_open(parent_fd, name, flags, *args, **kwargs)
+
+            with mock.patch.object(reconcile_mod, "open_regular_at", side_effect=_timeout_supp):
+                code_s, _, _ = _run_cli([
+                    "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                    "--warrant-out", str(warrant_out), "--state-dir", str(state_dir), "--json",
+                ])
+            self.assertEqual(code_s, 4)
+
+            supp.unlink()
+            code_del, out_del, _ = _run_cli([
+                "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                "--warrant-out", str(warrant_out), "--state-dir", str(state_dir), "--json",
+            ])
+            self.assertEqual(code_del, 4, "Warrant must stay active when timed-out supplement is missing")
+            self.assertFalse(json.loads(out_del)["warrant_lifted"])
+
+            # Restoring and cleanly reading the supplement lifts the warrant.
+            supp.write_text("Published: 2026-10-02T00:00:00Z\nSupplement.\n", encoding="utf-8")
+            code_restored, out_restored, _ = _run_cli([
+                "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                "--warrant-out", str(warrant_out), "--state-dir", str(state_dir), "--json",
+            ])
+            self.assertEqual(code_restored, 0)
+            self.assertTrue(json.loads(out_restored)["warrant_lifted"])
+
+            # (3) diff --git refuses disguised %PDF- blobs with exit 2.
+            repo = root / "gitrepo"
+            repo.mkdir()
+            env = {
+                **os.environ,
+                "GIT_AUTHOR_NAME": "Test",
+                "GIT_AUTHOR_EMAIL": "t@example.com",
+                "GIT_COMMITTER_NAME": "Test",
+                "GIT_COMMITTER_EMAIL": "t@example.com",
+            }
+            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=env)
+            (repo / "notes.txt").write_bytes(b"%PDF-1.7\nv1\n")
+            subprocess.run(["git", "-C", str(repo), "add", "notes.txt"], check=True, env=env)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "v1"], check=True, env=env)
+            (repo / "notes.txt").write_bytes(b"%PDF-1.7\nv2\n")
+            subprocess.run(["git", "-C", str(repo), "add", "notes.txt"], check=True, env=env)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "v2"], check=True, env=env)
+            code_g, out_g, err_g = _run_cli([
+                "diff", "--git", "HEAD~1..HEAD", "notes.txt", "--repo", str(repo),
+                "--state-dir", str(state_dir),
+            ])
+            self.assertEqual(code_g, 2)
+            self.assertEqual(out_g, "")
+            self.assertIn("pdftotext", err_g)
+
+            # (4) Delayed DNS resolver bounded by monotonic deadline & delayed EOF rejected past deadline.
+            def _slow_dns(*_args, **_kwargs):
+                time.sleep(0.25)
+                return []
+
+            cancel_dns = _Cancellation(deadline=time.monotonic() + 0.04)
+            t0 = time.monotonic()
+            with mock.patch("frontier.llm.socket.getaddrinfo", side_effect=_slow_dns):
+                with self.assertRaises(TimeoutError):
+                    cancel_dns.connect(("example.invalid", 443), 5.0, None)
+            self.assertLess(time.monotonic() - t0, 0.2)
+
+            class _DelayedEofResp:
+                def __init__(self):
+                    self.calls = 0
+
+                def read1(self, _n):
+                    self.calls += 1
+                    if self.calls == 1:
+                        return b"{}"
+                    time.sleep(0.06)
+                    return b""
+
+            from frontier.llm import _read_response_bounded
+
+            cancel_eof = _Cancellation(deadline=time.monotonic() + 0.03)
+            with self.assertRaises(TimeoutError):
+                _read_response_bounded(_DelayedEofResp(), 1024, cancel_eof, size_error="too big")
+
+            # (5) _kill_process_group kills surviving grandchild even after leader exits!
+            pid_file = root / "orphan_grandchild.pid"
+            leader_script = (
+                "import subprocess, sys; "
+                "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+                f"open({str(pid_file)!r}, 'w').write(str(p.pid))"
+            )
+            leader = subprocess.Popen(
+                [sys.executable, "-c", leader_script],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            leader.wait(timeout=5)
+            self.assertIsNotNone(leader.poll())
+            gc_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            cli_mod._kill_process_group(leader)
+            gone = False
+            for _ in range(40):
+                try:
+                    os.kill(gc_pid, 0)
+                except ProcessLookupError:
+                    gone = True
+                    break
+                time.sleep(0.02)
+            self.assertTrue(gone, f"Orphan grandchild PID {gc_pid} survived after leader exit")
+
 
 if __name__ == "__main__":
     unittest.main()

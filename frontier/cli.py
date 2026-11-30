@@ -132,6 +132,10 @@ _DECISION_CORRECTION_TITLE = "REVISIT DECISION — Editor&rsquo;s Correction &am
 EXIT_CLI_USAGE = 2
 EXIT_INTERNAL_ERROR = 70
 
+
+class CliUsageError(ValueError):
+    """Invalid CLI option combination or usage error that maps to exit code 2."""
+
 _LAZY_SUBCOMMANDS = {
     "proof": (
         "frontier.proof",
@@ -226,6 +230,12 @@ def _dispatch_lazy_subcommand(command: str, sub_argv: list[str]) -> int:
         mod = importlib.import_module(module_name)
     except ModuleNotFoundError as exc:
         if exc.name in {module_name, module_name.split(".", 1)[0]}:
+            if any(tok in {"-h", "--help"} for tok in sub_argv):
+                try:
+                    _parser().parse_args([command, "--help"])
+                except SystemExit as help_exit:
+                    return int(help_exit.code) if isinstance(help_exit.code, int) else 0
+                return 0
             print(
                 f"frontier: subcommand '{command}' requires '{module_name}' (not installed in this build).",
                 file=sys.stderr,
@@ -712,7 +722,7 @@ def _run(args):
     )
     if not explicit_backend:
         if args.replay_file is not None:
-            raise ValueError("Use --replay-file with --backend replay")
+            raise CliUsageError("Use --replay-file with --backend replay")
         has_creds = _has_live_llm_credentials(env_values)
         reason = (
             f"no --backend specified for `frontier {args.command}` "
@@ -752,7 +762,7 @@ def _run(args):
             file=sys.stderr,
         )
     if args.command == "ask" and not (args.headline or "").strip():
-        raise ValueError("frontier ask requires a non-empty working headline")
+        raise CliUsageError("frontier ask requires a non-empty working headline")
     raw_queries = tuple(q.strip() for q in (args.search_queries or ()) if q and q.strip())
     if config.search_backend != "local":
         try:
@@ -778,9 +788,9 @@ def _run(args):
         UserQuery(text=q, include_domains=search_include_domains) for q in raw_queries
     )
     if (config.backend == "replay") != (args.replay_file is not None):
-        raise ValueError("Use --replay-file with --backend replay")
+        raise CliUsageError("Use --replay-file with --backend replay")
     if args.record_file is not None and config.backend != "gemini-api":
-        raise ValueError("--record-file requires --backend gemini-api")
+        raise CliUsageError("--record-file requires --backend gemini-api")
     corpus_target = (
         args.corpus
         if args.corpus is not None
@@ -1436,22 +1446,22 @@ def _validate_git_diff_request(git_range: str, git_file: str) -> tuple[str, str]
 
 
 def _kill_process_group(proc: subprocess.Popen) -> None:
-    """Terminate an entire child session via os.killpg so no orphaned grandchildren survive."""
-    if proc.poll() is not None:
-        return
+    """Terminate the entire child process group via os.killpg, even if the leader already exited."""
     try:
         os.killpg(proc.pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
     except OSError:
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+    if proc.poll() is None:
         try:
-            proc.kill()
-        except OSError:
+            proc.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
             pass
-    try:
-        proc.wait(timeout=2.0)
-    except subprocess.TimeoutExpired:
-        pass
 
 
 def _git_object_query(repo_dir: Path, flag: str, rev: str, git_file: str, op_kill: KillSwitch) -> str:
@@ -1565,9 +1575,17 @@ def _run_git_diff(args, op_kill: KillSwitch) -> dict:
             repo_dir = assert_non_symlink_dir(args.repo if args.repo is not None else Path.cwd())
             if not repo_dir.is_dir():
                 raise ValueError(f"--repo is not a directory: {repo_dir}")
-            _check_git_blob_bounds(repo_dir, old_rev, args.git_file, op_kill)
-            _check_git_blob_bounds(repo_dir, new_rev, args.git_file, op_kill)
+            before_bytes = _git_blob(repo_dir, old_rev, args.git_file, op_kill)
+            after_bytes = _git_blob(repo_dir, new_rev, args.git_file, op_kill)
+            check_not_binary(before_bytes, args.git_file)
+            check_not_binary(after_bytes, args.git_file)
             return native(repo_dir, args.git_range, args.git_file, **kwargs)
+        repo_dir = assert_non_symlink_dir(args.repo if args.repo is not None else Path.cwd())
+        if repo_dir.is_dir():
+            before_bytes = _git_blob(repo_dir, old_rev, args.git_file, op_kill)
+            after_bytes = _git_blob(repo_dir, new_rev, args.git_file, op_kill)
+            check_not_binary(before_bytes, args.git_file)
+            check_not_binary(after_bytes, args.git_file)
         if args.repo is not None:
             repo_key = next((name for name in ("repo_dir", "repo_path", "repo") if name in params), None)
             if repo_key is None:
@@ -1580,6 +1598,8 @@ def _run_git_diff(args, op_kill: KillSwitch) -> dict:
         raise ValueError(f"--repo is not a directory: {repo_dir}")
     before_bytes = _git_blob(repo_dir, old_rev, args.git_file, op_kill)
     after_bytes = _git_blob(repo_dir, new_rev, args.git_file, op_kill)
+    check_not_binary(before_bytes, args.git_file)
+    check_not_binary(after_bytes, args.git_file)
     name = Path(args.git_file).name
     with tempfile.TemporaryDirectory(prefix="frontier-git-diff-") as tmp:
         stage = resolve_trusted_root(Path(tmp))
@@ -2096,7 +2116,7 @@ def main(argv=None) -> int:
         except BudgetExceededError as error:
             print(f"frontier: {_safe_text(error)}", file=sys.stderr)
             return 42
-        except BinaryDocumentError as error:
+        except (BinaryDocumentError, CliUsageError) as error:
             print(f"frontier: {_safe_text(error)}", file=sys.stderr)
             return EXIT_CLI_USAGE
         except (OSError, RuntimeError, ValueError, RecursionError) as error:
@@ -2297,7 +2317,7 @@ def main(argv=None) -> int:
     except BudgetExceededError as error:
         print(f"frontier: {_safe_text(error)}", file=sys.stderr)
         return 42
-    except BinaryDocumentError as error:
+    except (BinaryDocumentError, CliUsageError) as error:
         print(f"frontier: {_safe_text(error)}", file=sys.stderr)
         return EXIT_CLI_USAGE
     except (OSError, RuntimeError, ValueError, RecursionError) as error:

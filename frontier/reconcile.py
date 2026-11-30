@@ -29,6 +29,7 @@ Typed evidence comes from the airlock-admitted intake snapshot or from files the
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import inspect
 import json
@@ -1231,6 +1232,7 @@ def _prior_blocker_resolved(
     lock_draft_sha256: str = "",
     superseding_draft_sha256: str = "",
     feed_intake_failed: bool = False,
+    checked_feed_rels: set[str] | frozenset[str] = frozenset(),
 ) -> bool:
     """Whether this run positively resolved one blocker of an active warrant. Absence of a check never does."""
     kind, blocker_id = blocker["kind"], blocker["id"]
@@ -1281,6 +1283,11 @@ def _prior_blocker_resolved(
         return defective_sha != lock_draft_sha256 or superseding_draft_sha256 == lock_draft_sha256
     if kind == "feed_intake_error":
         if feed_intake_failed:
+            return False
+        if blocker_id == "*":
+            if not checked_feed_rels:
+                return False
+        elif blocker_id not in checked_feed_rels:
             return False
         return all(
             row_dispositions.get(cid) in ("HELD", "REVISED", "SPIKED")
@@ -2058,7 +2065,18 @@ def run_reconcile(
 
     # --- Inputs and outputs are all validated before any work or write ---
     resolved_lock = _input_file(lock_path, "claims lock")
-    resolved_feed = _input_dir(feed_dir, "feed")
+    feed_lookup_error = ""
+    try:
+        resolved_feed = _input_dir(feed_dir, "feed")
+    except TimeoutError as exc:
+        feed_lookup_error = f"feed_lookup_error: {redact_secrets(str(exc) or type(exc).__name__)}"
+        resolved_feed = Path(feed_dir).absolute()
+    except OSError as exc:
+        if exc.errno in {errno.ETIMEDOUT, errno.EIO, errno.ESTALE, errno.EHOSTUNREACH, errno.ENETUNREACH}:
+            feed_lookup_error = f"feed_lookup_error: {redact_secrets(str(exc) or type(exc).__name__)}"
+            resolved_feed = Path(feed_dir).absolute()
+        else:
+            raise
     resolved_memory = _input_dir(memory_dir, "memory") if memory_dir is not None else None
     resolved_challenge = _input_dir(challenge_dir, "challenge") if challenge_dir is not None else None
     if resolved_challenge is not None and (
@@ -2081,9 +2099,18 @@ def run_reconcile(
         raise ValueError("Evidence JSON requires a falsifier spec")
 
     # The manifest beside the feed vouches for filings, so no output may replace it or create one.
-    parent_manifest = resolved_feed.parent / _MANIFEST_NAME if resolved_feed.parent != resolved_feed else None
-    input_dirs = tuple(path for path in (resolved_feed, resolved_challenge) if path is not None)
-    if resolved_evidence is not None and any(resolved_evidence.is_relative_to(root) for root in input_dirs):
+    parent_manifest = (
+        resolved_feed.parent / _MANIFEST_NAME
+        if (not feed_lookup_error and resolved_feed.parent != resolved_feed)
+        else None
+    )
+    input_dirs = tuple(
+        path for path in (None if feed_lookup_error else resolved_feed, resolved_challenge) if path is not None
+    )
+    if resolved_evidence is not None and (
+        resolved_evidence.is_relative_to(resolved_feed)
+        or any(resolved_evidence.is_relative_to(root) for root in input_dirs)
+    ):
         raise ValueError("Evidence JSON must be kept outside the untrusted feed and challenge directories")
     input_files = tuple(
         path for path in (
@@ -2135,7 +2162,10 @@ def run_reconcile(
     }
 
     def safe_output(path: Path) -> Path:
-        return _assert_safe_output_path(path, **guards)
+        safe = _assert_safe_output_path(path, **guards)
+        if feed_lookup_error and (safe == resolved_feed or safe.is_relative_to(resolved_feed)):
+            raise ValueError(f"Output path ({safe}) must not lie inside feed dir ({resolved_feed})")
+        return safe
 
     # Both hash-chained logs and their sidecars are claimed before any other output is considered.
     audit_path = _reserve_log_paths(audit_target, **guards)
@@ -2289,25 +2319,43 @@ def run_reconcile(
         "prior_warrant_active": prior_warrant_active,
     })
 
-    feed_intake_error = ""
+    feed_intake_error = feed_lookup_error
     with tempfile.TemporaryDirectory(prefix="frontier-reconcile-intake-") as tmp:
         private_root = resolve_trusted_root(Path(tmp))
         # The live feed is read exactly once. The watchdog and the recheck both see these bytes.
         assert_alive("watchdog")
-        try:
-            feed_files, feed_skipped = _collect_files(resolved_feed, "feed", assert_alive)
-        except (TimeoutError, OSError) as exc:
-            feed_intake_error = f"feed_intake_error: {redact_secrets(str(exc) or type(exc).__name__)}"
+        if feed_lookup_error:
             feed_files, feed_skipped = [], []
             audit.append("reconcile", "feed_intake_failed", "reconcile", {
-                "error_type": type(exc).__name__,
-                "detail": feed_intake_error,
+                "error_type": "TimeoutError",
+                "detail": feed_lookup_error,
             })
+        else:
+            try:
+                feed_files, feed_skipped = _collect_files(resolved_feed, "feed", assert_alive)
+            except (TimeoutError, OSError) as exc:
+                feed_intake_error = f"feed_intake_error: {redact_secrets(str(exc) or type(exc).__name__)}"
+                feed_files, feed_skipped = [], []
+                audit.append("reconcile", "feed_intake_failed", "reconcile", {
+                    "error_type": type(exc).__name__,
+                    "detail": feed_intake_error,
+                })
         # Part of the same snapshot: the source manifests are captured here, once, for both typed engines.
         needs_manifest = commitment is not None or (spec is not None and resolved_evidence is None)
-        captured_manifests = (
-            _load_source_manifests(resolved_feed, feed_files, feed_skipped) if needs_manifest else None
-        )
+        if not needs_manifest:
+            captured_manifests = None
+        elif feed_intake_error:
+            captured_manifests = _CapturedManifests(False, False, MappingProxyType({}), True)
+        else:
+            try:
+                captured_manifests = _load_source_manifests(resolved_feed, feed_files, feed_skipped)
+            except (TimeoutError, OSError) as exc:
+                feed_intake_error = f"feed_manifest_error: {redact_secrets(str(exc) or type(exc).__name__)}"
+                captured_manifests = _CapturedManifests(False, False, MappingProxyType({}), True)
+                audit.append("reconcile", "feed_intake_failed", "reconcile", {
+                    "error_type": type(exc).__name__,
+                    "detail": feed_intake_error,
+                })
         skipped_rels = [entry.removeprefix("feed:") for entry in feed_skipped]
         stage_feed_dir = private_root / "feed"
         stage_feed_dir.mkdir(mode=0o700)
@@ -2580,10 +2628,17 @@ def run_reconcile(
         }
         for row in unresolved
     ]
-    if feed_intake_failed:
+    checked_feed_rels = {item["rel_path"] for item in feed_files}
+    if feed_intake_error:
         current_blockers.append({
             "kind": "feed_intake_error",
-            "id": "feed_intake",
+            "id": "*",
+            "claim_ids": list(locked_ids),
+        })
+    for rel_path in skipped_rels:
+        current_blockers.append({
+            "kind": "feed_intake_error",
+            "id": rel_path,
             "claim_ids": list(locked_ids),
         })
     current_blockers += [
@@ -2706,6 +2761,7 @@ def run_reconcile(
                     lock_draft_sha256=lock_data["draft_sha256"],
                     superseding_draft_sha256=superseding_draft_sha256,
                     feed_intake_failed=feed_intake_failed,
+                    checked_feed_rels=checked_feed_rels,
                 )
                 if resolved:
                     resolved_now.append(_compact_resolved_blocker(blocker, intake_started_utc))

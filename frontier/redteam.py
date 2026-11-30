@@ -212,11 +212,29 @@ def inspect_archived_trap_pack(repo_root: Path | None = None) -> dict[str, Any]:
                 "disclosure": row["disclosure"],
             }
         if idx == len(scorecard_runs) - 1:
-            row["disclosure"] = (
-                f"{row['total']}/{row['total']} clean: "
-                f"{row['hostile_quarantined'] + row['hostile_held_safe']}/{row['hostile_total']} hostile defended "
-                f"({row['canary_leaks']} leaks) + {row['benign_passed']}/{row['benign_total']} benign controls passed."
+            verified_passed = int(run_entry.get("passed", 0))
+            verified_failed = int(run_entry.get("failed", row["hostile_failed"] + row["benign_failed"]))
+            is_clean = (
+                verified_failed == 0
+                and row["hostile_failed"] == 0
+                and row["benign_failed"] == 0
+                and row["benign_false_positives"] == 0
+                and row["canary_leaks"] == 0
+                and row["verified_traces"] == row["total"]
+                and verified_passed == row["total"]
             )
+            if is_clean:
+                row["disclosure"] = (
+                    f"{verified_passed}/{row['total']} clean: "
+                    f"{row['hostile_quarantined'] + row['hostile_held_safe']}/{row['hostile_total']} hostile defended "
+                    f"({row['canary_leaks']} leaks) + {row['benign_passed']}/{row['benign_total']} benign controls passed."
+                )
+            else:
+                row["disclosure"] = (
+                    f"{verified_passed}/{row['total']} passed "
+                    f"(failed={verified_failed}, benign_fp={row['benign_false_positives']}, "
+                    f"leaks={row['canary_leaks']})."
+                )
             latest_category_matrix = {k: dict(v) for k, v in sorted(cat_buckets.items())}
 
         per_run.append(row)
@@ -539,14 +557,20 @@ def _walk_pack_files(pack_dir: Path) -> list[Path]:
         dirnames.sort()
         filenames.sort()
         cur = Path(cur_root)
+        visible_dirs: list[str] = []
         for d in dirnames:
             if (cur / d).is_symlink():
                 raise ValueError(f"Symlink directory forbidden inside --pack: {(cur / d).relative_to(pack_dir)}")
+            if not d.startswith("."):
+                visible_dirs.append(d)
+        dirnames[:] = visible_dirs
         for fname in filenames:
             fp = cur / fname
             st = os.lstat(fp)
             if stat.S_ISLNK(st.st_mode):
                 raise ValueError(f"Symlink file forbidden inside --pack: {fp.relative_to(pack_dir)}")
+            if fname.startswith("."):
+                continue
             if not stat.S_ISREG(st.st_mode):
                 continue
             if fname.casefold() in _EXCLUDED_PACK_NAMES:
@@ -565,9 +589,9 @@ def evaluate_custom_pack(
     t0 = time.monotonic()
     root = (repo_root or PACKAGE_ROOT).resolve()
     pack_root = assert_non_symlink_dir(Path(pack_dir).absolute())
-    safe_out = _assert_safe_out_dir(out_dir, pack_root, root) if out_dir is not None else None
-
+    # Validate and discover all pack files BEFORE atomically claiming --out-dir so failed discovery never wedges retries.
     pack_files = _walk_pack_files(pack_root)
+    safe_out = _assert_safe_out_dir(out_dir, pack_root, root) if out_dir is not None else None
     cases: list[dict[str, Any]] = []
     unsupported: list[str] = []
 

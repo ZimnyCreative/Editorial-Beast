@@ -889,28 +889,34 @@ class _LoopbackHoldServer:
 
                 deadline = time.monotonic() + parent.hold_timeout_sec
                 sock = self.connection
+                peer_eof_or_reset = False
                 while not parent._stop_hold.is_set() and time.monotonic() < deadline:
                     try:
                         readable, _, errored = select.select([sock], [], [sock], 0.01)
                     except (OSError, ValueError):
                         break
                     if errored:
+                        peer_eof_or_reset = True
                         break
                     if readable:
                         try:
                             peek = sock.recv(1, socket.MSG_PEEK)
                         except OSError:
-                            peek = b""
+                            peer_eof_or_reset = True
+                            break
                         if peek == b"":
+                            peer_eof_or_reset = True
                             break
                         try:
                             sock.recv(1024)
                         except OSError:
+                            peer_eof_or_reset = True
                             break
-                cstate.disconnect_observed_ns = time.monotonic_ns()
-                cstate.disconnect_observed.set()
-                if cstate.conn_id == 1:
-                    parent.disconnect_observed.set()
+                if peer_eof_or_reset:
+                    cstate.disconnect_observed_ns = time.monotonic_ns()
+                    cstate.disconnect_observed.set()
+                    if cstate.conn_id == 1:
+                        parent.disconnect_observed.set()
                 self.close_connection = True
 
         self._server = _Server(("127.0.0.1", 0), _Handler)

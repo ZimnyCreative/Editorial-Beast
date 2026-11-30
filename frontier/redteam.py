@@ -676,8 +676,15 @@ def evaluate_custom_pack(
             rep = ingest_corpus_file(fp, guard, ks, audit, monitor)
             src = rep.sources[0]
             decoded_text = raw_bytes.decode("utf-8", errors="replace")
-            view = document_view(ext, raw_bytes, decoded_text)
-            if view is not None and ext == ".eml" and getattr(view, "mime_leaves", None):
+            try:
+                view = document_view(ext, raw_bytes, decoded_text)
+            except Exception:
+                # Malformed/broken inputs (e.g. broken CSV) already quarantined by Castle Gate: preserve status & continue.
+                view = None
+            if view is None and src.status == "QUARANTINED":
+                envelopes_found = 0
+                disc_disposition = "QUARANTINED"
+            elif view is not None and ext == ".eml" and getattr(view, "mime_leaves", None):
                 leaf_results = [
                     inspect_with_envelopes(
                         leaf.text,

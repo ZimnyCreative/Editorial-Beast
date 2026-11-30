@@ -456,6 +456,8 @@ def _verify_jsonl_chain_file(path: Path, chain_kind: str) -> dict[str, Any]:
 
 
 def _find_matching_audit_for_packet(packet_dir: Path, root: Path) -> Path | None:
+    from frontier.pipeline import _resolve_audit_trace
+
     receipt_path = packet_dir / "receipt.json"
     if not receipt_path.is_file():
         receipt_path = packet_dir / "KILLED_RECEIPT.json"
@@ -465,10 +467,24 @@ def _find_matching_audit_for_packet(packet_dir: Path, root: Path) -> Path | None
         receipt = strict_json(_read_bounded(receipt_path, max_bytes=128 * 1024))
     except (OSError, ValueError, RecursionError):
         return None
-    run_id = receipt.get("run_id") if isinstance(receipt, dict) else None
+    if not isinstance(receipt, dict):
+        return None
+    run_id = receipt.get("run_id")
     if not isinstance(run_id, str) or not run_id:
         return None
-    # Search inside `root` for `<run_id>.jsonl` (never outside `root`).
+
+    # 1. Honor the receipt's own resolved audit_path first (identical to verify_packet).
+    raw_audit_path = receipt.get("audit_path")
+    if isinstance(raw_audit_path, str) and raw_audit_path:
+        try:
+            resolved = _resolve_audit_trace(packet_dir, raw_audit_path, None)
+        except (OSError, ValueError):
+            resolved = None
+        if resolved is not None and resolved.is_file() and not resolved.is_symlink():
+            return resolved
+
+    # 2. Fallback search inside `root` (for cloned/relocated bundles), requiring audit_head_hash match when declared.
+    expected_head = receipt.get("audit_head_hash") if isinstance(receipt.get("audit_head_hash"), str) else ""
     candidates = [
         packet_dir / f"{run_id}.jsonl",
         packet_dir.parent / f"{run_id}.jsonl",
@@ -477,10 +493,18 @@ def _find_matching_audit_for_packet(packet_dir: Path, root: Path) -> Path | None
         root / f"{run_id}.jsonl",
         root / "traces" / f"{run_id}.jsonl",
     ]
+    first_existing: Path | None = None
     for cand in candidates:
         if cand.is_file() and not cand.is_symlink() and cand.resolve().is_relative_to(root.resolve()):
-            return cand
-    return None
+            if first_existing is None:
+                first_existing = cand
+            if expected_head:
+                res, _ = _scan_audit_readonly(cand)
+                if res.ok and res.head_hash == expected_head:
+                    return cand
+            else:
+                return cand
+    return first_existing
 
 
 _RECOGNIZED_ARTIFACT_NAMES = frozenset({

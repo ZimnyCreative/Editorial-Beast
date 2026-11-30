@@ -88,6 +88,7 @@ _FORBIDDEN_PUBLISHED_ARTIFACTS = frozenset({
 })
 _ISOLATED_CLI_BOOT = (
     "import sys\n"
+    "sys.dont_write_bytecode = True\n"
     "sys.path.insert(0, sys.argv.pop(1))\n"
     "from frontier.proof import offline_socket_guard, _probe_offline_socket_block\n"
     "from frontier.cli import main\n"
@@ -99,6 +100,7 @@ _ISOLATED_CLI_BOOT = (
 )
 _ISOLATED_KILL_BOOT = (
     "import os, sys, time\n"
+    "sys.dont_write_bytecode = True\n"
     "sys.path.insert(0, sys.argv.pop(1))\n"
     "from frontier.proof import offline_socket_guard, _probe_offline_socket_block\n"
     "real_link = os.link\n"
@@ -611,11 +613,25 @@ def _guarantee_2_flip_and_recall(
     )
 
     # Evaluate SealedConcession at 0 tokens / $0.00.
+    from dataclasses import replace as dc_replace
+
     predicate = meta.get("predicate") or FalsifierPredicate.from_dict(
         {k: v for k, v in strict_json(_read_bounded(spec_path)).items() if k not in {"claim_ids", "predicate_sha256"}}
     )
     ev_raw = strict_json(_read_bounded(ev_path))
-    evidence = meta.get("evidence") or EvidenceRecord.from_dict(ev_raw)
+    if meta.get("evidence") is not None:
+        evidence = meta["evidence"]
+    else:
+        ev_obj = EvidenceRecord.from_dict(ev_raw)
+        if ev_obj.evidence_bytes is None and feed_dir.is_dir():
+            expected_sha = ev_obj.sha256_evidence
+            for cand_file in sorted(feed_dir.iterdir()):
+                if cand_file.is_file() and not cand_file.is_symlink():
+                    raw_b = _read_bounded(cand_file)
+                    if _sha256_bytes(raw_b) == expected_sha:
+                        ev_obj = dc_replace(ev_obj, evidence_bytes=raw_b)
+                        break
+        evidence = ev_obj
     falsifier_eval = evaluate_falsifier(predicate, evidence, now_utc="2026-11-12T18:00:00Z")
     concession_eval = evaluate_sealed_concession(
         concession,
@@ -973,7 +989,7 @@ def _run_midflight_kill_once(root: Path, attempt_dir: Path, max_disconnect_ms: f
     kill_proc: subprocess.Popen[str] | None = None
     try:
         run_cmd = [
-            sys.executable, "-I", "-c", _ISOLATED_CLI_BOOT, str(PACKAGE_ROOT),
+            sys.executable, "-I", "-B", "-c", _ISOLATED_CLI_BOOT, str(PACKAGE_ROOT),
             "run",
             "--corpus", str(corpus_dir),
             "--backend", "openai-compatible",
@@ -1012,7 +1028,7 @@ def _run_midflight_kill_once(root: Path, attempt_dir: Path, max_disconnect_ms: f
         reason = f"[nonce={nonce}] Proof mid-flight socket abort"
         pre_trip_ns = time.monotonic_ns()
         kill_cmd = [
-            sys.executable, "-I", "-c", _ISOLATED_KILL_BOOT, str(PACKAGE_ROOT),
+            sys.executable, "-I", "-B", "-c", _ISOLATED_KILL_BOOT, str(PACKAGE_ROOT),
             "kill", "--state-dir", str(state_dir), "--reason", reason,
         ]
         kill_proc = subprocess.Popen(
@@ -1240,7 +1256,7 @@ def _guarantee_5_budget_race(root: Path, work: Path) -> dict[str, Any]:
         "LC_ALL": "C.UTF-8",
     }
     cli_cmd = [
-        sys.executable, "-I", "-c", _ISOLATED_CLI_BOOT, str(PACKAGE_ROOT),
+        sys.executable, "-I", "-B", "-c", _ISOLATED_CLI_BOOT, str(PACKAGE_ROOT),
         "run",
         "--corpus", str(corpus_dir),
         "--backend", "mock",

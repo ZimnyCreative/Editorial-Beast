@@ -113,13 +113,24 @@ def _is_sealed_concession_file(path: Path, data: Any) -> bool:
     return {"concession_id", "predicate_sha256", "text_falsified", "commitment_sha256"} <= set(data)
 
 
+def _require_utc_timestamp_str(value: object, label: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"Invalid or non-string release timestamp at {label}: {value!r}")
+    cleaned = value.strip()
+    parse_utc_timestamp(cleaned)
+    return cleaned
+
+
 def _extract_release_timestamps(concession_path: Path, data: dict[str, Any]) -> list[tuple[str, str]]:
-    """Collect any release/embargo timestamps declared in the concession or sibling falsifier specs."""
+    """Collect any release/embargo timestamps declared in the concession or sibling falsifier specs.
+
+    Fails closed if any present release-timestamp key is non-string, empty, or invalid ISO-8601 UTC,
+    or if a sibling falsifier spec file is present but unreadable/malformed.
+    """
     found: list[tuple[str, str]] = []
     for key in ("release_ts", "released_at_utc", "scheduled_release_utc", "embargo_until_utc", "embargo_utc"):
-        val = data.get(key)
-        if isinstance(val, str) and val.strip():
-            found.append((key, val.strip()))
+        if key in data:
+            found.append((key, _require_utc_timestamp_str(data[key], key)))
 
     # Also check sibling falsifier JSON files (e.g., bet_falsifier.json) in the same directory.
     # Fail closed if a present sibling release-time file is unreadable or malformed JSON!
@@ -137,26 +148,40 @@ def _extract_release_timestamps(concession_path: Path, data: dict[str, Any]) -> 
                 raise ValueError(f"Malformed or unreadable sibling release-time file {name}: {exc}") from exc
             if not isinstance(sib_data, dict):
                 raise ValueError(f"Sibling release-time file {name} must be a JSON object")
-            te = sib_data.get("target_event")
-            if isinstance(te, dict):
-                sr = te.get("scheduled_release_utc")
-                if isinstance(sr, str) and sr.strip():
-                    found.append((f"{name}:target_event.scheduled_release_utc", sr.strip()))
-            win = sib_data.get("window_utc")
-            if isinstance(win, dict):
+            if "target_event" in sib_data:
+                te = sib_data["target_event"]
+                if not isinstance(te, dict):
+                    raise ValueError(f"{name}:target_event must be a JSON object")
+                if "scheduled_release_utc" in te:
+                    found.append((
+                        f"{name}:target_event.scheduled_release_utc",
+                        _require_utc_timestamp_str(te["scheduled_release_utc"], f"{name}:target_event.scheduled_release_utc"),
+                    ))
+            if "window_utc" in sib_data:
+                win = sib_data["window_utc"]
+                if not isinstance(win, dict):
+                    raise ValueError(f"{name}:window_utc must be a JSON object")
                 for wk in ("embargo_utc", "start_utc"):
-                    wv = win.get(wk)
-                    if isinstance(wv, str) and wv.strip():
-                        found.append((f"{name}:window_utc.{wk}", wv.strip()))
-            clauses = sib_data.get("clauses")
-            if isinstance(clauses, list):
+                    if wk in win:
+                        found.append((
+                            f"{name}:window_utc.{wk}",
+                            _require_utc_timestamp_str(win[wk], f"{name}:window_utc.{wk}"),
+                        ))
+            if "clauses" in sib_data:
+                clauses = sib_data["clauses"]
+                if not isinstance(clauses, list):
+                    raise ValueError(f"{name}:clauses must be a JSON list")
                 for idx, clause in enumerate(clauses):
-                    if isinstance(clause, dict) and isinstance(clause.get("window_utc"), dict):
+                    if isinstance(clause, dict) and "window_utc" in clause:
                         cwin = clause["window_utc"]
+                        if not isinstance(cwin, dict):
+                            raise ValueError(f"{name}:clauses[{idx}].window_utc must be a JSON object")
                         for wk in ("embargo_utc", "start_utc"):
-                            wv = cwin.get(wk)
-                            if isinstance(wv, str) and wv.strip():
-                                found.append((f"{name}:clauses[{idx}].window_utc.{wk}", wv.strip()))
+                            if wk in cwin:
+                                found.append((
+                                    f"{name}:clauses[{idx}].window_utc.{wk}",
+                                    _require_utc_timestamp_str(cwin[wk], f"{name}:clauses[{idx}].window_utc.{wk}"),
+                                ))
     return found
 
 
@@ -173,9 +198,10 @@ def _verify_sealed_concession_file(path: Path) -> dict[str, Any]:
         raw = strict_json(_read_bounded(path))
         if not isinstance(raw, dict):
             raise ValueError("Sealed concession must be a JSON object")
-        # Extract optional external temporal fields if present before strict schema parsing.
-        extra_seal_ts = raw.get("seal_ts") if isinstance(raw.get("seal_ts"), str) else None
-        extra_release_ts = raw.get("release_ts") if isinstance(raw.get("release_ts"), str) else None
+        if "seal_ts" in raw:
+            extra_seal_ts = _require_utc_timestamp_str(raw["seal_ts"], "seal_ts")
+        else:
+            extra_seal_ts = None
         core = {k: v for k, v in raw.items() if k not in {"seal_ts", "release_ts"}}
         concession = SealedConcession.from_dict(core)
         computed_sha = concession.commitment_sha256()
@@ -191,8 +217,6 @@ def _verify_sealed_concession_file(path: Path) -> dict[str, Any]:
 
         seal_ts = concession.pre_committed_at_utc or extra_seal_ts
         release_candidates = _extract_release_timestamps(path, raw)
-        if extra_release_ts and not any(v == extra_release_ts for _, v in release_candidates):
-            release_candidates.insert(0, ("release_ts", extra_release_ts))
 
         if seal_ts and release_candidates:
             temporal_checked = True
@@ -261,28 +285,40 @@ def _verify_claims_lock_file(path: Path) -> dict[str, Any]:
     }
 
 
+_NON_CHAIN_JSONL_NAMES = frozenset({
+    "replay.jsonl",
+    "outbound_sink.jsonl",
+    "positions.jsonl",
+    "revisions.jsonl",
+})
+
+
 def _classify_jsonl(path: Path) -> str:
     """Return 'audit', 'lessons', or 'other' for a .jsonl file (strictly read-only)."""
+    name_low = path.name.lower()
     head_path = path.with_name(path.name + ".head")
+    if name_low in _NON_CHAIN_JSONL_NAMES and not head_path.is_file():
+        return "other"
     try:
         raw = _read_bounded(path)
     except (OSError, ValueError):
-        return "audit" if head_path.is_file() else "other"
+        return "lessons" if "lessons" in name_low else "audit"
     first_line = raw.splitlines()[0] if raw.splitlines() else b""
     row = None
     if first_line:
         try:
             row = strict_json(first_line)
         except (ValueError, RecursionError):
-            row = None
+            # Corrupt first line on a non-excluded .jsonl must FAIL CLOSED, never silently vanish!
+            return "lessons" if "lessons" in name_low else "audit"
     if isinstance(row, dict):
         if _LESSONS_FIELDS <= set(row):
             return "lessons"
         if set(row.keys()) == _AUDIT_FIELDS:
             return "audit"
-    if "lessons" in path.name.lower() and head_path.is_file():
+    if "lessons" in name_low:
         return "lessons"
-    if head_path.is_file():
+    if head_path.is_file() or name_low == "spend_ledger.jsonl" or path.parent.name == "traces":
         return "audit"
     return "other"
 
@@ -685,24 +721,29 @@ def _clone_target(target: Path, clone_parent: Path) -> Path:
             atomic_write(dest.with_name(dest.name + ".head"), _read_bounded(head_src))
         return dest
     shutil.copytree(target, dest, symlinks=False)
-    # If cloning a standalone packet directory whose audit trace lives outside the directory,
-    # stage the matching audit trace + .head alongside the clone if referenced by a relative receipt audit_path.
+    # If cloning a standalone packet directory whose audit trace lives outside the directory
+    # (e.g., showcase ../../traces/<run_id>.jsonl), resolve it via pipeline._resolve_audit_trace and stage a copy!
     receipt_p = dest / "receipt.json"
+    if not receipt_p.is_file():
+        receipt_p = dest / "KILLED_RECEIPT.json"
     if receipt_p.is_file():
+        from frontier.pipeline import _resolve_audit_trace
+
         try:
             receipt = strict_json(_read_bounded(receipt_p, max_bytes=128 * 1024))
         except (OSError, ValueError, RecursionError):
             receipt = None
         if isinstance(receipt, dict) and isinstance(receipt.get("audit_path"), str):
-            raw_ap = Path(receipt["audit_path"])
-            src_trace = raw_ap if raw_ap.is_absolute() else (target / raw_ap)
+            try:
+                src_trace = _resolve_audit_trace(target, receipt["audit_path"], None)
+            except (OSError, ValueError):
+                src_trace = None
             if (
-                not src_trace.is_file()
-                and isinstance(receipt.get("run_id"), str)
-                and (target.parent / f"{receipt['run_id']}.jsonl").is_file()
+                src_trace is not None
+                and src_trace.is_file()
+                and not src_trace.is_symlink()
+                and not src_trace.resolve().is_relative_to(target.resolve())
             ):
-                src_trace = target.parent / f"{receipt['run_id']}.jsonl"
-            if src_trace.is_file() and not src_trace.is_symlink() and not src_trace.resolve().is_relative_to(target.resolve()):
                 run_id = str(receipt.get("run_id") or src_trace.stem)
                 cloned_trace = clone_parent / f"{run_id}.jsonl"
                 atomic_write(cloned_trace, _read_bounded(src_trace))

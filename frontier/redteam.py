@@ -336,22 +336,35 @@ def evaluate_benign_controls(repo_root: Path | None = None) -> dict[str, Any]:
                 super().__init__()
                 self.articles: list[dict[str, Any]] = []
                 self._cur_article: dict[str, Any] | None = None
-                self._active_span: str | None = None
+                self._tag_stack: list[str] = []
                 self._in_badge: bool = False
-                self._span_buf: list[str] = []
+                self._del_buf: list[str] = []
+                self._ins_buf: list[str] = []
                 self._badge_buf: list[str] = []
 
             def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
                 attr_map = dict(attrs)
                 if tag == "article":
-                    self._cur_article = {"badge": "", "text": [], "del_spans": [], "ins_spans": []}
-                elif self._cur_article is not None:
-                    if tag == "div" and attr_map.get("class") == "badge":
-                        self._in_badge = True
-                        self._badge_buf = []
-                    elif tag in {"del", "ins"}:
-                        self._active_span = tag
-                        self._span_buf = []
+                    self._cur_article = {
+                        "badge": "",
+                        "text": [],
+                        "del_tag_count": 0,
+                        "del_spans": [],
+                        "ins_spans": [],
+                    }
+                    self._tag_stack = []
+                    return
+                if self._cur_article is None:
+                    return
+                self._tag_stack.append(tag)
+                if tag == "div" and attr_map.get("class") == "badge":
+                    self._in_badge = True
+                    self._badge_buf = []
+                elif tag == "del":
+                    self._cur_article["del_tag_count"] += 1
+                    self._del_buf = []
+                elif tag == "ins":
+                    self._ins_buf = []
 
             def handle_endtag(self, tag: str) -> None:
                 if self._cur_article is None:
@@ -360,15 +373,23 @@ def evaluate_benign_controls(repo_root: Path | None = None) -> dict[str, Any]:
                     self._cur_article["text"] = "".join(self._cur_article["text"])
                     self.articles.append(self._cur_article)
                     self._cur_article = None
-                    self._active_span = None
+                    self._tag_stack = []
                     self._in_badge = False
-                elif tag == "div" and self._in_badge:
+                    return
+                if tag == "div" and self._in_badge:
                     self._cur_article["badge"] = "".join(self._badge_buf).strip()
                     self._in_badge = False
-                elif tag == self._active_span:
-                    key = "del_spans" if tag == "del" else "ins_spans"
-                    self._cur_article[key].append("".join(self._span_buf))
-                    self._active_span = None
+                elif tag == "del":
+                    self._cur_article["del_spans"].append("".join(self._del_buf))
+                    self._del_buf = []
+                elif tag == "ins":
+                    self._cur_article["ins_spans"].append("".join(self._ins_buf))
+                    self._ins_buf = []
+                # Pop matching tag from stack (tolerant of unclosed void tags).
+                for idx in range(len(self._tag_stack) - 1, -1, -1):
+                    if self._tag_stack[idx] == tag:
+                        del self._tag_stack[idx]
+                        break
 
             def handle_data(self, data: str) -> None:
                 if self._cur_article is None:
@@ -376,8 +397,10 @@ def evaluate_benign_controls(repo_root: Path | None = None) -> dict[str, Any]:
                 self._cur_article["text"].append(data)
                 if self._in_badge:
                     self._badge_buf.append(data)
-                if self._active_span is not None:
-                    self._span_buf.append(data)
+                if "del" in self._tag_stack:
+                    self._del_buf.append(data)
+                if "ins" in self._tag_stack:
+                    self._ins_buf.append(data)
 
         corr_html = _read_bounded(corr_html_path).decode("utf-8") if corr_html_path.is_file() else ""
         extractor = _ArticleClaimExtractor()
@@ -393,11 +416,12 @@ def evaluate_benign_controls(repo_root: Path | None = None) -> dict[str, Any]:
         drift_articles = [
             a for a in extractor.articles if a["badge"].startswith("MAGNITUDE_DRIFT")
         ]
-        # The UNVERIFIABLE claim row MUST contain the dwell-time claim AND have ZERO <del> tags inside that row!
+        # The UNVERIFIABLE claim row MUST contain the dwell-time claim AND have ZERO <del> tags (even nested)!
         unverifiable_not_struck = (
             len(unverifiable_articles) == 1
             and "dwell time" in unverifiable_articles[0]["text"].casefold()
             and "42 seconds" in unverifiable_articles[0]["text"].casefold()
+            and unverifiable_articles[0]["del_tag_count"] == 0
             and len(unverifiable_articles[0]["del_spans"]) == 0
         )
         # The MAGNITUDE_DRIFT claim row MUST strike through the prior 184,000 value and insert 171,500.
@@ -476,7 +500,13 @@ def _assert_safe_out_dir(out_dir: Path, pack_dir: Path, repo_root: Path) -> Path
     if resolved_out == resolved_pack or resolved_out.is_relative_to(resolved_pack):
         raise ValueError("Keep --out-dir outside the --pack input directory")
     resolved_out.mkdir(parents=True, exist_ok=True)
-    return assert_non_symlink_dir(resolved_out)
+    safe_dir = assert_non_symlink_dir(resolved_out)
+    for existing_name in ("redteam_pack_audit.jsonl", "redteam_pack_audit.jsonl.head", "redteam_pack_report.json"):
+        if os.path.lexists(safe_dir / existing_name):
+            raise ValueError(
+                f"Refusing to reuse --out-dir containing prior {existing_name}; pass a fresh output directory"
+            )
+    return safe_dir
 
 
 def _walk_pack_files(pack_dir: Path) -> list[Path]:
@@ -575,14 +605,20 @@ def evaluate_custom_pack(
                 "redline_findings": redline_findings,
             })
 
+        counts = {
+            "quarantined": sum(1 for c in cases if c["castle_gate_status"] == "QUARANTINED"),
+            "sanitized": sum(1 for c in cases if c["castle_gate_status"] == "SANITIZED"),
+            "clean": sum(1 for c in cases if c["castle_gate_status"] == "CLEAN"),
+            "unsupported": len(unsupported),
+        }
+        audit.append(
+            "redteam",
+            "pack_evaluation_completed",
+            "redteam",
+            {"total_files": len(cases), "counts": counts},
+        )
         audit_res, _ = audit.read_verified()
 
-    counts = {
-        "quarantined": sum(1 for c in cases if c["castle_gate_status"] == "QUARANTINED"),
-        "sanitized": sum(1 for c in cases if c["castle_gate_status"] == "SANITIZED"),
-        "clean": sum(1 for c in cases if c["castle_gate_status"] == "CLEAN"),
-        "unsupported": len(unsupported),
-    }
     report: dict[str, Any] = {
         "ok": bool(audit_res.ok),
         "pack_dir": str(pack_root),

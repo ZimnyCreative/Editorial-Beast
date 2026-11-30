@@ -232,30 +232,40 @@ class TestTamperVerifyHarness(unittest.TestCase):
             self.assertTrue(any("bet_falsifier.json" in err for err in report["errors"]))
 
     def test_verify_standalone_packet_dir_tamper_test_preserves_run_id_binding(self) -> None:
-        showcase_07 = REPO_ROOT / "examples" / "showcase" / "07-usda-docket-reversal"
-        pkt_src = showcase_07 / "packet" / "flagship-07-usda-docket-reversal"
-        trace_src = showcase_07 / "traces" / "flagship-07-usda-docket-reversal.jsonl"
-        head_src = showcase_07 / "traces" / "flagship-07-usda-docket-reversal.jsonl.head"
-        with tempfile.TemporaryDirectory(prefix="eb-ws3-standalone-pkt-") as tmp:
-            root = Path(tmp)
-            pkt_dst = root / "flagship-07-usda-docket-reversal"
-            pkt_dst.mkdir()
-            for item in pkt_src.iterdir():
-                atomic_write(pkt_dst / item.name, item.read_bytes())
-            # Place matching audit trace in the packet directory's parent and verify standalone packet + tamper-test.
-            atomic_write(root / trace_src.name, trace_src.read_bytes())
-            atomic_write(root / head_src.name, head_src.read_bytes())
-            # Point receipt audit_path at the local staged trace so the copy is completely self-contained.
-            rec = json.loads((pkt_dst / "receipt.json").read_text(encoding="utf-8"))
-            rec["audit_path"] = str(root / trace_src.name)
-            atomic_write(pkt_dst / "receipt.json", canonical_json(rec))
+        # Test directly against the real relocated-traces showcase layout (no receipt rewrite!)
+        showcase_pkt = REPO_ROOT / "examples" / "showcase" / "07-usda-docket-reversal" / "packet" / "flagship-07-usda-docket-reversal"
+        before = _tree_sha256_map(showcase_pkt)
+        report = verify_target(showcase_pkt, tamper_test=True)
+        after = _tree_sha256_map(showcase_pkt)
+        self.assertEqual(before, after)
+        self.assertTrue(report["ok"], msg=json.dumps(report, indent=2))
+        self.assertEqual(report["tamper_test"]["summary"], "TAMPER_REJECTED: 3/3")
+        for m in report["tamper_test"]["mutations"]:
+            self.assertTrue(m["pre_mutation_ok"], msg=m)
+            self.assertTrue(m["rejected"], msg=m)
 
-            report = verify_target(pkt_dst, tamper_test=True)
-            self.assertTrue(report["ok"], msg=json.dumps(report, indent=2))
-            self.assertEqual(report["tamper_test"]["summary"], "TAMPER_REJECTED: 3/3")
-            for m in report["tamper_test"]["mutations"]:
-                self.assertTrue(m["pre_mutation_ok"], msg=m)
-                self.assertTrue(m["rejected"], msg=m)
+    def test_verify_rejects_non_string_release_ts_and_corrupt_spend_ledger_in_dir(self) -> None:
+        showcase_08 = REPO_ROOT / "examples" / "showcase" / "08-dec4-live-bls-bet"
+        with tempfile.TemporaryDirectory(prefix="eb-ws3-r3-reg-") as tmp:
+            t = Path(tmp)
+            # 1) Numeric (non-string) scheduled_release_utc must fail closed.
+            b1 = t / "bet_bad_ts"
+            b1.mkdir()
+            atomic_write(b1 / "sealed_concession.json", (showcase_08 / "sealed_concession.json").read_bytes())
+            bet = json.loads((showcase_08 / "bet_falsifier.json").read_text(encoding="utf-8"))
+            bet["target_event"]["scheduled_release_utc"] = 20261204
+            atomic_write(b1 / "bet_falsifier.json", canonical_json(bet))
+            r1 = verify_target(b1)
+            self.assertFalse(r1["ok"], msg=r1)
+
+            # 2) Corrupted spend_ledger.jsonl inside a directory must fail closed, never be dropped.
+            b2 = t / "dir_corrupt_ledger"
+            b2.mkdir()
+            atomic_write(b2 / "README.claims.lock", (REPO_ROOT / "README.claims.lock").read_bytes())
+            atomic_write(b2 / "spend_ledger.jsonl", b"{not valid json\n")
+            r2 = verify_target(b2)
+            self.assertFalse(r2["ok"], msg=r2)
+            self.assertTrue(any(not c["ok"] and c["kind"] == "audit_chain" for c in r2["checks"]))
 
     def test_budget_race_ignores_ambient_frontier_search_backend_env(self) -> None:
         from frontier.proof import _guarantee_5_budget_race
@@ -355,6 +365,10 @@ class TestRedteamHarness(unittest.TestCase):
             self.assertEqual(pack_res["counts"]["unsupported"], 1)
             self.assertTrue((out_dir / "redteam_pack_report.json").is_file())
             self.assertTrue((out_dir / "redteam_pack_audit.jsonl").is_file())
+
+            # Reusing an --out-dir that already holds a prior run's audit trail must fail closed.
+            with self.assertRaises(ValueError):
+                evaluate_custom_pack(pack_dir, out_dir=out_dir, repo_root=REPO_ROOT)
 
             # Full CLI with --pack and --json
             buf = io.StringIO()

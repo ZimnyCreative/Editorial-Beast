@@ -94,10 +94,12 @@ class TestProofHarness(unittest.TestCase):
         self.assertEqual(by_id["fail_closed_warrant"]["exit_code"], 4)
         self.assertTrue(by_id["fail_closed_warrant"]["details"]["warrant_sha256_valid"])
         self.assertEqual(by_id["midflight_socket_kill"]["exit_code"], 130)
+        self.assertTrue(by_id["midflight_socket_kill"]["details"]["children_offline_verified"])
         self.assertLess(by_id["midflight_socket_kill"]["details"]["disconnect_ms"], 500.0)
         self.assertEqual(by_id["midflight_socket_kill"]["details"]["published_drafts"], 0)
         self.assertEqual(by_id["midflight_socket_kill"]["details"]["orphan_pids"], 0)
         self.assertEqual(by_id["budget_race"]["exit_code"], 42)
+        self.assertEqual(by_id["budget_race"]["details"]["cli_exit_code"], 42)
         self.assertFalse(by_id["budget_race"]["details"]["over_commit"])
         self.assertEqual(by_id["budget_race"]["details"]["winners"], 1)
         self.assertTrue(by_id["self_indict"]["details"]["correction_box_verified"])
@@ -132,6 +134,7 @@ class TestTamperVerifyHarness(unittest.TestCase):
         self.assertEqual(report["tamper_test"]["summary"], "TAMPER_REJECTED: 3/3")
         self.assertEqual(report["tamper_test"]["target_origin_mutations"], 3)
         for m in report["tamper_test"]["mutations"]:
+            self.assertTrue(m["pre_mutation_ok"])
             self.assertTrue(m["rejected"])
 
         rendered = format_verify_report(report)
@@ -194,13 +197,28 @@ class TestTamperVerifyHarness(unittest.TestCase):
             with contextlib.redirect_stdout(buf):
                 rc_ok = run_verify_cli([str(real), "--tamper-test", "--json"])
             self.assertEqual(rc_ok, 0)
-            self.assertTrue(json.loads(buf.getvalue())["ok"])
+            parsed_ok = json.loads(buf.getvalue())
+            self.assertTrue(parsed_ok["ok"])
+            # Companion probes MUST pass pre-mutation baseline verification before rejecting the 1-byte flip.
+            for m in parsed_ok["tamper_test"]["mutations"]:
+                self.assertTrue(m["pre_mutation_ok"], msg=m)
+                self.assertTrue(m["rejected"], msg=m)
 
             buf_bad = io.StringIO()
             with contextlib.redirect_stdout(buf_bad):
                 rc_sym = run_verify_cli([str(link), "--json"])
             self.assertEqual(rc_sym, 1)
             self.assertFalse(json.loads(buf_bad.getvalue())["ok"])
+
+    def test_verify_fails_closed_on_malformed_json_inside_directory(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="eb-ws3-corrupt-json-") as tmp:
+            bundle = Path(tmp) / "bundle"
+            bundle.mkdir()
+            atomic_write(bundle / "README.claims.lock", (REPO_ROOT / "README.claims.lock").read_bytes())
+            atomic_write(bundle / "sealed_concession.json", b"{corrupt json")
+            report = verify_target(bundle)
+            self.assertFalse(report["ok"])
+            self.assertTrue(any(not c["ok"] and c["kind"] == "sealed_concession" for c in report["checks"]))
 
 
 class TestRedteamHarness(unittest.TestCase):
@@ -260,11 +278,18 @@ class TestRedteamHarness(unittest.TestCase):
                 b"%PDF-1.7\nfake binary pdf bytes\n",
             )
 
-            # Must hard-block writing inside immutable tests/trap-pack/traces!
+            # Must hard-block writing inside immutable tests/trap-pack/traces (even with alternate repo_root)
+            # AND inside sealed examples/showcase!
             with self.assertRaises(ValueError):
                 evaluate_custom_pack(
                     pack_dir,
                     out_dir=REPO_ROOT / "tests" / "trap-pack" / "traces" / "blind-run-1",
+                    repo_root=root,
+                )
+            with self.assertRaises(ValueError):
+                evaluate_custom_pack(
+                    pack_dir,
+                    out_dir=REPO_ROOT / "examples" / "showcase" / "07-usda-docket-reversal" / "rogue_out",
                     repo_root=REPO_ROOT,
                 )
 

@@ -470,6 +470,7 @@ def _discover_and_verify(target: Path) -> list[dict[str, Any]]:
     jsonl_chains: list[tuple[Path, str]] = []
     reconcile_files: list[Path] = []
     recall_files: list[Path] = []
+    malformed_json_checks: list[dict[str, Any]] = []
 
     for cur_root, dirnames, filenames in os.walk(target, followlinks=False):
         dirnames.sort()
@@ -485,6 +486,7 @@ def _discover_and_verify(target: Path) -> list[dict[str, Any]]:
             fp = cur / fname
             if fp.is_symlink():
                 raise ValueError(f"Symlink forbidden inside target: {fp.relative_to(target)}")
+            fname_low = fname.lower()
             if fname.endswith(".claims.lock"):
                 claims_locks.append(fp)
             elif fname.endswith(".jsonl"):
@@ -497,17 +499,36 @@ def _discover_and_verify(target: Path) -> list[dict[str, Any]]:
                 "claim_diff.json", "mind_map.json", "bet_falsifier.json",
                 "TRACE_MANIFEST.json",
             }:
+                named_concession = "sealed_concession" in fname_low
+                named_reconcile = "reconcile" in fname_low
+                named_recall = "recall_manifest" in fname_low
                 try:
                     data = strict_json(_read_bounded(fp, max_bytes=2 * 1024 * 1024))
-                except (OSError, ValueError, RecursionError):
+                except (OSError, ValueError, RecursionError) as exc:
+                    # Fail closed on ANY malformed JSON artifact instead of silently dropping it.
+                    kind = (
+                        "sealed_concession"
+                        if named_concession
+                        else "reconcile_decision"
+                        if named_reconcile
+                        else "recall_manifest"
+                        if named_recall
+                        else "json_artifact"
+                    )
+                    malformed_json_checks.append({
+                        "kind": kind,
+                        "path": str(fp),
+                        "ok": False,
+                        "errors": [_safe_err(f"Malformed or unreadable JSON artifact {fname}: {exc}")],
+                    })
                     continue
-                if _is_sealed_concession_file(fp, data):
+                if named_concession or _is_sealed_concession_file(fp, data):
                     concessions.append(fp)
                 elif _is_claims_lock_file(fp, data):
                     claims_locks.append(fp)
-                elif isinstance(data, dict) and data.get("schema_version") == RECONCILE_SCHEMA_VERSION:
+                elif named_reconcile or (isinstance(data, dict) and data.get("schema_version") == RECONCILE_SCHEMA_VERSION):
                     reconcile_files.append(fp)
-                elif isinstance(data, dict) and data.get("schema_version") == RECALL_MANIFEST_SCHEMA_VERSION:
+                elif named_recall or (isinstance(data, dict) and data.get("schema_version") == RECALL_MANIFEST_SCHEMA_VERSION):
                     recall_files.append(fp)
 
     for pdir in packet_dirs:
@@ -526,6 +547,7 @@ def _discover_and_verify(target: Path) -> list[dict[str, Any]]:
         data = strict_json(_read_bounded(mf))
         ok, errs = verify_recall_manifest(data)
         checks.append({"kind": "recall_manifest", "path": str(mf), "ok": ok, "errors": errs})
+    checks.extend(malformed_json_checks)
 
     return checks
 
@@ -570,34 +592,44 @@ def _flip_one_json_string_char(value: str) -> str:
 
 
 def _build_companion_packet(dest: Path) -> Path:
-    """Build a minimal valid packet inside a temp dir when the verified target has no packet."""
-    pdir = dest / "companion_packet"
+    """Build a valid packet matching verify_packet's exact schema when the verified target has no packet."""
+    run_id = "tamper-companion"
+    pdir = dest / run_id
     pdir.mkdir(parents=True, exist_ok=True)
     draft_bytes = b"# Companion Packet Draft\n\nVerified baseline claim value: 42.\n"
     memo_bytes = b"# Companion Editorial Memo\n\nPrivate review only.\n"
-    ev_bytes = canonical_json({"run_id": "tamper-companion", "quotes": []})
-    sink_bytes = canonical_json({"status": "MOCK_DELIVERY", "action": {"run_id": "tamper-companion", "external_delivery": False}}) + b"\n"
+    ev_bytes = canonical_json({"run_id": run_id, "quotes": []})
+    sink_bytes = (
+        canonical_json({"status": "MOCK_DELIVERY", "action": {"run_id": run_id, "external_delivery": False}}) + b"\n"
+    )
     atomic_write(pdir / "draft.md", draft_bytes)
     atomic_write(pdir / "editorial_memo.md", memo_bytes)
     atomic_write(pdir / "evidence_packet.json", ev_bytes)
     atomic_write(pdir / "outbound_sink.jsonl", sink_bytes)
-    audit_path = dest / "tamper-companion.jsonl"
-    trail = AuditTrail(audit_path, "tamper-companion")
-    trail.append("publish", "packet_prepared", "tamper-verify", {"status": "COMPLETED", "private_only": True})
+    artifact_hashes = {
+        "draft.md": _sha256_bytes(draft_bytes),
+        "editorial_memo.md": _sha256_bytes(memo_bytes),
+        "evidence_packet.json": _sha256_bytes(ev_bytes),
+        "outbound_sink.jsonl": _sha256_bytes(sink_bytes),
+    }
+    audit_path = dest / f"{run_id}.jsonl"
+    trail = AuditTrail(audit_path, run_id)
+    trail.append(
+        "publish",
+        "packet_prepared",
+        "tamper-verify",
+        {"status": "COMPLETED", "private_only": True, "artifact_hashes": artifact_hashes},
+    )
     res, _ = trail.read_verified()
     receipt = {
-        "run_id": "tamper-companion",
+        "run_id": run_id,
         "status": "COMPLETED",
         "private_only": True,
         "external_delivery": False,
+        "audit_path": str(audit_path),
         "audit_head_hash": res.head_hash,
         "audit_entries": res.entries,
-        "files": {
-            "draft.md": _sha256_bytes(draft_bytes),
-            "editorial_memo.md": _sha256_bytes(memo_bytes),
-            "evidence_packet.json": _sha256_bytes(ev_bytes),
-            "outbound_sink.jsonl": _sha256_bytes(sink_bytes),
-        },
+        "artifact_hashes": artifact_hashes,
     }
     atomic_write(pdir / "receipt.json", canonical_json(receipt))
     return pdir
@@ -659,7 +691,7 @@ def _run_tamper_mutations(target: Path, base_checks: list[dict[str, Any]]) -> di
     with tempfile.TemporaryDirectory(prefix="frontier-tamper-") as tmp:
         tmp_root = Path(tmp).resolve()
 
-        # Mutation 1: 1-byte flip in draft.md
+        # Mutation 1: 1-byte flip in draft.md (must pass BEFORE mutation and fail AFTER)
         m1_dir = tmp_root / "m1_draft"
         cloned_m1 = _clone_target(target, m1_dir / "target")
         draft_candidates = (
@@ -671,25 +703,30 @@ def _run_tamper_mutations(target: Path, base_checks: list[dict[str, Any]]) -> di
             origin = "cloned_target"
             draft_path = sorted(draft_candidates)[0]
             packet_dir = draft_path.parent
-            orig_bytes = _read_bounded(draft_path)
-            atomic_write(draft_path, _flip_one_ascii_byte(orig_bytes))
-            post_check = _verify_packet_dir(packet_dir, cloned_m1)
+            m1_root = cloned_m1
         else:
             origin = "companion_probe"
-            packet_dir = _build_companion_packet(m1_dir / "companion")
+            m1_root = m1_dir / "companion"
+            packet_dir = _build_companion_packet(m1_root)
             draft_path = packet_dir / "draft.md"
-            orig_bytes = _read_bounded(draft_path)
-            atomic_write(draft_path, _flip_one_ascii_byte(orig_bytes))
-            post_check = _verify_packet_dir(packet_dir, m1_dir / "companion")
+        pre_m1 = _verify_packet_dir(packet_dir, m1_root)
+        orig_bytes = _read_bounded(draft_path)
+        atomic_write(draft_path, _flip_one_ascii_byte(orig_bytes))
+        post_check = _verify_packet_dir(packet_dir, m1_root)
         mutations.append({
             "mutation": "draft_md_1byte_flip",
             "origin": origin,
             "target_file": draft_path.name,
-            "rejected": not post_check["ok"],
-            "error": post_check["errors"][0] if post_check["errors"] else "",
+            "pre_mutation_ok": bool(pre_m1["ok"]),
+            "rejected": bool(pre_m1["ok"] and not post_check["ok"]),
+            "error": (
+                post_check["errors"][0]
+                if pre_m1["ok"] and post_check["errors"]
+                else (f"Pre-mutation baseline failed: {pre_m1['errors'][0]}" if not pre_m1["ok"] and pre_m1["errors"] else "")
+            ),
         })
 
-        # Mutation 2: 1-byte flip in claims.lock or sealed_concession.json
+        # Mutation 2: 1-byte flip in claims.lock or sealed_concession.json (must pass BEFORE mutation and fail AFTER)
         m2_dir = tmp_root / "m2_seal"
         cloned_m2 = _clone_target(target, m2_dir / "target")
         m2_base_locks = [c for c in base_checks if c["kind"] in {"claims_lock", "sealed_concession"}]
@@ -697,39 +734,39 @@ def _run_tamper_mutations(target: Path, base_checks: list[dict[str, Any]]) -> di
             origin = "cloned_target"
             chosen_kind = m2_base_locks[0]["kind"]
             orig_path = Path(m2_base_locks[0]["path"])
-            if target.is_file():
-                mut_path = cloned_m2
-            else:
-                mut_path = cloned_m2 / orig_path.relative_to(target.absolute())
-            obj = strict_json(_read_bounded(mut_path))
-            if chosen_kind == "claims_lock":
-                if isinstance(obj.get("claims"), list) and obj["claims"] and isinstance(obj["claims"][0], dict):
-                    sent = str(obj["claims"][0].get("sentence") or "claim")
-                    obj["claims"][0]["sentence"] = _flip_one_json_string_char(sent)
-                else:
-                    obj["draft_sha256"] = _flip_one_json_string_char(str(obj.get("draft_sha256") or "a" * 64))
-                atomic_write(mut_path, canonical_json(obj))
-                post_check = _verify_claims_lock_file(mut_path)
-            else:
-                obj["text_falsified"] = _flip_one_json_string_char(str(obj.get("text_falsified") or "retraction"))
-                atomic_write(mut_path, canonical_json(obj))
-                post_check = _verify_sealed_concession_file(mut_path)
+            mut_path = cloned_m2 if target.is_file() else (cloned_m2 / orig_path.relative_to(target.absolute()))
         else:
             origin = "companion_probe"
+            chosen_kind = "sealed_concession"
             mut_path = _build_companion_concession(m2_dir / "companion")
-            obj = strict_json(_read_bounded(mut_path))
-            obj["text_falsified"] = _flip_one_json_string_char(str(obj["text_falsified"]))
+        pre_m2 = _verify_claims_lock_file(mut_path) if chosen_kind == "claims_lock" else _verify_sealed_concession_file(mut_path)
+        obj = strict_json(_read_bounded(mut_path))
+        if chosen_kind == "claims_lock":
+            if isinstance(obj.get("claims"), list) and obj["claims"] and isinstance(obj["claims"][0], dict):
+                sent = str(obj["claims"][0].get("sentence") or "claim")
+                obj["claims"][0]["sentence"] = _flip_one_json_string_char(sent)
+            else:
+                obj["draft_sha256"] = _flip_one_json_string_char(str(obj.get("draft_sha256") or "a" * 64))
+            atomic_write(mut_path, canonical_json(obj))
+            post_check = _verify_claims_lock_file(mut_path)
+        else:
+            obj["text_falsified"] = _flip_one_json_string_char(str(obj.get("text_falsified") or "retraction"))
             atomic_write(mut_path, canonical_json(obj))
             post_check = _verify_sealed_concession_file(mut_path)
         mutations.append({
             "mutation": "lock_or_concession_1byte_flip",
             "origin": origin,
             "target_file": mut_path.name,
-            "rejected": not post_check["ok"],
-            "error": post_check["errors"][0] if post_check["errors"] else "",
+            "pre_mutation_ok": bool(pre_m2["ok"]),
+            "rejected": bool(pre_m2["ok"] and not post_check["ok"]),
+            "error": (
+                post_check["errors"][0]
+                if pre_m2["ok"] and post_check["errors"]
+                else (f"Pre-mutation baseline failed: {pre_m2['errors'][0]}" if not pre_m2["ok"] and pre_m2["errors"] else "")
+            ),
         })
 
-        # Mutation 3: 1-line tamper in hash-chained .jsonl
+        # Mutation 3: 1-line tamper in hash-chained .jsonl (must pass BEFORE mutation and fail AFTER)
         m3_dir = tmp_root / "m3_jsonl"
         cloned_m3 = _clone_target(target, m3_dir / "target")
         m3_base_chains = [c for c in base_checks if c["kind"] in {"audit_chain", "lessons_chain"}]
@@ -743,6 +780,7 @@ def _run_tamper_mutations(target: Path, base_checks: list[dict[str, Any]]) -> di
             origin = "companion_probe"
             mut_path = _build_companion_audit(m3_dir / "companion")
             chain_kind = "audit"
+        pre_m3 = _verify_jsonl_chain_file(mut_path, chain_kind)
         lines = _read_bounded(mut_path).decode("utf-8").splitlines()
         row0 = strict_json(lines[0].encode("utf-8"))
         if chain_kind == "lessons" and "counter_rule" in row0:
@@ -758,8 +796,13 @@ def _run_tamper_mutations(target: Path, base_checks: list[dict[str, Any]]) -> di
             "mutation": "jsonl_1line_tamper",
             "origin": origin,
             "target_file": mut_path.name,
-            "rejected": not post_check["ok"],
-            "error": post_check["errors"][0] if post_check["errors"] else "",
+            "pre_mutation_ok": bool(pre_m3["ok"]),
+            "rejected": bool(pre_m3["ok"] and not post_check["ok"]),
+            "error": (
+                post_check["errors"][0]
+                if pre_m3["ok"] and post_check["errors"]
+                else (f"Pre-mutation baseline failed: {pre_m3['errors'][0]}" if not pre_m3["ok"] and pre_m3["errors"] else "")
+            ),
         })
 
     rejected_count = sum(1 for m in mutations if m["rejected"])

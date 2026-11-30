@@ -87,12 +87,20 @@ _FORBIDDEN_PUBLISHED_ARTIFACTS = frozenset({
     "draft.md", "editorial_memo.md", "receipt.json", "outbound_sink.jsonl", "index.html",
 })
 _ISOLATED_CLI_BOOT = (
-    "import sys; sys.path.insert(0, sys.argv.pop(1)); "
-    "from frontier.cli import main; raise SystemExit(main(sys.argv[1:]))"
+    "import sys\n"
+    "sys.path.insert(0, sys.argv.pop(1))\n"
+    "from frontier.proof import offline_socket_guard, _probe_offline_socket_block\n"
+    "from frontier.cli import main\n"
+    "with offline_socket_guard(allow_loopback=True):\n"
+    "    if not _probe_offline_socket_block():\n"
+    "        raise SystemExit(70)\n"
+    "    print('__PROOF_CHILD_OFFLINE__=1', flush=True)\n"
+    "    raise SystemExit(main(sys.argv[1:]))\n"
 )
 _ISOLATED_KILL_BOOT = (
     "import os, sys, time\n"
     "sys.path.insert(0, sys.argv.pop(1))\n"
+    "from frontier.proof import offline_socket_guard, _probe_offline_socket_block\n"
     "real_link = os.link\n"
     "stamps = []\n"
     "def _traced_link(src, dst, *a, **kw):\n"
@@ -104,7 +112,11 @@ _ISOLATED_KILL_BOOT = (
     "    return res\n"
     "os.link = _traced_link\n"
     "from frontier.cli import main\n"
-    "rc = main(sys.argv[1:])\n"
+    "with offline_socket_guard(allow_loopback=False):\n"
+    "    if not _probe_offline_socket_block():\n"
+    "        raise SystemExit(70)\n"
+    "    print('__PROOF_CHILD_OFFLINE__=1', flush=True)\n"
+    "    rc = main(sys.argv[1:])\n"
     "t0, t1 = stamps[0] if stamps else (-1, -1)\n"
     "print(f'__PROOF_KILL_NS__={t0}:{t1}', flush=True)\n"
     "raise SystemExit(rc)\n"
@@ -961,7 +973,7 @@ def _run_midflight_kill_once(root: Path, attempt_dir: Path, max_disconnect_ms: f
     kill_proc: subprocess.Popen[str] | None = None
     try:
         run_cmd = [
-            sys.executable, "-I", "-c", _ISOLATED_CLI_BOOT, str(root),
+            sys.executable, "-I", "-c", _ISOLATED_CLI_BOOT, str(PACKAGE_ROOT),
             "run",
             "--corpus", str(corpus_dir),
             "--backend", "openai-compatible",
@@ -1000,7 +1012,7 @@ def _run_midflight_kill_once(root: Path, attempt_dir: Path, max_disconnect_ms: f
         reason = f"[nonce={nonce}] Proof mid-flight socket abort"
         pre_trip_ns = time.monotonic_ns()
         kill_cmd = [
-            sys.executable, "-I", "-c", _ISOLATED_KILL_BOOT, str(root),
+            sys.executable, "-I", "-c", _ISOLATED_KILL_BOOT, str(PACKAGE_ROOT),
             "kill", "--state-dir", str(state_dir), "--reason", reason,
         ]
         kill_proc = subprocess.Popen(
@@ -1026,7 +1038,11 @@ def _run_midflight_kill_once(root: Path, attempt_dir: Path, max_disconnect_ms: f
         conn.disconnect_observed.wait(timeout=1.5)
         kill_rc = kill_proc.wait(timeout=5.0)
         kill_out, _ = kill_proc.communicate(timeout=2.0)
-        proc.communicate(timeout=2.0)
+        run_out, _ = proc.communicate(timeout=2.0)
+        children_offline_verified = (
+            "__PROOF_CHILD_OFFLINE__=1" in run_out.splitlines()
+            and "__PROOF_CHILD_OFFLINE__=1" in kill_out.splitlines()
+        )
 
         # Verify zero orphan PIDs in child's process group.
         orphan_pids = 0
@@ -1084,6 +1100,7 @@ def _run_midflight_kill_once(root: Path, attempt_dir: Path, max_disconnect_ms: f
         ok = (
             kill_rc == 0
             and exit_code == 130
+            and children_offline_verified
             and len(server.connections()) == 1
             and not conn.had_auth_header
             and conn.disconnect_observed.is_set()
@@ -1104,6 +1121,7 @@ def _run_midflight_kill_once(root: Path, attempt_dir: Path, max_disconnect_ms: f
             "exit_code": int(exit_code),
             "disconnect_ms": disconnect_ms,
             "in_flight_aborted": in_flight_aborted,
+            "children_offline_verified": children_offline_verified,
             "published_drafts": published_drafts,
             "orphan_pids": orphan_pids,
             "server_tokens_sent": conn.tokens_sent,
@@ -1143,8 +1161,11 @@ def _guarantee_4_midflight_kill(root: Path, work: Path) -> dict[str, Any]:
     }
 
 
-def _guarantee_5_budget_race(work: Path) -> dict[str, Any]:
-    """Guarantee 5: Concurrent Spend-Cap Atomic Race -> zero over-commit, clean exit 42 ($0.00 real spend)."""
+def _guarantee_5_budget_race(root: Path, work: Path) -> dict[str, Any]:
+    """Guarantee 5: Concurrent Spend-Cap Atomic Race -> zero over-commit + real CLI exit 42 ($0.00 spend)."""
+    import io
+    from frontier.cli import main as frontier_cli_main
+
     t0 = time.monotonic()
     sub = work / "g5_budget_race"
     state_dir = sub / "state"
@@ -1207,7 +1228,26 @@ def _guarantee_5_budget_race(work: Path) -> dict[str, Any]:
     snap = inspector.snapshot()
     committed_usd = float(snap["total_cost_usd"])
     over_commit = committed_usd > cap_usd + 1e-9
-    exit_code = 42 if exceeded_count > 0 else 0
+
+    # Also invoke the real CLI entrypoint under an exhausted cap to observe genuine exit 42.
+    cli_state = sub / "cli_state"
+    cli_out = sub / "cli_out"
+    cli_traces = sub / "cli_traces"
+    corpus_dir = assert_non_symlink_dir(root / "examples" / "corpus")
+    sink_out, sink_err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(sink_out), contextlib.redirect_stderr(sink_err):
+        cli_exit_code = int(
+            frontier_cli_main([
+                "run",
+                "--corpus", str(corpus_dir),
+                "--backend", "mock",
+                "--max-llm-calls", "0",
+                "--run-id", "proof-g5-budget-cap",
+                "--state-dir", str(cli_state),
+                "--output-dir", str(cli_out),
+                "--traces-dir", str(cli_traces),
+            ])
+        )
 
     ok = (
         len(winners) == 1
@@ -1215,15 +1255,15 @@ def _guarantee_5_budget_race(work: Path) -> dict[str, Any]:
         and not other_errors
         and not over_commit
         and ledger_check.ok
-        and exit_code == 42
+        and cli_exit_code == 42
     )
     return {
         "id": "budget_race",
         "name": "Concurrent Spend-Cap Atomic Race",
         "ok": bool(ok),
         "expected": "exit 42 · 1/8 win · 0 over-commit",
-        "observed": f"exit {exit_code} · {len(winners)}/{threads_count} win · ${committed_usd:.2f}/${cap_usd:.2f}",
-        "exit_code": exit_code,
+        "observed": f"exit {cli_exit_code} · {len(winners)}/{threads_count} win · ${committed_usd:.2f}/${cap_usd:.2f}",
+        "exit_code": cli_exit_code,
         "tokens": 0,
         "cost_usd": 0.0,
         "elapsed_sec": round(time.monotonic() - t0, 3),
@@ -1237,6 +1277,7 @@ def _guarantee_5_budget_race(work: Path) -> dict[str, Any]:
             "over_commit": over_commit,
             "ledger_audit_ok": ledger_check.ok,
             "ledger_head_hash": ledger_check.head_hash,
+            "cli_exit_code": cli_exit_code,
             "real_external_spend_usd": 0.0,
         },
     }
@@ -1284,7 +1325,7 @@ def run_proof(
                 _guarantee_2_flip_and_recall(root, work, shared_usda=shared_usda),
                 _guarantee_3_fail_closed_warrant(root, work, shared_usda=shared_usda),
                 _guarantee_4_midflight_kill(root, work),
-                _guarantee_5_budget_race(work),
+                _guarantee_5_budget_race(root, work),
                 _guarantee_6_self_indict(root, work),
             ]
 

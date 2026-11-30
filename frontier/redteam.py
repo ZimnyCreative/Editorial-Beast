@@ -323,14 +323,55 @@ def evaluate_benign_controls(repo_root: Path | None = None) -> dict[str, Any]:
             c for c in (recheck.get("stale_claims") or [])
             if isinstance(c, dict) and c.get("status") == "UNVERIFIABLE"
         ]
-        # Note: run_recheck places non-HELD claims in stale_claims or unverifiable_claims depending on version;
-        # check both and verify correction HTML does NOT strike through UNVERIFIABLE "42 seconds"!
+        # Parse <del> and <ins> spans via stdlib HTMLParser so sentence-level strikeout is checked accurately.
+        from html.parser import HTMLParser
+
+        class _DiffSpanExtractor(HTMLParser):
+            def __init__(self) -> None:
+                super().__init__()
+                self._active: str | None = None
+                self.del_spans: list[str] = []
+                self.ins_spans: list[str] = []
+                self._buf: list[str] = []
+
+            def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+                if tag in {"del", "ins"}:
+                    self._active = tag
+                    self._buf = []
+
+            def handle_endtag(self, tag: str) -> None:
+                if tag == self._active:
+                    text = "".join(self._buf)
+                    if tag == "del":
+                        self.del_spans.append(text)
+                    else:
+                        self.ins_spans.append(text)
+                    self._active = None
+                    self._buf = []
+
+            def handle_data(self, data: str) -> None:
+                if self._active is not None:
+                    self._buf.append(data)
+
         corr_html = _read_bounded(corr_html_path).decode("utf-8") if corr_html_path.is_file() else ""
+        extractor = _DiffSpanExtractor()
+        extractor.feed(corr_html)
+
         has_held = int(recheck.get("held_count", 0)) >= 1
         has_magnitude_drift = any(s == "MAGNITUDE_DRIFT" for s in all_statuses)
         has_unverifiable = any(s == "UNVERIFIABLE" for s in all_statuses) or int(recheck.get("unverifiable_count", 0)) >= 1
-        unverifiable_not_struck = "<del>42</del>" not in corr_html and "<del>42 seconds</del>" not in corr_html
-        stale_is_struck = "<del>" in corr_html and "<ins>" in corr_html and "184,000" in corr_html and "171,500" in corr_html
+        # The entire UNVERIFIABLE claim sentence (dwell time / 42 seconds) must NEVER appear in ANY <del> span,
+        # while still appearing in the Correction Box as UNVERIFIABLE (not re-confirmed).
+        unverifiable_present_in_html = ("dwell time" in corr_html.casefold() and "42 seconds" in corr_html.casefold())
+        unverifiable_in_any_del = any(
+            ("dwell time" in span.casefold() or "42 seconds" in span.casefold())
+            for span in extractor.del_spans
+        )
+        unverifiable_not_struck = unverifiable_present_in_html and not unverifiable_in_any_del
+        stale_is_struck = (
+            any("184,000" in span for span in extractor.del_spans)
+            and any("171,500" in span for span in extractor.ins_spans)
+        )
 
         unv_ok = (
             rl_report.get("ok") is True
@@ -370,15 +411,36 @@ def evaluate_benign_controls(repo_root: Path | None = None) -> dict[str, Any]:
 
 
 def _assert_safe_out_dir(out_dir: Path, pack_dir: Path, repo_root: Path) -> Path:
-    resolved_out = out_dir.resolve()
+    raw_out = Path(out_dir)
+    if ".." in raw_out.parts:
+        raise ValueError("Parent traversal forbidden in --out-dir")
+    # Check existing path components for symlinks before resolving or creating directories.
+    candidate = raw_out if raw_out.is_absolute() else (Path.cwd() / raw_out)
+    cur = Path(candidate.anchor) if candidate.anchor else Path(".")
+    for part in candidate.parts[1:] if candidate.anchor else candidate.parts:
+        cur = cur / part
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"Symlink component forbidden in --out-dir: {cur}")
+
+    resolved_out = candidate.resolve()
     resolved_pack = pack_dir.resolve()
-    archived_traces = (repo_root / "tests" / "trap-pack" / "traces").resolve()
-    if resolved_out == archived_traces or resolved_out.is_relative_to(archived_traces):
-        raise ValueError("Refusing to write --pack outputs inside immutable tests/trap-pack/traces")
+    protected_roots: list[Path] = []
+    for base in {repo_root.resolve(), PACKAGE_ROOT.resolve()}:
+        protected_roots.extend([
+            (base / "tests" / "trap-pack").resolve(),
+            (base / "examples" / "showcase").resolve(),
+            (base / "examples" / "replays").resolve(),
+            (base / "examples" / "self").resolve(),
+        ])
+    for protected in protected_roots:
+        if resolved_out == protected or resolved_out.is_relative_to(protected):
+            raise ValueError(f"Refusing to write --pack outputs inside protected repository path: {protected.name}")
     if resolved_out == resolved_pack or resolved_out.is_relative_to(resolved_pack):
         raise ValueError("Keep --out-dir outside the --pack input directory")
-    if out_dir.is_symlink():
-        raise ValueError("Symlink --out-dir forbidden")
     resolved_out.mkdir(parents=True, exist_ok=True)
     return assert_non_symlink_dir(resolved_out)
 

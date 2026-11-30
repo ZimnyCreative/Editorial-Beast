@@ -848,7 +848,7 @@ class CsvBinaryReconcileAndExitCodeTests(unittest.TestCase):
                 ])
             self.assertEqual(code_ls, 4)
             blocker_ids = [b["id"] for b in json.loads(out_ls)["warrant"]["blockers"] if b["kind"] == "feed_intake_error"]
-            self.assertIn("file:02_supplement.txt", blocker_ids)
+            self.assertTrue(any(bid.endswith(":entry:02_supplement.txt") for bid in blocker_ids), blocker_ids)
             supp.unlink()
             code_ls2, out_ls2, _ = _run_cli([
                 "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
@@ -863,7 +863,7 @@ class CsvBinaryReconcileAndExitCodeTests(unittest.TestCase):
             ])
             self.assertEqual(code_ls3, 0)
 
-            # (2b) Literal '*' file timing out records file:* and cannot collide with scope:all!
+            # (2b) Literal '*' file timing out records feed:<hash>:entry:* and cannot collide with :all!
             star_file = feed / "*"
             star_file.write_text("Published: 2026-10-03T00:00:00Z\nStar.\n", encoding="utf-8")
             real_open = reconcile_mod.open_regular_at
@@ -879,7 +879,8 @@ class CsvBinaryReconcileAndExitCodeTests(unittest.TestCase):
                     "--warrant-out", str(warrant_out), "--state-dir", str(state_dir), "--json",
                 ])
             self.assertEqual(code_st, 4)
-            self.assertIn("file:*", [b["id"] for b in json.loads(out_st)["warrant"]["blockers"]])
+            star_ids = [b["id"] for b in json.loads(out_st)["warrant"]["blockers"]]
+            self.assertTrue(any(bid.endswith(":entry:*") for bid in star_ids), star_ids)
             star_file.unlink()
             code_st2, out_st2, _ = _run_cli([
                 "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
@@ -962,6 +963,160 @@ class CsvBinaryReconcileAndExitCodeTests(unittest.TestCase):
                 with self.assertRaises(TimeoutError):
                     _urllib_transport("http://127.0.0.1", b"{}", {}, 0.04, _Cancellation())
             self.assertLess(time.monotonic() - t0, 0.18)
+
+    def test_g6_r3_regressions_double_slash_git_dir_feed_scope_carried_reversal_and_subdir(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="eb-ws1-g6r3-") as tmp:
+            root = Path(tmp)
+            receipts = root / "receipts"
+            receipts.mkdir()
+            filing = (
+                "Published: 2026-10-01T12:00:00Z\n"
+                "The agency reported 420 inspected sites across 14 districts in October.\n"
+            )
+            (receipts / "01_filing.txt").write_text(filing, encoding="utf-8")
+            draft = root / "draft.md"
+            draft.write_text(
+                "The agency reported 420 inspected sites across 14 districts in October [S001].\n",
+                encoding="utf-8",
+            )
+            lock_path = root / "draft.claims.lock"
+            state_dir = root / "state"
+            run_redline(draft, receipts_dir=receipts, lock_path=lock_path, killswitch=KillSwitch(state_dir, root))
+
+            # (1) Double-slash feed path '//tmp/.../feed' during lookup timeout still blocks manifest overwrite!
+            pinned = root / "pinned"
+            feed = pinned / "feed"
+            feed.mkdir(parents=True)
+            (feed / "01_filing.txt").write_text(filing, encoding="utf-8")
+            manifest = pinned / reconcile_mod._MANIFEST_NAME
+            manifest.write_text("# original manifest\n", encoding="utf-8")
+            double_slash_feed = Path("/" + str(feed))
+            real_lstat = os.lstat
+
+            def _timeout_feed_dir_lstat(path, *a, **kw):
+                if path == "feed" and kw.get("dir_fd") is not None:
+                    raise TimeoutError(errno.ETIMEDOUT, "feed lookup timed out")
+                return real_lstat(path, *a, **kw)
+
+            with mock.patch.object(reconcile_mod.os, "lstat", side_effect=_timeout_feed_dir_lstat):
+                for target in (manifest, feed / "01_filing.txt"):
+                    code_ds, _, err_ds = _run_cli([
+                        "reconcile", "--lock", str(lock_path), "--feed-dir", str(double_slash_feed),
+                        "--out", str(target), "--state-dir", str(state_dir), "--json",
+                    ])
+                    self.assertEqual(code_ds, 1, err_ds)
+            self.assertEqual(manifest.read_text(encoding="utf-8"), "# original manifest\n")
+            self.assertEqual((feed / "01_filing.txt").read_text(encoding="utf-8"), filing)
+
+            # (2) Inherited GIT_DIR cannot redirect `diff --git --repo <target>`.
+            repo_main, repo_other = root / "repo_main", root / "repo_other"
+            git_env = {
+                **os.environ,
+                "GIT_AUTHOR_NAME": "QA",
+                "GIT_AUTHOR_EMAIL": "qa@example.invalid",
+                "GIT_COMMITTER_NAME": "QA",
+                "GIT_COMMITTER_EMAIL": "qa@example.invalid",
+            }
+            for repo, vals in ((repo_main, (420, 412)), (repo_other, (100, 70))):
+                repo.mkdir()
+                subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=git_env)
+                for v in vals:
+                    (repo / "policy.md").write_text(f"The agency shall report {v} inspected sites.\n", encoding="utf-8")
+                    subprocess.run(["git", "-C", str(repo), "add", "policy.md"], check=True, env=git_env)
+                    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "v"], check=True, env=git_env)
+            code_gd, out_gd, err_gd = _run_cli(
+                [
+                    "diff", "--git", "HEAD~1..HEAD", "policy.md", "--repo", str(repo_main),
+                    "--state-dir", str(state_dir), "--json",
+                ],
+                env_overrides={"GIT_DIR": str(repo_other / ".git")},
+            )
+            self.assertEqual(code_gd, 0, err_gd)
+            self.assertIn("420", out_gd)
+            self.assertIn("412", out_gd)
+            self.assertNotIn("100", out_gd)
+
+            # (3) Different feed directory with same-named supplement CANNOT lift active warrant!
+            supp = feed / "02_supp.txt"
+            supp.write_text("Published: 2026-10-02T00:00:00Z\nSupp.\n", encoding="utf-8")
+            other_feed = root / "other_feed"
+            other_feed.mkdir()
+            (other_feed / "01_filing.txt").write_text(filing, encoding="utf-8")
+            (other_feed / "02_supp.txt").write_text("Published: 2026-10-02T00:00:00Z\nDecoy.\n", encoding="utf-8")
+            real_open = reconcile_mod.open_regular_at
+
+            def _timeout_supp(fd, name, flags, *a, **kw):
+                if name == "02_supp.txt":
+                    raise TimeoutError("supp timed out")
+                return real_open(fd, name, flags, *a, **kw)
+
+            with mock.patch.object(reconcile_mod, "open_regular_at", side_effect=_timeout_supp):
+                code_o1, _, _ = _run_cli([
+                    "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                    "--state-dir", str(state_dir), "--json",
+                ])
+            self.assertEqual(code_o1, 4)
+            code_other, out_other, _ = _run_cli([
+                "reconcile", "--lock", str(lock_path), "--feed-dir", str(other_feed),
+                "--state-dir", str(state_dir), "--json",
+            ])
+            self.assertEqual(code_other, 4)
+            self.assertFalse(json.loads(out_other)["warrant_lifted"])
+            # Clean retry on original feed lifts cleanly.
+            code_orig_ok, out_orig_ok, _ = _run_cli([
+                "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                "--state-dir", str(state_dir), "--json",
+            ])
+            self.assertEqual(code_orig_ok, 0)
+            self.assertTrue(json.loads(out_orig_ok)["warrant_lifted"])
+
+            # (5) Subdirectory lstat timeout lifts cleanly when subdirectory recovers.
+            sub = feed / "sub_supplement"
+            sub.mkdir()
+            (sub / "extra.txt").write_text(filing, encoding="utf-8")
+
+            def _timeout_sub_lstat(path, *a, **kw):
+                if path == sub.name and kw.get("dir_fd") is not None:
+                    raise TimeoutError(errno.ETIMEDOUT, "subdir stat timed out")
+                return real_lstat(path, *a, **kw)
+
+            with mock.patch.object(reconcile_mod.os, "lstat", side_effect=_timeout_sub_lstat):
+                code_sub1, _, _ = _run_cli([
+                    "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                    "--state-dir", str(state_dir), "--json",
+                ])
+            self.assertEqual(code_sub1, 4)
+            code_sub2, out_sub2, _ = _run_cli([
+                "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                "--state-dir", str(state_dir), "--json",
+            ])
+            self.assertEqual(code_sub2, 0)
+            self.assertTrue(json.loads(out_sub2)["warrant_lifted"])
+
+            # (4) Carried reversal followed by feed outage STILL exits 4 while keeping REVISED + active warrant.
+            state_car = root / "state_carried"
+            feed_rev = root / "feed_rev"
+            feed_rev.mkdir()
+            (feed_rev / "01_filing.txt").write_text(
+                "Published: 2026-10-10T12:00:00Z\n"
+                "The agency reported 210 inspected sites across 14 districts in October.\n",
+                encoding="utf-8",
+            )
+            code_rev1, out_rev1, _ = _run_cli([
+                "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed_rev),
+                "--state-dir", str(state_car), "--json",
+            ])
+            self.assertEqual(code_rev1, 3)
+            self.assertEqual(json.loads(out_rev1)["disposition"], "REVISED")
+            with mock.patch.object(reconcile_mod, "_collect_files", side_effect=TimeoutError("outage")):
+                code_car, out_car, _ = _run_cli([
+                    "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed_rev),
+                    "--state-dir", str(state_car), "--json",
+                ])
+            self.assertEqual(code_car, 4)
+            car_rep = json.loads(out_car)
+            self.assertEqual(car_rep["disposition"], "REVISED")
+            self.assertEqual(car_rep["warrant"]["status"], "ACTIVE")
 
 
 if __name__ == "__main__":

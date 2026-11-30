@@ -1464,6 +1464,23 @@ def _kill_process_group(proc: subprocess.Popen) -> None:
             pass
 
 
+_GIT_ENV_OVERRIDES = frozenset({
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_INDEX_FILE",
+    "GIT_NAMESPACE",
+    "GIT_SUPER_PREFIX",
+})
+
+
+def _git_clean_env() -> dict[str, str]:
+    """Strip inherited GIT_* repo overrides so ``git -C <repo_dir>`` cannot be redirected."""
+    return {k: v for k, v in os.environ.items() if k not in _GIT_ENV_OVERRIDES}
+
+
 def _git_object_query(repo_dir: Path, flag: str, rev: str, git_file: str, op_kill: KillSwitch) -> str:
     """Run ``git cat-file -t`` or ``-s`` on ``<rev>:<file>`` and return its one-line answer."""
     op_kill.assert_alive("diff", "git_blob")
@@ -1472,6 +1489,7 @@ def _git_object_query(repo_dir: Path, flag: str, rev: str, git_file: str, op_kil
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        env=_git_clean_env(),
         start_new_session=True,
     ) as proc:
         try:
@@ -1517,6 +1535,7 @@ def _git_blob(repo_dir: Path, rev: str, git_file: str, op_kill: KillSwitch) -> b
         stdout=subprocess.PIPE,
         # An unread stderr pipe could fill and stall the child.
         stderr=subprocess.DEVNULL,
+        env=_git_clean_env(),
         start_new_session=True,
     ) as proc:
         try:

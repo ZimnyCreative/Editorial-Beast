@@ -351,6 +351,26 @@ def _input_dir(path: Path, label: str) -> Path:
     return resolved
 
 
+def _canonical_unreachable_path(path: Path) -> Path:
+    """Normalize an unreachable path (collapsing leading '//' and resolving nearest reachable ancestor)."""
+    raw = str(Path(path).absolute())
+    while raw.startswith("//"):
+        raw = raw[1:]
+    norm = Path(os.path.normpath(raw))
+    cur = norm
+    tail: list[str] = []
+    while cur != cur.parent:
+        try:
+            resolved = cur.resolve(strict=True)
+            for part in reversed(tail):
+                resolved = resolved / part
+            return resolved
+        except (OSError, TimeoutError):
+            tail.append(cur.name)
+            cur = cur.parent
+    return norm
+
+
 def _assert_outside_warrants(path: Path, warrants_dir: Path) -> None:
     """Refuse an output inside ``<state_dir>/warrants/``, which holds every seal's lockfile, state, and warrant.
 
@@ -1239,6 +1259,8 @@ def _prior_blocker_resolved(
     superseding_draft_sha256: str = "",
     feed_intake_failed: bool = False,
     checked_feed_rels: set[str] | frozenset[str] = frozenset(),
+    feed_scope_hash: str = "",
+    feed_root: Path | None = None,
 ) -> bool:
     """Whether this run positively resolved one blocker of an active warrant. Absence of a check never does."""
     kind, blocker_id = blocker["kind"], blocker["id"]
@@ -1288,14 +1310,29 @@ def _prior_blocker_resolved(
         # A different clean draft never repairs the locked one, which needs a corrected draft and a new lock.
         return defective_sha != lock_draft_sha256 or superseding_draft_sha256 == lock_draft_sha256
     if kind == "feed_intake_error":
-        if feed_intake_failed:
+        if feed_intake_failed or not feed_scope_hash:
             return False
-        if blocker_id == "scope:all":
+        prefix = f"feed:{feed_scope_hash}:"
+        if not blocker_id.startswith(prefix):
+            return False
+        target = blocker_id.removeprefix(prefix)
+        if target == "all":
             if not checked_feed_rels:
                 return False
-        elif blocker_id.startswith("file:"):
-            target_rel = blocker_id.removeprefix("file:")
-            if target_rel not in checked_feed_rels:
+        elif target.startswith("entry:"):
+            target_rel = target.removeprefix("entry:")
+            dir_prefix = f"{target_rel}/"
+            found_in_files = target_rel in checked_feed_rels or any(
+                rel.startswith(dir_prefix) for rel in checked_feed_rels
+            )
+            found_empty_dir = False
+            if not found_in_files and feed_root is not None:
+                try:
+                    candidate = assert_path_within(feed_root / target_rel, feed_root)
+                    found_empty_dir = not candidate.is_symlink() and candidate.is_dir()
+                except (OSError, ValueError):
+                    found_empty_dir = False
+            if not (found_in_files or found_empty_dir):
                 return False
         else:
             return False
@@ -2080,14 +2117,14 @@ def run_reconcile(
         resolved_feed = _input_dir(feed_dir, "feed")
     except TimeoutError as exc:
         feed_lookup_error = f"feed_lookup_error: {redact_secrets(str(exc) or type(exc).__name__)}"
-        resolved_feed = Path(feed_dir).absolute()
+        resolved_feed = _canonical_unreachable_path(Path(feed_dir))
     except OSError as exc:
         if exc.errno in {
             errno.EACCES, errno.EPERM, errno.ETIMEDOUT, errno.EIO, errno.ESTALE,
             errno.EHOSTUNREACH, errno.ENETUNREACH, errno.EAGAIN, errno.EBUSY,
         }:
             feed_lookup_error = f"feed_lookup_error: {redact_secrets(str(exc) or type(exc).__name__)}"
-            resolved_feed = Path(feed_dir).absolute()
+            resolved_feed = _canonical_unreachable_path(Path(feed_dir))
         else:
             raise
     resolved_memory = _input_dir(memory_dir, "memory") if memory_dir is not None else None
@@ -2678,16 +2715,17 @@ def run_reconcile(
         for row in unresolved
     ]
     checked_feed_rels = {item["rel_path"] for item in feed_files}
+    feed_scope_hash = hashlib.sha256(str(resolved_feed).encode("utf-8")).hexdigest()[:16]
     if feed_intake_error:
         current_blockers.append({
             "kind": "feed_intake_error",
-            "id": "scope:all",
+            "id": f"feed:{feed_scope_hash}:all",
             "claim_ids": list(locked_ids),
         })
     for rel_path in skipped_rels:
         current_blockers.append({
             "kind": "feed_intake_error",
-            "id": f"file:{rel_path}",
+            "id": f"feed:{feed_scope_hash}:entry:{rel_path}",
             "claim_ids": list(locked_ids),
         })
     current_blockers += [
@@ -2811,6 +2849,8 @@ def run_reconcile(
                     superseding_draft_sha256=superseding_draft_sha256,
                     feed_intake_failed=feed_intake_failed,
                     checked_feed_rels=checked_feed_rels,
+                    feed_scope_hash=feed_scope_hash,
+                    feed_root=None if feed_lookup_error else resolved_feed,
                 )
                 if resolved:
                     resolved_now.append(_compact_resolved_blocker(blocker, intake_started_utc))
@@ -2832,7 +2872,9 @@ def run_reconcile(
         )
         if open_reversal is not None:
             if not fresh_reversal:
-                disposition, exit_code = open_reversal["disposition"], EXIT_REVISED
+                disposition = open_reversal["disposition"]
+                if not feed_intake_failed:
+                    exit_code = EXIT_REVISED
                 reasons.append("PROVEN_REVERSAL_CARRIED")
             elif open_reversal["disposition"] == "REVISED":
                 disposition = "REVISED"
@@ -2853,6 +2895,8 @@ def run_reconcile(
             if disposition not in _REVERSALS:
                 disposition, exit_code = "UNDER_REVIEW", EXIT_UNDER_REVIEW
             reasons.append("CONCURRENT_WARRANT_PRESERVED")
+        if feed_intake_failed:
+            exit_code = EXIT_UNDER_REVIEW
         active_blockers = _merge_blockers(current_blockers, carried)
         active_keys = {_blocker_key(item) for item in active_blockers}
         resolved_blockers = _bounded_resolved_blockers(

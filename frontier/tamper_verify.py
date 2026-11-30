@@ -456,7 +456,7 @@ def _verify_jsonl_chain_file(path: Path, chain_kind: str) -> dict[str, Any]:
 
 
 def _find_matching_audit_for_packet(packet_dir: Path, root: Path) -> Path | None:
-    from frontier.pipeline import _resolve_audit_trace
+    from frontier._files import resolve_trusted_root
 
     receipt_path = packet_dir / "receipt.json"
     if not receipt_path.is_file():
@@ -473,29 +473,60 @@ def _find_matching_audit_for_packet(packet_dir: Path, root: Path) -> Path | None
     if not isinstance(run_id, str) or not run_id:
         return None
 
-    # 1. Honor the receipt's own resolved audit_path first (identical to verify_packet).
+    # 1. Honor the receipt's literal recorded audit_path first (without _resolve_audit_trace's
+    #    sibling fallback so relocated bundles still verify audit_head_hash across candidates).
     raw_audit_path = receipt.get("audit_path")
     if isinstance(raw_audit_path, str) and raw_audit_path:
-        try:
-            resolved = _resolve_audit_trace(packet_dir, raw_audit_path, None)
-        except (OSError, ValueError):
-            resolved = None
-        if resolved is not None and resolved.is_file() and not resolved.is_symlink():
-            return resolved
+        candidate = Path(raw_audit_path)
+        if candidate.name == f"{packet_dir.name}.jsonl":
+            if candidate.is_absolute():
+                try:
+                    resolved = resolve_trusted_root(candidate.parent) / candidate.name
+                except (OSError, ValueError):
+                    resolved = None
+                if resolved is not None and resolved.is_file() and not resolved.is_symlink():
+                    return resolved
+            elif ".." not in candidate.parts:
+                for base in (packet_dir.parent, packet_dir, packet_dir.parent.parent, Path.cwd()):
+                    try:
+                        base_res = base.resolve()
+                        rel_candidate = base_res / candidate
+                        if (
+                            rel_candidate.is_file()
+                            and not rel_candidate.is_symlink()
+                            and rel_candidate.resolve() == rel_candidate
+                            and rel_candidate.resolve().is_relative_to(base_res)
+                        ):
+                            return rel_candidate
+                    except (OSError, ValueError):
+                        continue
 
     # 2. Fallback search inside `root` (for cloned/relocated bundles), requiring audit_head_hash match when declared.
     expected_head = receipt.get("audit_head_hash") if isinstance(receipt.get("audit_head_hash"), str) else ""
-    candidates = [
-        packet_dir / f"{run_id}.jsonl",
-        packet_dir.parent / f"{run_id}.jsonl",
-        packet_dir.parent / "traces" / f"{run_id}.jsonl",
-        packet_dir.parent.parent / "traces" / f"{run_id}.jsonl",
-        root / f"{run_id}.jsonl",
-        root / "traces" / f"{run_id}.jsonl",
-    ]
+    try:
+        safe_run = safe_component(run_id)
+    except ValueError:
+        safe_run = None
+    trace_names: list[str] = []
+    for name in (f"{packet_dir.name}.jsonl", f"{safe_run}.jsonl" if safe_run else ""):
+        if name and name not in trace_names:
+            trace_names.append(name)
+    candidates: list[Path] = []
+    for trace_name in trace_names:
+        for cand in (
+            packet_dir / trace_name,
+            packet_dir.parent / trace_name,
+            packet_dir.parent / "traces" / trace_name,
+            packet_dir.parent.parent / "traces" / trace_name,
+            root / trace_name,
+            root / "traces" / trace_name,
+        ):
+            if cand not in candidates:
+                candidates.append(cand)
+    root_res = root.resolve()
     first_existing: Path | None = None
     for cand in candidates:
-        if cand.is_file() and not cand.is_symlink() and cand.resolve().is_relative_to(root.resolve()):
+        if cand.is_file() and not cand.is_symlink() and cand.resolve().is_relative_to(root_res):
             if first_existing is None:
                 first_existing = cand
             if expected_head:

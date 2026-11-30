@@ -420,6 +420,58 @@ class TestRedteamHarness(unittest.TestCase):
             self.assertTrue(parsed["ok"])
             self.assertEqual(parsed["custom_pack"]["counts"]["quarantined"], 1)
 
+    def test_verify_relocated_bundle_prefers_head_matching_trace_over_stale_traces_dir(self) -> None:
+        import hashlib
+        from frontier.safety.audit import AuditTrail
+
+        with tempfile.TemporaryDirectory(prefix="eb-ws3-reloc-") as tmp:
+            bundle = Path(tmp) / "bundle"
+            run_id = "reloc-run-1"
+            pdir = bundle / "output" / run_id
+            pdir.mkdir(parents=True)
+
+            ev_bytes = json.dumps({"schema_version": 1, "run_id": run_id, "claims": []}).encode("utf-8")
+            atomic_write(pdir / "evidence_packet.json", ev_bytes)
+            ev_sha = hashlib.sha256(ev_bytes).hexdigest()
+            artifact_hashes = {"evidence_packet.json": ev_sha}
+
+            # Wrong valid trace with same run_id in bundle/traces/
+            wrong_dir = bundle / "traces"
+            wrong_dir.mkdir(parents=True)
+            wrong_trail = AuditTrail(wrong_dir / f"{run_id}.jsonl", run_id=run_id)
+            wrong_trail.append(
+                "packet",
+                "packet_prepared",
+                "test",
+                {"status": "NO_VERIFIED_QUOTES", "artifact_hashes": {"evidence_packet.json": "0" * 64}},
+            )
+
+            # Real matching trace sitting at bundle root
+            right_trail = AuditTrail(bundle / f"{run_id}.jsonl", run_id=run_id)
+            right_entry = right_trail.append(
+                "packet",
+                "packet_prepared",
+                "test",
+                {"status": "NO_VERIFIED_QUOTES", "artifact_hashes": artifact_hashes},
+            )
+            right_head = right_entry["entry_hash"] if isinstance(right_entry, dict) else str(right_entry)
+
+            receipt = {
+                "schema_version": 2,
+                "run_id": run_id,
+                "status": "NO_VERIFIED_QUOTES",
+                "audit_path": f"/nonexistent/original/traces/{run_id}.jsonl",
+                "audit_head_hash": right_head,
+                "artifact_hashes": artifact_hashes,
+            }
+            atomic_write(pdir / "receipt.json", json.dumps(receipt, indent=2).encode("utf-8"))
+
+            report = verify_target(bundle)
+            pkt_checks = [c for c in report["checks"] if c["kind"] == "packet"]
+            self.assertEqual(len(pkt_checks), 1)
+            self.assertTrue(pkt_checks[0]["ok"], msg=json.dumps(report, indent=2))
+            self.assertEqual(Path(pkt_checks[0]["audit_path"]).resolve(), (bundle / f"{run_id}.jsonl").resolve())
+
     def test_run_redteam_full_json(self) -> None:
         report = run_redteam(repo_root=REPO_ROOT)
         self.assertTrue(report["ok"])

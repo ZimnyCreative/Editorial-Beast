@@ -84,8 +84,6 @@ _SAFE_UNIT_RE = re.compile(r"^[A-Za-z0-9 %$_./+-]{1,32}$")
 _SAFE_METRIC_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 _FALSIFIED_CLAIM_STATUSES = frozenset({"SIGN_FLIP", "MAGNITUDE_DRIFT", "QUOTE_DRIFTED", "FALSIFIED"})
 _UNVERIFIABLE_CLAIM_STATUSES = frozenset({"UNVERIFIABLE", "SOURCE_QUARANTINED", "UNDER_REVIEW"})
-_MAX_DECIMAL_INPUT_CHARS = 4096
-_MAX_DECIMAL_SIG_DIGITS = 2048
 _MAX_DECIMAL_FIXED_CHARS = 120
 
 _SAFE_ARTICLE_HREF_RE = re.compile(r"[A-Za-z0-9._-]+\.html")
@@ -1566,23 +1564,27 @@ def _dissent_free_text(dissent: dict) -> list[str]:
 
 
 def _parse_bounded_decimal(raw: object) -> Decimal | None:
-    """Parse any finite Decimal with bounded significant digits (never drops valid extreme exponents)."""
+    """Parse any finite Decimal within the sidecar byte budget (never drops valid extreme exponents)."""
     if raw is None or isinstance(raw, bool):
         return None
     if isinstance(raw, Decimal):
         dec = raw
-    else:
-        raw_str = str(raw).strip()
-        if not raw_str or len(raw_str) > _MAX_DECIMAL_INPUT_CHARS:
+    elif isinstance(raw, int):
+        dec = Decimal(raw)
+    elif isinstance(raw, str):
+        raw_str = raw.strip()
+        if not raw_str or len(raw_str) > _MAX_SIDECAR_BYTES:
             return None
         try:
             dec = Decimal(raw_str)
-        except (InvalidOperation, ValueError):
+        except (InvalidOperation, ValueError, DecimalException):
             return None
+    else:
+        return None
     if not dec.is_finite():
         return None
     tup = dec.as_tuple()
-    if not isinstance(tup.exponent, int) or len(tup.digits) > _MAX_DECIMAL_SIG_DIGITS:
+    if not isinstance(tup.exponent, int):
         return None
     return dec
 
@@ -1687,9 +1689,10 @@ def _verify_sealed_concession_commitment(sc: dict) -> bool:
     payload = {k: v for k, v in sc.items() if k != "draft_sha256"}
     try:
         obj = SealedConcession.from_dict(payload)
-    except (TypeError, ValueError):
+        computed = obj.commitment_sha256()
+    except (TypeError, ValueError, RecursionError, ArithmeticError, DecimalException):
         return False
-    return obj.commitment_sha256() == commit_sha
+    return computed == commit_sha
 
 
 def _render_sealed_concession_pill(
@@ -1842,11 +1845,14 @@ def _validate_reconcile_report_for_render(
     if is_canonical or require_draft_binding:
         from frontier.reconcile import verify_reconcile_decision
 
-        ok, _errors = verify_reconcile_decision(
-            report,
-            expect_lock_seal=expect_lock_seal,
-            valid_claim_ids=valid_claim_ids,
-        )
+        try:
+            ok, _errors = verify_reconcile_decision(
+                report,
+                expect_lock_seal=expect_lock_seal,
+                valid_claim_ids=valid_claim_ids,
+            )
+        except (TypeError, ValueError, RecursionError, ArithmeticError, DecimalException):
+            return None
         if not ok:
             return None
     if packet_draft_sha:
@@ -1960,9 +1966,16 @@ def _render_xray_status_strip(
     if resolved is None:
         reviews = packet.get("prior_position_review") or []
         if isinstance(reviews, list) and reviews and isinstance(reviews[0], dict):
-            raw_v = str(reviews[0].get("verdict") or reviews[0].get("shift") or "").strip().upper()
+            rev0 = reviews[0]
+            raw_v = str(rev0.get("verdict") or rev0.get("shift") or "").strip().upper()
             if raw_v == "REVERSED":
-                resolved = ("revised", "REVISED · CHANGED_MIND")
+                raw_tvn = str(rev0.get("then_vs_now") or "").strip().upper()
+                if raw_tvn in _ALLOWED_THEN_VS_NOW:
+                    resolved = ("revised", f"REVISED · {raw_tvn}")
+                elif rev0.get("changed_mind") is True:
+                    resolved = ("revised", "REVISED · CHANGED_MIND")
+                else:
+                    resolved = ("revised", "REVISED")
             elif raw_v == "REFINED":
                 resolved = ("revised", "REVISED")
             elif raw_v == "HELD":

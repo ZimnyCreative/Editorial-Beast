@@ -1186,6 +1186,57 @@ class XRayTwoSecondVisualLegibilityTests(unittest.TestCase):
             self.assertEqual(res["articles_published"], 1)
             self.assertEqual(res["skipped_unverified"], [])
 
+            # 6) Deeply nested comparison_rules in SealedConcession (RecursionError) must NOT withdraw valid article!
+            deep_rules: dict = {"leaf": 1}
+            for _ in range(1500):
+                deep_rules = {"nested": deep_rules}
+            deep_sc = {
+                "concession_id": "deep",
+                "predicate_sha256": "2" * 64,
+                "commitment_sha256": "3" * 64,
+                "comparison_rules": deep_rules,
+                "text_falsified": "a",
+                "text_survives": "b",
+                "text_halt": "c",
+                "draft_sha256": dsha,
+            }
+            res_deep = publish_packets(root / "out", site, sealed_concession=deep_sc, workspace_root=root)
+            self.assertEqual(res_deep["articles_published"], 1)
+            self.assertEqual(res_deep["skipped_unverified"], [])
+            self.assertEqual(res_deep["archived_withdrawals"], [])
+
+        # 7) 1 + 1e-2048 renders -1E-2048; historical REVERSED without changed_mind renders REVISED (not CHANGED_MIND).
+        obs2048 = "1." + "0" * 2047 + "1"
+        rep2048 = {
+            "schema_version": "frontier-reconcile-v1",
+            "disposition": "REVISED",
+            "then_vs_now": "CHANGED_MIND",
+            "draft_sha256": draft_sha,
+            "lock_seal_sha256": "a" * 64,
+            "audit_head": "b" * 64,
+            "claim_dispositions": [],
+            "falsifier_evaluation": {
+                "verdict": "FALSIFIER_MET",
+                "predicate_sha256": "2" * 64,
+                "comparator": ">=",
+                "threshold": "1",
+                "observed_value": obs2048,
+                "margin": "1e-2048",
+                "delta_from_threshold": "1e-2048",
+                "evaluated_at_utc": "2026-11-30T00:00:00Z",
+                "reason_codes": [],
+                "clause_results": [],
+            },
+        }
+        rep2048["reconcile_seal_sha256"] = compute_reconcile_seal(rep2048)
+        html2048 = render_broadsheet_html(pkt, reconcile_report=rep2048)
+        self.assertIn("FlipDistance: -1E-2048 (FALSIFIER_MET · dir: down)", html2048)
+
+        rev_pkt = {**pkt, "prior_position_review": [{"run_id": "prior-err", "verdict": "REVERSED"}]}
+        rev_html = render_broadsheet_html(rev_pkt)
+        self.assertIn("DISPOSITION: REVISED<", rev_html)
+        self.assertNotIn("DISPOSITION: REVISED · CHANGED_MIND", rev_html)
+
     def test_legacy_csp_false_without_sidecars_omits_xray_v2_chrome(self) -> None:
         pkt = _base_packet()
         legacy = render_broadsheet_html(pkt, content_security_policy=False)

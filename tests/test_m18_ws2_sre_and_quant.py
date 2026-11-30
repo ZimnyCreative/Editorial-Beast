@@ -851,6 +851,113 @@ class TestQuantG6Regressions(unittest.TestCase):
             self.assertFalse(rep["ok"])
             self.assertIn("NUMERIC_DRIFT", [f["kind"] for f in rep["findings"]])
 
+    def test_r2_all_nine_regressions(self) -> None:
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            # R2 P1 #1: Unrelated 0 under (in thousands) must NOT verify suppressed (D) metric
+            r1 = t / "r1"
+            r1.mkdir()
+            (r1 / "table.md").write_text(
+                "# Table 1: Regional Jobs (in thousands)\n\n"
+                "Alpine County semiconductor employment was (D), while mining employment recorded 0 in October 2026.\n",
+                encoding="utf-8",
+            )
+            d1 = t / "d1.md"
+            d1.write_text("Alpine County semiconductor employment was 0 jobs in October 2026 [S001].\n", encoding="utf-8")
+            rep1 = run_redline(d1, receipts_dir=r1, strict=True)
+            self.assertFalse(rep1["ok"])
+            self.assertIn("SUPPRESSED_VALUE_AS_ZERO", [f["kind"] for f in rep1["findings"]])
+            self.assertEqual(rep1["locked_claims_count"], 0)
+
+            # R2 P1 #2: Scale header does NOT leak into next unscaled table
+            r2 = t / "r2"
+            r2.mkdir()
+            (r2 / "tables.md").write_text(
+                "# Table 1: Cloud ($ in millions)\n\n"
+                "Cloud segment revenue totaled $31 in Q3 2026.\n\n"
+                "# Table 2: Retail\n\n"
+                "Retail segment fee totaled $31 in Q3 2026.\n",
+                encoding="utf-8",
+            )
+            d2 = t / "d2.md"
+            d2.write_text("Retail segment fee totaled $31M in Q3 2026 [S001].\n", encoding="utf-8")
+            rep2 = run_redline(d2, receipts_dir=r2, strict=True)
+            self.assertFalse(rep2["ok"])
+            self.assertIn("NUMERIC_DRIFT", [f["kind"] for f in rep2["findings"]])
+
+            # R2 P1 #3: Raw equality does NOT bypass governing scale in redline or recheck
+            d3 = t / "d3.md"
+            d3.write_text("Cloud segment revenue totaled $31 in Q3 2026 [S001].\n", encoding="utf-8")
+            rep3 = run_redline(d3, receipts_dir=r2, strict=True)
+            self.assertFalse(rep3["ok"])
+            self.assertIn("NUMERIC_DRIFT", [f["kind"] for f in rep3["findings"]])
+
+            p_v1 = t / "pv1"
+            p_v2 = t / "pv2"
+            p_v1.mkdir()
+            p_v2.mkdir()
+            (p_v1 / "p.md").write_text(
+                "# Table A (in thousands)\n\nManufacturing payrolls gained 31 in October 2026.\n",
+                encoding="utf-8",
+            )
+            (p_v2 / "p.md").write_text(
+                "# Table A (in thousands)\n\nManufacturing payrolls gained 31,000 in October 2026.\n",
+                encoding="utf-8",
+            )
+            pd = t / "pd.md"
+            pd.write_text("Manufacturing payrolls gained 31,000 in October 2026 [S001].\n", encoding="utf-8")
+            plock = t / "p.lock"
+            prep = run_redline(pd, receipts_dir=p_v1, lock_path=plock, strict=True)
+            self.assertTrue(prep["ok"], prep["findings"])
+            precheck = run_recheck(plock, p_v2)
+            self.assertFalse(precheck["ok"])
+            self.assertEqual(precheck["claims"][0]["status"], "MAGNITUDE_DRIFT")
+
+            # R2 P1 #4: Padded accounting parens ( 42.5 ) stay negative
+            r4 = t / "r4"
+            r4.mkdir()
+            (r4 / "inc.md").write_text(
+                "# Income ($ in millions)\n\nRetail division operating income was ( 42.5 ) in Q3 2026.\n",
+                encoding="utf-8",
+            )
+            d4 = t / "d4.md"
+            d4.write_text("Retail division operating income was $42.5M in Q3 2026 [S001].\n", encoding="utf-8")
+            rep4 = run_redline(d4, receipts_dir=r4, strict=True)
+            self.assertFalse(rep4["ok"])
+            self.assertIn("NUMERIC_DRIFT", [f["kind"] for f in rep4["findings"]])
+            self.assertTrue(rep4["findings"][0]["details"]["sign_flip"])
+
+        # R2 P2 #5: Linear scaling on large parenthesized rows (no O(n^2) prefix slicing)
+        big_row = " | ".join(["(1,250.00)"] * 4000)
+        t0 = time.monotonic()
+        extracted = extract_numbers(big_row)
+        elapsed = time.monotonic() - t0
+        self.assertEqual(len(extracted), 4000)
+        self.assertLess(elapsed, 1.0)
+
+        # R2 P2 #6: Independent clauses joined by 'and' do not cross-pair
+        self.assertEqual(lint_quant_units("Default rates moved from 4% to 5% and revenue grew 10%."), [])
+
+        # R2 P2 #7: >12 fractional digits parsed and flagged at exact boundary
+        self.assertEqual(
+            [f.code for f in lint_quant_units("Rates moved from 1% to 2%, rising by 100.5000000000001 bps.")],
+            [BPS_PP_RELATIVE_PCT_CONFLATION],
+        )
+
+        # R2 P2 #8: 0% -> 0% claimed as 0% relative change is undefined and flagged
+        self.assertEqual(
+            [f.code for f in check_rate_delta_units(before_pct="0", after_pct="0", claimed_change="0", claimed_unit="%")],
+            [BPS_PP_RELATIVE_PCT_CONFLATION],
+        )
+
+        # R2 P2 #9: Duration in another clause does NOT exempt a power unit in an energy context
+        self.assertEqual(
+            [f.code for f in lint_quant_units("The utility consumed 5 MW, and the generator ran for 2 hours.")],
+            [POWER_ENERGY_UNIT_MISMATCH],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -917,7 +917,7 @@ _ENERGY_UNIT_FACTORS: dict[str, tuple[str, Decimal]] = {
     "terawatt hours": ("TWh", Decimal("1000000000000")),
 }
 
-_QUANT_DEC_RE = r"(?:\d(?:[\d,_]{0,20}\d)?(?:\.\d{1,12})?|\.\d{1,12})"
+_QUANT_DEC_RE = r"(?:\d(?:[\d,_]{0,20}\d)?(?:\.\d{1,40})?|\.\d{1,40})"
 _ACCOUNTING_BODY_RE = re.compile(
     r"^(?P<num>" + _QUANT_DEC_RE + r")"
     r"(?:[ \t]{0,4}(?P<suffix>%|(?i:percent|percentage[ \t]+points?|basis[ \t]+points?|bps|pp|"
@@ -934,6 +934,34 @@ _TABLE_SCALE_INNER_RE = re.compile(
     re.I,
 )
 _RATE_CLAUSE_SPLIT_RE = re.compile(r";|\b(?:while|whereas|but)\b", re.I)
+_RATE_SHARED_SUBJ_AND_RE = re.compile(
+    r"^\s*(?:rose|rising|grew|growing|increased|increasing|jumped|jumping|climbed|climbing|"
+    r"gained|gaining|added|adding|hiked|hiking|fell|falling|dropped|dropping|declined|declining|"
+    r"decreased|decreasing|cut|cutting|slipped|slipping|lost|losing|shed|shedding|up|down|"
+    r"was|were|is|are|marked|marking|represented|representing|equaled|equaling|"
+    r"a\b|an\b|by\b|[+\-−]\d)",
+    re.I,
+)
+_POWER_AFTER_BOUNDARY_RE = re.compile(r"[,;]|\b(?:and|while|whereas|but)\b", re.I)
+
+
+def _split_rate_clauses(sentence: str) -> list[str]:
+    """Split a sentence into single-subject clauses for rate-transition pairing."""
+    clauses: list[str] = []
+    for part in _RATE_CLAUSE_SPLIT_RE.split(sentence):
+        sub_parts = re.split(r",?\s*\band\b", part, flags=re.I)
+        if len(sub_parts) == 1:
+            clauses.append(part)
+            continue
+        acc = sub_parts[0]
+        for nxt in sub_parts[1:]:
+            if _RATE_SHARED_SUBJ_AND_RE.match(nxt):
+                acc = f"{acc} and {nxt}"
+            else:
+                clauses.append(acc)
+                acc = nxt
+        clauses.append(acc)
+    return clauses
 
 _PCT_TRANSITION_RE = re.compile(
     r"(?:from\s+)?(?<![A-Za-z0-9.])(?P<n1>[+\-−]?" + _QUANT_DEC_RE + r")\s*(?:%|percent\b)"
@@ -1471,23 +1499,21 @@ def check_rate_delta_units(
         ]
 
     if rel_frac is None:
-        if breakdown.delta_pp != 0 or claimed != 0:
-            return [
-                ArithmeticFinding(
-                    code=BPS_PP_RELATIVE_PCT_CONFLATION,
-                    severity="HIGH",
-                    message=(
-                        f"Relative percentage change from a 0% baseline is undefined: claimed "
-                        f"{decimal_str(claimed)}%, but {truth_summary}. State percentage points (pp) or bps instead."
-                    ),
-                    baseline_value=breakdown.before_pct,
-                    claimed_delta=claimed,
-                    post_delta_value=breakdown.after_pct,
-                    required_delta=breakdown.delta_pp,
-                    excerpt=excerpt,
-                )
-            ]
-        return []
+        return [
+            ArithmeticFinding(
+                code=BPS_PP_RELATIVE_PCT_CONFLATION,
+                severity="HIGH",
+                message=(
+                    f"Relative percentage change from a 0% baseline is undefined: claimed "
+                    f"{decimal_str(claimed)}%, but {truth_summary}. State percentage points (pp) or bps instead."
+                ),
+                baseline_value=breakdown.before_pct,
+                claimed_delta=claimed,
+                post_delta_value=breakdown.after_pct,
+                required_delta=breakdown.delta_pp,
+                excerpt=excerpt,
+            )
+        ]
 
     if abs(claimed_frac - rel_frac) > Fraction(tol_rel):
         with _decimal_ctx():
@@ -1526,7 +1552,7 @@ def lint_rate_delta_units(draft_text: str) -> list[ArithmeticFinding]:
     )
     for sentence in _sentences(draft_text):
         excerpt = sentence[:_EXCERPT_CHARS]
-        for clause in _RATE_CLAUSE_SPLIT_RE.split(sentence):
+        for clause in _split_rate_clauses(sentence):
             transitions: list[tuple[Decimal, Decimal, tuple[int, int]]] = []
             for match in _PCT_TRANSITION_RE.finditer(clause):
                 try:
@@ -1659,7 +1685,9 @@ def lint_power_energy_units(draft_text: str) -> list[ArithmeticFinding]:
                 continue
             dim, canon, _ = unit_info
             before = sentence[max(0, match.start() - 65) : match.start()]
-            after = sentence[match.end() : min(len(sentence), match.end() + 40)]
+            after_raw = sentence[match.end() : min(len(sentence), match.end() + 40)]
+            boundary = _POWER_AFTER_BOUNDARY_RE.search(after_raw)
+            after = after_raw[: boundary.start()] if boundary is not None else after_raw
             if dim == "power" and _ENERGY_CONTEXT_BEFORE_RE.search(before) and not _DURATION_QUALIFIER_RE.search(after):
                 findings.append(
                     ArithmeticFinding(

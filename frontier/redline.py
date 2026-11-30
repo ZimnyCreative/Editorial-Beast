@@ -474,20 +474,31 @@ def extract_numbers(text: str) -> list[ExtractedNumber]:
         sign_str = m.group("sign") or ""
         has_grouping = "," in raw_num or "_" in raw_num
 
-        # Detect accounting parenthetical negatives such as (1,250.00), ($42.5M), or table cell | (350) |.
-        has_open_paren = m.start() > 0 and norm[m.start() - 1] == "("
-        has_close_paren = m.end() < len(norm) and norm[m.end()] == ")"
+        # Detect accounting parenthetical negatives such as (1,250.00), ($42.5M), ( 42.5 ), or | (350) | in O(1).
+        n_len = len(norm)
+        left_i = m.start() - 1
+        while left_i >= 0 and m.start() - left_i <= 4 and norm[left_i] in (" ", "\t"):
+            left_i -= 1
+        has_open_paren = left_i >= 0 and norm[left_i] == "("
+        right_i = m.end()
+        while right_i < n_len and right_i - m.end() <= 4 and norm[right_i] in (" ", "\t"):
+            right_i += 1
+        has_close_paren = right_i < n_len and norm[right_i] == ")"
         is_phone_area_code = has_open_paren and has_close_paren and bool(
-            re.match(r"^\)\s*\d{3}[-.\s]\d{4}\b", norm[m.end() :])
+            re.match(r"^\)[ \t]{0,4}\d{3}[-.\s]\d{4}\b", norm[right_i : min(n_len, right_i + 20)])
         )
-        prefix_before_paren = norm[: m.start() - 1].rstrip() if has_open_paren else ""
-        suffix_after_paren = norm[m.end() + 1 :].lstrip() if has_close_paren else ""
-        in_table_cell_parens = (
-            has_open_paren
-            and has_close_paren
-            and (not prefix_before_paren or prefix_before_paren[-1] in ("|", ",", "\t", ":"))
-            and (not suffix_after_paren or suffix_after_paren[0] in ("|", ",", "\t", "\n"))
-        )
+        in_table_cell_parens = False
+        if has_open_paren and has_close_paren:
+            p = left_i - 1
+            while p >= 0 and norm[p] in (" ", "\t"):
+                p -= 1
+            q = right_i + 1
+            while q < n_len and norm[q] in (" ", "\t"):
+                q += 1
+            in_table_cell_parens = (
+                (p < 0 or norm[p] in ("|", ",", "\t", ":", "\n"))
+                and (q >= n_len or norm[q] in ("|", ",", "\t", "\n"))
+            )
         has_decimal = "." in raw_num
 
         scale = Decimal(1)
@@ -558,7 +569,7 @@ def extract_numbers(text: str) -> list[ExtractedNumber]:
         raw_out = m.group(0).strip()
         if is_accounting_neg:
             val = -abs(val)
-            span = (m.start() - 1, m.end() + 1)
+            span = (left_i, right_i + 1)
             raw_out = norm[span[0] : span[1]].strip()
         elif sign_str == "-":
             val = -abs(val)
@@ -1539,12 +1550,37 @@ def _has_explicit_magnitude_suffix(num: ExtractedNumber) -> bool:
     return bool(_EXPLICIT_MAG_SUFFIX_RE.search(raw))
 
 
-def _governing_scale_header(headers: list[TableScaleHeader], line_no: int) -> TableScaleHeader | None:
-    """Return the most recent table scale header at or before ``line_no``, or ``None``."""
+_TABLE_SECTION_BOUNDARY_RE = re.compile(
+    r"^\s*(?:#{1,6}\s+|(?:table|schedule|exhibit)\s+[A-Za-z0-9]|(?:---+|\*\*\*+|___+)\s*$)",
+    re.I,
+)
+
+
+def _detect_table_boundaries(text: str) -> list[int]:
+    """Return 1-based line numbers where a new section or table starts."""
+    return [
+        line_no
+        for line_no, line in enumerate(text.splitlines(), start=1)
+        if _TABLE_SECTION_BOUNDARY_RE.match(line)
+    ]
+
+
+def _governing_scale_header(
+    headers: list[TableScaleHeader],
+    line_no: int,
+    boundaries: list[int] | None = None,
+) -> TableScaleHeader | None:
+    """Return the most recent table scale header governing ``line_no`` within the same table/section."""
     governing: TableScaleHeader | None = None
     for hdr in headers:
         if hdr.line_no <= line_no and (governing is None or hdr.line_no >= governing.line_no):
             governing = hdr
+    if governing is None:
+        return None
+    if boundaries:
+        for b_line in boundaries:
+            if governing.line_no < b_line <= line_no:
+                return None
     return governing
 
 
@@ -1666,6 +1702,9 @@ def _check_numeric_alignment(
     source_scale_headers: dict[str, list[TableScaleHeader]] = {
         s.source_id: detect_table_scale_headers(s.clean_text or "") for s in external_sources
     }
+    source_table_boundaries: dict[str, list[int]] = {
+        s.source_id: _detect_table_boundaries(s.clean_text or "") for s in external_sources
+    }
     quote_pool = _all_source_quotes(external_sources)
     docs_tokens = [_bm25_tokens(q.text) for _, q in quote_pool]
     docs_filtered_nums = [_filter_alignment_numbers(q.text, extract_numbers(q.text)) for _, q in quote_pool]
@@ -1753,27 +1792,36 @@ def _check_numeric_alignment(
                     if vq.source_id not in external_cited_ids:
                         continue
                     vq_norm_q = _normalize_quotes(vq.text)
-                    src_nums = [sn for sn in docs_filtered_nums[idx] if _units_compatible(sn.unit, num.unit)]
                     all_src_nums = docs_filtered_nums[idx]
                     shared = _non_digit_context_tokens(set(q_tokens) & set(docs_tokens[idx]))
                     sup_matches = _find_suppression_matches(vq_norm_q) if num.value == 0 and len(shared) >= 2 else []
                     subject_sup = [
                         tok for tok, pos in sup_matches if _same_subject_series(sent_subject_words, vq_norm_q, pos)
                     ]
+                    governing_hdr = _governing_scale_header(
+                        source_scale_headers.get(src.source_id, []),
+                        vq.line_start,
+                        source_table_boundaries.get(src.source_id, []),
+                    )
+                    src_nums: list[ExtractedNumber] = []
+                    for sn in all_src_nums:
+                        if num.value == 0 and not _same_subject_series(sent_subject_words, vq_norm_q, sn.span[0]):
+                            continue
+                        scaled_sn = _apply_governing_table_scale(sn, num.unit, governing_hdr)
+                        if scaled_sn is not None:
+                            src_nums.append(scaled_sn)
+                        elif _units_compatible(sn.unit, num.unit):
+                            src_nums.append(sn)
                     exact_hits = [
                         sn for sn in src_nums
-                        if (
-                            sn.value == num.value
-                            or (local_neg_desc and num.sign >= 0 and sn.sign < 0 and abs(sn.value) == abs(num.value))
-                        )
-                        and (
-                            num.value != 0
-                            or _same_subject_series(sent_subject_words, vq_norm_q, sn.span[0])
-                        )
+                        if sn.value == num.value
+                        or (local_neg_desc and num.sign >= 0 and sn.sign < 0 and abs(sn.value) == abs(num.value))
                     ]
                     if num_is_pe:
                         for sn in all_src_nums:
                             if sn.unit == num.unit:
+                                continue
+                            if num.value == 0 and not _same_subject_series(sent_subject_words, vq_norm_q, sn.span[0]):
                                 continue
                             rel = _power_energy_relation(num, sn)
                             if rel is None:
@@ -1788,26 +1836,12 @@ def _check_numeric_alignment(
                                     src_nums.append(conv)
                             elif rel[0] == "DIMENSION_MISMATCH" and len(shared) >= 2:
                                 cited_pe_mismatch.append((scores[idx], src, vq, sn, shared))
-                    if not exact_hits and len(shared) >= 2:
-                        governing_hdr = _governing_scale_header(
-                            source_scale_headers.get(src.source_id, []), vq.line_start
-                        )
+                    if not exact_hits and len(shared) >= 2 and num.unit == "%":
                         for sn in all_src_nums:
-                            if num.unit == "%" and sn.unit == "count" and sn.value == num.value:
+                            if num.value == 0 and not _same_subject_series(sent_subject_words, vq_norm_q, sn.span[0]):
+                                continue
+                            if sn.unit == "count" and sn.value == num.value:
                                 exact_hits.append(sn)
-                                continue
-                            scaled_sn = _apply_governing_table_scale(sn, num.unit, governing_hdr)
-                            if scaled_sn is None:
-                                continue
-                            if scaled_sn.value == num.value or (
-                                local_neg_desc
-                                and num.sign >= 0
-                                and scaled_sn.sign < 0
-                                and abs(scaled_sn.value) == abs(num.value)
-                            ):
-                                exact_hits.append(scaled_sn)
-                            elif governing_hdr is not None:
-                                src_nums.append(scaled_sn)
                     if not exact_hits and num.value == 0 and len(shared) >= 2 and sup_matches:
                         chosen_tok = subject_sup[0] if subject_sup else sup_matches[0][0]
                         cited_suppressed.append((scores[idx], src, vq, chosen_tok, shared))
@@ -1815,6 +1849,14 @@ def _check_numeric_alignment(
                         cited_exact.append((scores[idx], src, vq, exact_hits[0], shared))
                     elif src_nums and scores[idx] > 0.0 and len(shared) >= 2:
                         cited_qualifying.append((scores[idx], src, vq, src_nums, shared))
+
+                if cited_exact and cited_qualifying:
+                    cited_exact.sort(key=lambda item: (item[0], len(item[4])), reverse=True)
+                    cited_qualifying.sort(key=lambda item: (item[0], len(item[4])), reverse=True)
+                    best_ex_score, _, _, _, best_ex_shared = cited_exact[0]
+                    top_q_score, _, _, _, top_q_shared = cited_qualifying[0]
+                    if len(top_q_shared) > len(best_ex_shared) and top_q_score > best_ex_score * 1.25:
+                        cited_exact = []
 
                 if cited_exact:
                     cited_exact.sort(key=lambda item: (item[0], len(item[4])), reverse=True)
@@ -1980,15 +2022,25 @@ def _check_numeric_alignment(
                 subject_sup = [
                     tok for tok, pos in sup_matches if _same_subject_series(sent_subject_words_uncited, vq_norm_q, pos)
                 ]
-                governing_hdr = _governing_scale_header(source_scale_headers.get(src.source_id, []), vq.line_start)
-                src_nums = [
-                    sn for sn in docs_filtered_nums[idx]
-                    if sn.unit == num.unit
-                    and (num.value != 0 or _same_subject_series(sent_subject_words_uncited, vq_norm_q, sn.span[0]))
-                ]
+                governing_hdr = _governing_scale_header(
+                    source_scale_headers.get(src.source_id, []),
+                    vq.line_start,
+                    source_table_boundaries.get(src.source_id, []),
+                )
+                src_nums: list[ExtractedNumber] = []
+                for sn in docs_filtered_nums[idx]:
+                    if num.value == 0 and not _same_subject_series(sent_subject_words_uncited, vq_norm_q, sn.span[0]):
+                        continue
+                    scaled_sn = _apply_governing_table_scale(sn, num.unit, governing_hdr)
+                    if scaled_sn is not None:
+                        src_nums.append(scaled_sn)
+                    elif sn.unit == num.unit:
+                        src_nums.append(sn)
                 if num_is_pe:
                     for sn in docs_filtered_nums[idx]:
                         if sn.unit == num.unit:
+                            continue
+                        if num.value == 0 and not _same_subject_series(sent_subject_words_uncited, vq_norm_q, sn.span[0]):
                             continue
                         rel = _power_energy_relation(num, sn)
                         if rel is None:
@@ -1999,19 +2051,6 @@ def _check_numeric_alignment(
                                 src_nums.append(conv)
                         elif rel[0] == "DIMENSION_MISMATCH":
                             pe_mismatches.append((scores[idx], src, vq, sn, shared))
-                if governing_hdr is not None:
-                    scaled_candidates: list[ExtractedNumber] = []
-                    for sn in docs_filtered_nums[idx]:
-                        if subject_sup and not _same_subject_series(sent_subject_words_uncited, vq_norm_q, sn.span[0]):
-                            continue
-                        scaled_sn = _apply_governing_table_scale(sn, num.unit, governing_hdr)
-                        if scaled_sn is not None:
-                            scaled_candidates.append(scaled_sn)
-                    if scaled_candidates:
-                        if any(sc.value == num.value for sc in scaled_candidates):
-                            src_nums = scaled_candidates
-                        elif not src_nums:
-                            src_nums = scaled_candidates
                 if src_nums:
                     qualifying.append((scores[idx], src, vq, src_nums, shared))
                 elif num.value == 0 and sup_matches:
@@ -4602,6 +4641,9 @@ def run_recheck(
     recheck_scale_headers: dict[str, list[TableScaleHeader]] = {
         s.source_id: detect_table_scale_headers(s.clean_text or "") for s in eligible_sources
     }
+    recheck_table_boundaries: dict[str, list[int]] = {
+        s.source_id: _detect_table_boundaries(s.clean_text or "") for s in eligible_sources
+    }
     quote_pool = _all_source_quotes(eligible_sources)
     docs_tokens = [_bm25_tokens(q.text) for _, q in quote_pool]
 
@@ -4862,26 +4904,21 @@ def run_recheck(
                             and _same_subject_series(locked_scope_words, vq_norm, sn.span[0])
                         ]
                         governing_hdr = _governing_scale_header(
-                            recheck_scale_headers.get(src.source_id, []), vq.line_start
+                            recheck_scale_headers.get(src.source_id, []),
+                            vq.line_start,
+                            recheck_table_boundaries.get(src.source_id, []),
                         )
                         src_nums: list[ExtractedNumber] = []
                         for sn in in_scope_passage_nums:
-                            if sn.unit == old_unit:
-                                if sn.value == old_val:
-                                    src_nums.append(sn)
-                                elif governing_hdr is not None:
-                                    scaled_sn = _apply_governing_table_scale(sn, old_unit, governing_hdr)
-                                    src_nums.append(scaled_sn if scaled_sn is not None else sn)
-                                else:
-                                    src_nums.append(sn)
+                            scaled_sn = _apply_governing_table_scale(sn, old_unit, governing_hdr)
+                            if scaled_sn is not None:
+                                src_nums.append(scaled_sn)
+                            elif sn.unit == old_unit:
+                                src_nums.append(sn)
                             elif old_pe is not None:
                                 conv = _convert_power_energy_to_unit(sn, old_unit)
                                 if conv is not None:
                                     src_nums.append(conv)
-                            elif governing_hdr is not None:
-                                scaled_sn = _apply_governing_table_scale(sn, old_unit, governing_hdr)
-                                if scaled_sn is not None:
-                                    src_nums.append(scaled_sn)
                         if not src_nums:
                             sup_hits = _find_suppression_matches(vq_norm)
                             subj_sup = [

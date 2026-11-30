@@ -4,7 +4,7 @@
 
 **Zero-key `$0.00` verification (`<15s`, `0` API keys):** `python3 -m frontier proof` · `python3 -m frontier redteam --json` · `python3 -m frontier gauntlet --json` · `python3 -I scripts/verify_evolving.py --replay --json` · trap pack `0/120` canary leaks · optional live Gemini `$0.05–$0.11` per essay.
 
-**4-Stage Lifecycle:** `1. Lock` (`redline` / `claims.lock`) → `2. Audit & Diff` (`spike` / `diff --git`) → `3. Watch & Abstain` (`check-falsifiers` / `NO_NEW_EDITION_HELD`, `0` tokens) → `4. Retract, Recall & Halt` (`reconcile` / `recall` / `KILL_SWITCH`).
+**4-Stage Lifecycle:** `1. Lock` (`redline` / `claims.lock`) → `2. Audit & Diff` (`spike` / `diff --git`) → `3. Watch & Abstain` (`check-falsifiers` lexical watch + `reconcile --falsifier-spec` / `NO_NEW_EDITION_HELD`, `0` tokens) → `4. Retract, Recall & Halt` (`reconcile` / `recall` / `KILL_SWITCH`).
 
 ### ▶ [Open the Zero-JS Offline Newsroom Portal (`examples/showcase/index.html`)](examples/showcase/index.html) · [Freshness Statement (`FRESHNESS.md`)](FRESHNESS.md)
 
@@ -25,7 +25,7 @@ Editorial Beast is not a chatbot wrapper. It is a deterministic, SHA-256 hash-se
 
 1. **Lock:** Bind numeric claims and verbatim quotes in any draft to SHA-256 primary-source line spans (`claims.lock`).
 2. **Audit & Diff:** Run the `$0.00` Truth Firewall (`spike`, `redline`, `diff --before/--after`, `diff --git`) on human or AI drafts to catch sign flips, unit errors, and undisclosed walkbacks.
-3. **Watch & Abstain:** Evaluate declarative `Decimal` falsifiers against new filings (`check-falsifiers`). Noise, typos, and wrong-docket notices return `NO_NEW_EDITION_HELD` (`0` LLM tokens, `$0.00`, `exit 0`).
+3. **Watch & Abstain:** Screen new filings with the lexical candidate watchdog (`check-falsifiers`: `CLEAR` / `WATCH` / `TRIGGER_CANDIDATE`) and adjudicate declarative `Decimal` predicates via `reconcile --falsifier-spec`. Noise, typos, and wrong-docket notices return `NO_NEW_EDITION_HELD` (`0` LLM tokens, `$0.00`, `exit 0`).
 4. **Retract, Recall & Halt:** When a load-bearing fact flips, `reconcile` classifies `CHANGED_MIND` vs. `ORIGINAL_ERROR` (`exit 3`) or opens an Evidence Warrant (`warrant.json`, `exit 4`), `falsifier.py` (`evaluate_sealed_concession`) reveals `0`-token pre-sealed `SealedConcession` text, and `recall` halts downstream `eb:pin` documents.
 
 ### Practitioners' Risk-Control Translation Table
@@ -34,7 +34,7 @@ Editorial Beast is not a chatbot wrapper. It is a deterministic, SHA-256 hash-se
 | --- | --- | --- | --- |
 | **1** | `claims.lock` (`redline` / `spike`) | Executable Dependency Lockfile for Prose | Pins every numeric figure and verbatim quote to SHA-256 primary-source line spans; separates `VERIFIED`, `UNVERIFIABLE` (never struck through), and `FALSIFIED` |
 | **2** | `diff --before/--after` & `diff --git` | Silent-Walkback & Regression Gate | Detects undisclosed modal softening (`must` → `may`), dropped commitments, and magnitude shifts across draft revisions or git history (`exit 1` with `--strict`) |
-| **3** | `falsifier.py` + `FlipDistance` + `check-falsifiers` | Automated Circuit-Breaker & Restraint Watchdog | Evaluates exact `Decimal` predicates against SHA-256 evidence; abstains at `0` LLM tokens (`NO_NEW_EDITION_HELD`) on typos, noise, and unrelated dockets |
+| **3** | `falsifier.py` + `FlipDistance` + `reconcile --falsifier-spec` (`check-falsifiers` leads) | Automated Circuit-Breaker & Restraint Watchdog | Screens lexical leads (`CLEAR`/`WATCH`/`TRIGGER_CANDIDATE`) and evaluates exact `Decimal` predicates against SHA-256 evidence; abstains at `0` LLM tokens (`NO_NEW_EDITION_HELD`) on typos, noise, and unrelated dockets |
 | **4** | `reconcile` + `SealedConcession` + `recall` (`eb:pin`) | Incident Retraction & Downstream Recall Cascade | Distinguishes `CHANGED_MIND` vs. `ORIGINAL_ERROR` (`exit 3`), pairs with `0`-token `SealedConcession` evaluation, emits fail-closed `warrant.json` on missing filings (`exit 4`), and halts pinned downstream docs |
 | **5** | `external_publishing = false` + `KILL_SWITCH` + Budget Lock | Intentional Human Release Gate & Hard Kill Boundary | Strict/modern galleys render offline with `CSP: script-src 'none'` (frozen archival Flagship #6 HTML preserved byte-exact); mid-flight socket `SHUT_RDWR` aborts `<500ms` (`exit 130`); `fcntl.flock` spend cap halts at `exit 42` |
 

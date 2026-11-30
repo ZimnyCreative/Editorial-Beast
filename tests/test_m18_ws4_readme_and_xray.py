@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from frontier.falsifier import SealedConcession
 from frontier.publish import (
     _XRAY_V2_CSS,
     _flip_distance_binds,
@@ -186,7 +187,6 @@ class XRayTwoSecondVisualLegibilityTests(unittest.TestCase):
         pkt = _base_packet()
         draft_sha = pkt["artifact_hashes"]["draft.md"]
         pred_sha = "1" * 64
-        commit_sha = "2" * 64
         report = {
             "disposition": "REVISED",
             "then_vs_now": "CHANGED_MIND",
@@ -226,11 +226,16 @@ class XRayTwoSecondVisualLegibilityTests(unittest.TestCase):
             "flip_direction": "down",
             "draft_sha256": draft_sha,
         }
-        sc = {
-            "commitment_sha256": commit_sha,
-            "predicate_sha256": pred_sha,
-            "draft_sha256": draft_sha,
-        }
+        concession = SealedConcession(
+            concession_id="ws4-concession-01",
+            predicate_sha256=pred_sha,
+            comparison_rules={"logic": "AND", "tie_policy": "inclusive_triggers", "clauses": []},
+            text_falsified="Thesis retracted cleanly.",
+            text_survives="Thesis held.",
+            text_halt="Halted pending primary data.",
+        ).with_commitment()
+        commit_sha = concession.commitment_sha256()
+        sc = {**concession.to_dict(), "draft_sha256": draft_sha}
         diff = {
             "before_name": "v1.md",
             "after_name": "v2.md",
@@ -520,6 +525,125 @@ class XRayTwoSecondVisualLegibilityTests(unittest.TestCase):
             self.assertIn("VERIFIED (1)", page)
             self.assertIn("FALSIFIED (1)", page)
             self.assertIn("Claim Verification Ledger (1 verified · 0 unverifiable · 1 falsified)", page)
+
+    def test_r2_hardening_full_concession_valid_claims_blocked_typed_and_same_record_line(self) -> None:
+        pkt = _base_packet()
+        draft_sha = pkt["artifact_hashes"]["draft.md"]
+        pred_a = "1" * 64
+        pred_b = "2" * 64
+
+        # 1) Digest-only SealedConcession MUST be rejected; full payload without independent predicate has NO MATCH;
+        #    contradictory FlipDistance predicate suppresses the concession.
+        self.assertFalse(
+            _sealed_concession_binds({"commitment_sha256": "3" * 64, "predicate_sha256": pred_a, "draft_sha256": draft_sha}, draft_sha)
+        )
+        full_sc = SealedConcession(
+            concession_id="c-r2",
+            predicate_sha256=pred_a,
+            comparison_rules={"logic": "AND", "tie_policy": "inclusive_triggers", "clauses": []},
+            text_falsified="Retracted.",
+            text_survives="Held.",
+            text_halt="Halted.",
+        ).with_commitment().to_dict()
+        full_sc["draft_sha256"] = draft_sha
+        no_indep_html = render_broadsheet_html(pkt, sealed_concession=full_sc)
+        self.assertIn("SealedConcession · sha256:", no_indep_html)
+        self.assertNotIn("MATCH", no_indep_html)
+        conflict_fd_html = render_broadsheet_html(
+            pkt,
+            flip_distance={"verdict": "NO_NEW_EDITION_HELD", "predicate_sha256": pred_b, "draft_sha256": draft_sha},
+            sealed_concession=full_sc,
+        )
+        self.assertNotIn("SealedConcession", conflict_fd_html)
+
+        # 2) Historical HELD review must NOT override a current PRE_EMBARGO_PENDING FlipDistance.
+        hist_pkt = {**pkt, "prior_position_review": [{"run_id": "prior-01", "verdict": "HELD"}]}
+        pending_html = render_broadsheet_html(hist_pkt, flip_distance={"verdict": "PRE_EMBARGO_PENDING"})
+        self.assertIn("DISPOSITION: UNDER_REVIEW", pending_html)
+        self.assertNotIn("DISPOSITION: HELD", pending_html)
+
+        # 3) Reconcile report blocking C001 via warrant_blocking_claim_ids must NOT mark C001 VERIFIED;
+        #    typed_affected_claim_ids on REVISED must mark C002 FALSIFIED; canonical falsifier_evaluation computes -10000 jobs.
+        typed_report = {
+            "schema_version": "frontier-reconcile-v1",
+            "disposition": "REVISED",
+            "then_vs_now": "CHANGED_MIND",
+            "draft_sha256": draft_sha,
+            "lock_seal_sha256": "a" * 64,
+            "audit_head": "b" * 64,
+            "typed_affected_claim_ids": ["C002"],
+            "warrant_blocking_claim_ids": ["C001"],
+            "claim_dispositions": [
+                {"claim_id": "C001", "disposition": "HELD", "recheck_status": "HELD", "sentence": "Blocked claim."},
+                {"claim_id": "C002", "disposition": "HELD", "recheck_status": "HELD", "sentence": "Typed-fired claim."},
+            ],
+            "falsifier_evaluation": {
+                "verdict": "FALSIFIER_MET",
+                "predicate_sha256": pred_a,
+                "comparator": ">=",
+                "threshold": "30000",
+                "observed_value": "40000",
+                "unit": "jobs",
+                "evaluated_at_utc": "2026-11-06T18:00:00Z",
+                "reason_codes": [],
+                "clause_results": [],
+            },
+        }
+        typed_report["reconcile_seal_sha256"] = compute_reconcile_seal(typed_report)
+        typed_html = render_broadsheet_html(pkt, reconcile_report=typed_report)
+        self.assertIn("Claim Verification Ledger (0 verified · 1 unverifiable · 1 falsified)", typed_html)
+        self.assertIn("FlipDistance: -10000 jobs (FALSIFIER_MET · dir: down)", typed_html)
+
+        # 4) valid_claim_ids check rejects sealed report naming unknown C999.
+        bad_claim_report = {
+            "schema_version": "frontier-reconcile-v1",
+            "disposition": "HELD",
+            "draft_sha256": draft_sha,
+            "lock_seal_sha256": "a" * 64,
+            "audit_head": "b" * 64,
+            "claim_dispositions": [{"claim_id": "C999", "disposition": "HELD", "recheck_status": "HELD"}],
+        }
+        bad_claim_report["reconcile_seal_sha256"] = compute_reconcile_seal(bad_claim_report)
+        self.assertFalse(
+            _reconcile_report_binds(
+                bad_claim_report,
+                draft_sha,
+                lock_seal_sha256="a" * 64,
+                valid_claim_ids=frozenset({"C001"}),
+            )
+        )
+
+        # 5) Revised filing with different new_source_sha256 must NOT borrow old locked line_start (L3).
+        with tempfile.TemporaryDirectory(prefix="eb-ws4-lines-") as tmp:
+            root = Path(tmp).resolve()
+            r1 = root / "r1"
+            r2 = root / "r2"
+            r1.mkdir()
+            r2.mkdir()
+            (r1 / "a.txt").write_text(
+                "Published: 2026-10-02\nBaseline note.\nSeptember payrolls rose +29,000 jobs.\n",
+                encoding="utf-8",
+            )
+            (r2 / "a.txt").write_text(
+                "Published: 2026-11-06\nInserted preface.\nBaseline note.\nSeptember payrolls rose +29,000 jobs.\n",
+                encoding="utf-8",
+            )
+            draft_p = root / "draft.md"
+            dtxt = "# Title\n\nDeck.\n\nSeptember payrolls rose +29,000 jobs.\n"
+            draft_p.write_text(dtxt, encoding="utf-8")
+            lpath = root / "draft.claims.lock"
+            run_redline(draft_p, receipts_dir=r1, lock_path=lpath)
+            lock_doc = json.loads(lpath.read_text(encoding="utf-8"))
+            dec = run_reconcile(lpath, feed_dir=r2, state_dir=root / "st", out_path=root / "rep.json")
+            r2_sha = hashlib.sha256((r2 / "a.txt").read_bytes()).hexdigest()
+            p2 = {
+                **pkt,
+                "artifact_hashes": {"draft.md": hashlib.sha256(dtxt.encode("utf-8")).hexdigest()},
+                "clean_source_records": [{"source_id": "S001", "sha256": lock_doc["sources"][0]["sha256"]}],
+            }
+            out_html = render_broadsheet_html(p2, claims_lock=lock_doc, reconcile_report=dec)
+            self.assertIn(f"sha256:{r2_sha[:10]}", out_html)
+            self.assertNotIn("S001:L3", out_html)
 
     def test_legacy_csp_false_without_sidecars_omits_xray_v2_chrome(self) -> None:
         pkt = _base_packet()

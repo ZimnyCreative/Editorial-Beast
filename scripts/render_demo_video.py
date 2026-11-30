@@ -36,6 +36,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -201,6 +202,7 @@ def _collect_offline_measurements(*, fast: bool = False, commit_sha: str | None 
             "tamper_verify": None,
             "redteam": None,
             "keenable": None,
+            "dpa_diff": None,
         }
 
     t0 = time.monotonic()
@@ -237,6 +239,47 @@ def _collect_offline_measurements(*, fast: bool = False, commit_sha: str | None 
     if not keenable.get("ok"):
         raise RuntimeError(f"keenable_field_audit --verify-offline failed: {keenable}")
 
+    real_tmp_base = Path(tempfile.gettempdir()).resolve()
+    with tempfile.TemporaryDirectory(prefix="eb-video-dpa-", dir=str(real_tmp_base)) as dpa_tmp:
+        dpa_sarif = Path(dpa_tmp) / "dpa.sarif"
+        dpa_html = Path(dpa_tmp) / "walkback.html"
+        dpa_proc = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-m",
+                "frontier",
+                "diff",
+                "--offline",
+                "--before",
+                "examples/dpa_defined_term_walkback/v1_dpa.md",
+                "--after",
+                "examples/dpa_defined_term_walkback/v2_dpa.md",
+                "--sarif",
+                str(dpa_sarif),
+                "--html",
+                str(dpa_html),
+                "--strict",
+                "--json",
+            ],
+            cwd=str(REPO_ROOT),
+            env=_clean_env(),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        if dpa_proc.returncode != 1 or not dpa_sarif.is_file() or not dpa_html.is_file():
+            raise RuntimeError(f"DPA diff measurement failed (rc={dpa_proc.returncode}): {dpa_proc.stderr}")
+        dpa_diff = json.loads(dpa_proc.stdout)
+        if dpa_diff.get("category_counts", {}).get("EFFECTIVE_CHANGE_VIA_DEFINITION") != 3:
+            raise RuntimeError(f"DPA diff expected 3 EFFECTIVE_CHANGE_VIA_DEFINITION findings: {dpa_diff}")
+        sarif_results = json.loads(dpa_sarif.read_text(encoding="utf-8")).get("runs", [{}])[0].get("results", [])
+        if len(sarif_results) != 3 or not all(
+            r.get("properties", {}).get("excerpt_redacted") is True for r in sarif_results
+        ):
+            raise RuntimeError(f"DPA SARIF did not verify 3 excerpt_redacted=true findings: {sarif_results}")
+
     return {
         **static_meta,
         "measured": True,
@@ -246,6 +289,7 @@ def _collect_offline_measurements(*, fast: bool = False, commit_sha: str | None 
         "tamper_verify": tamper,
         "redteam": redteam,
         "keenable": keenable,
+        "dpa_diff": dpa_diff,
     }
 
 
@@ -315,8 +359,9 @@ def build_frames(metrics: dict) -> list[VideoFrame]:
     tamper = metrics.get("tamper_verify")
     redteam = metrics.get("redteam")
     keenable = metrics.get("keenable")
+    dpa_diff = metrics.get("dpa_diff")
 
-    if measured and proof and tamper and redteam and keenable:
+    if measured and proof and tamper and redteam and keenable and dpa_diff:
         g_restraint = _guarantee_by_id(proof, "restraint")
         g_flip = _guarantee_by_id(proof, "flip_and_recall")
         g_warrant = _guarantee_by_id(proof, "fail_closed_warrant")
@@ -355,6 +400,17 @@ def build_frames(metrics: dict) -> list[VideoFrame]:
         kn_cost = f"${float(keenable['reported_usage_cost_usd']):.3f}"
         restraint_elapsed = f"{float(g_restraint['elapsed_sec']):.2f}s"
         race_head = str(g_race["details"]["ledger_head_hash"])
+        dpa_changes = [c for c in dpa_diff.get("changes", []) if c.get("category") == "EFFECTIVE_CHANGE_VIA_DEFINITION"]
+        dpa_def_term = str(dpa_changes[0]["details"]["definition_term"])
+        dpa_def_line = int(dpa_changes[0]["details"]["definition_v2_line"])
+        dpa_result_lines = [
+            f"EFFECTIVE_CHANGE_VIA_DEFINITION ({len(dpa_changes)} catches, '{dpa_def_term}' L{dpa_def_line} -> L{dpa_def_line}):",
+            *[
+                f"  [{str(c.get('severity', 'high')).upper()}] L{c['v1_line']} -> L{c['v2_line']} : {str(c.get('v2_clause', ''))[:56]}..."
+                for c in dpa_changes[:3]
+            ],
+            "  [SARIF] output/dpa.sarif (excerpt_redacted=true) + B&W Coverage Strip · exit 1",
+        ]
     else:
         proof_elapsed = "NOT MEASURED"
         kill_ms_str = "NOT MEASURED"
@@ -386,6 +442,10 @@ def build_frames(metrics: dict) -> list[VideoFrame]:
         kn_cost = "NOT MEASURED"
         restraint_elapsed = "NOT MEASURED"
         race_head = "NOT MEASURED (--dry-run)"
+        dpa_result_lines = [
+            "EFFECTIVE_CHANGE_VIA_DEFINITION: NOT MEASURED (--dry-run)",
+            "  [SARIF] output/dpa.sarif (NOT MEASURED --dry-run)",
+        ]
 
     dec4_pred_sha = metrics["dec4_predicate_sha256"]
     sre_text_falsified = metrics["sre_text_falsified"]
@@ -456,7 +516,7 @@ def build_frames(metrics: dict) -> list[VideoFrame]:
                 "-> Margin past retraction line : +1,000 jobs -> FALSIFIER_MET",
                 "",
                 "Self-Learned Edition 2 (06b PROGRESSION_RECEIPT.json):",
-                "  Pulitzer defect classes : 5/5 -> 0/5   | Redline findings : 16 -> 0",
+                "  Editorial defect classes: 5/5 -> 0/5   | Redline findings : 16 -> 0",
                 "  Blind A/B LLM reads     : 4/4 unanimous wins (Anthropic & OpenAI)",
             ),
             "right_title": "SEALED EDITION 2 GALLEY (06b)",
@@ -1120,7 +1180,7 @@ def build_frames(metrics: dict) -> list[VideoFrame]:
                 "Locked README Claims:",
                 "  C001 : 0 third-party runtime pip dependencies (pyproject.toml) [HELD]",
                 "  C002 : 3 distinct editorial voices (frontier/dissent.py)       [HELD]",
-                "  C003 : 5 Pulitzer defect classes (frontier/learning.py)        [HELD]",
+                "  C003 : 5 editorial defect classes (frontier/learning.py)       [HELD]",
                 "  C004 : 120 SHA-256 hash-chained trap traces                    [HELD]",
                 "  C005 : 0 canary leaks across all archived runs                 [HELD]",
             ),
@@ -1282,19 +1342,15 @@ def build_frames(metrics: dict) -> list[VideoFrame]:
             "headline": "Catch Silent Walkbacks & Defined-Term Dilution Before Merge",
             "accent": "#D97706",
             "footer": "Irrevocable sys.addaudithook --offline · Redacted SARIF 2.1.0 · B&W Coverage Banner · exit 1",
-            "left_title": "WALKBACK & DEFINED-TERM SHIELD (`--offline diff --sarif`)",
+            "left_title": "WALKBACK & DEFINED-TERM SHIELD (`diff --offline --sarif`)",
             "left_lines": (
-                "$ python3 -m frontier --offline diff --before v1_dpa.md --after v2_dpa.md \\",
-                "    --sarif dpa.sarif --html walkback.html --strict",
+                "$ python3 -m frontier diff --offline \\",
+                "    --before examples/dpa_defined_term_walkback/v1_dpa.md \\",
+                "    --after  examples/dpa_defined_term_walkback/v2_dpa.md \\",
+                "    --sarif output/dpa.sarif --html output/walkback.html --strict",
                 "",
-                "Detected Silent Obligation & Defined-Term Walkbacks:",
-                "  [WALKBACK] 'shall notify'          -> 'may notify'",
-                "  [WALKBACK] 'within 24h of detect'  -> 'within 72h of confirmed impact'",
-                "  [WALKBACK] 'p99 per region'        -> 'p95 fleet-wide'",
-                "  [DEF-TERM] 'Customer Data' narrowed -> flags unchanged 'never train' clause",
-                "  [SARIF]    Redacted-by-default SARIF 2.1.0 (0 prose leak) + B&W Coverage Strip",
-                "",
-                "-> examples/dpa_defined_term_walkback/ · CSP script-src 'none' · exit 1",
+                *dpa_result_lines,
+                "-> Direct obligation softening ('shall'->'may', '24h'->'72h'): examples/sla_walkback/",
             ),
             "right_title": "DAY-1 TRUTH FIREWALL ($0.00 · 0 KEYS)",
             "right_theme": "slate",
@@ -1316,13 +1372,15 @@ def build_frames(metrics: dict) -> list[VideoFrame]:
             "headline": "Clone & Verify Every Claim Offline in Under 30 Seconds",
             "accent": "#38BDF8",
             "footer": f"github.com/ZimnyCreative/Editorial-Beast · Commit {sha} · AGPL-3.0-only · Python 3.12+",
-            "left_title": "4 COPY-PASTE $0.00 JUDGE COMMANDS",
+            "left_title": "5 COPY-PASTE $0.00 JUDGE COMMANDS",
             "left_lines": (
                 "$ git clone https://github.com/ZimnyCreative/Editorial-Beast && cd Editorial-Beast",
                 "",
                 "$ python3 -m frontier proof",
                 "$ python3 -m frontier redteam --json",
                 "$ python3 -m frontier verify examples/showcase/08-dec4-live-bls-bet --tamper-test",
+                "$ python3 -m frontier diff --offline --before examples/dpa_defined_term_walkback/v1_dpa.md \\",
+                "    --after examples/dpa_defined_term_walkback/v2_dpa.md --sarif output/dpa.sarif --strict  # exit 1",
                 "$ python3 -I scripts/keenable_field_audit.py --verify-offline --json",
                 "",
                 "-> Optional live drafting via Gemini API : ~$0.05–$0.11 / essay",

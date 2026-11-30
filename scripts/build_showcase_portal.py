@@ -1103,7 +1103,7 @@ def _render_verdict(tree: Tree, data: dict) -> str:
     lead = (
         f"<p><strong>Lead proof:</strong> Flagship #6 → #6b, a retraction on real 2026 BLS releases. September "
         f"cleared the +{_e(threshold)}-job retraction threshold by a +{_e(margin)}-job margin. "
-        f"Closed-loop learning then moved deterministic Pulitzer defect classes {_e(prog['classes'])}, and "
+        f"Closed-loop learning then moved deterministic editorial defect classes {_e(prog['classes'])}, and "
         f"Edition 2 won {_e(prog['wins'])} blind LLM-judge A/B reads across two takes. Sealed take: Opus "
         f"{_e(_score(opus.get('edition_1_overall')))} → {_e(_score(opus.get('edition_2_overall')))}, Sol "
         f"{_e(_score(sol.get('edition_1_overall')))} → {_e(_score(sol.get('edition_2_overall')))}. Edition 1's "
@@ -1113,7 +1113,7 @@ def _render_verdict(tree: Tree, data: dict) -> str:
     kpis = "".join(
         (
             _kpi(_metric("deps", _show(data["deps"])), "third-party dependencies"),
-            _kpi(_metric("pulitzer-progression", prog["classes"]), "defect classes cleared"),
+            _kpi(_metric("defect-progression", prog["classes"]), "defect classes cleared"),
             _kpi(_metric("blind-wins", prog["wins"]), "blind A/B wins (LLM judges)"),
             _kpi(
                 _metric("kill-ms", f"{M14D_REFERENCE_MS} ms"),
@@ -1236,11 +1236,11 @@ def _defect_table(prog: dict, ledger: dict) -> str:
     others += sorted(set(before) - set(PULITZER_KINDS) - set(others))
     total = f"{sum(v for v in before.values() if _is_number(v))} → {sum(v for v in after.values() if _is_number(v))}"
     return (
-        "<details open><summary>Deterministic defect-to-fix table (5 Pulitzer classes)</summary>"
+        "<details open><summary>Deterministic defect-to-fix table (5 editorial classes)</summary>"
         + _table(
             ["Defect class", "Findings Ed.1 → Ed.2", "Fix carried forward"],
             [row(kind) for kind in PULITZER_KINDS],
-            "Pulitzer defect classes",
+            "Editorial defect classes",
         )
         + _table(
             ["Other rule-based finding", "Findings Ed.1 → Ed.2", "Fix carried forward"],
@@ -1319,7 +1319,7 @@ def _render_featured(tree: Tree, data: dict) -> tuple[str, list[Pin], list[Pin]]
         f"<p>{_e(_markdown_heading(tree.text(f'{ED2_REL}/draft.md')))}</p>"
         f"<p>Blind A/B overall: <strong>{_metric('ed2-opus', _out_of_ten(prog['opus']))}</strong> Opus, "
         f"<strong>{_metric('ed2-sol', _out_of_ten(prog['sol']))}</strong> Sol.</p>"
-        f"<p>Deterministic Pulitzer classes: <strong>{_e(prog['classes'])}</strong>.</p>"
+        f"<p>Deterministic editorial classes: <strong>{_e(prog['classes'])}</strong>.</p>"
         f"<p>Locked claims: <strong>{_metric('ed2-locked', _show(prog['locked']))}</strong>.</p>"
         f"<p>{_hash_pill(ed2_pins)}</p>"
         + tree.links(

@@ -472,7 +472,7 @@ def check_content_completeness_and_metrics() -> dict:
     expect("ed2-sol", sol)
     deterministic = progression["deterministic_redline_progression"]
     expect("ed2-locked", str(deterministic["edition_2_locked_claims_count"]))
-    expect("pulitzer-progression", "5/5 → 0/5")
+    expect("defect-progression", "5/5 → 0/5")
     _require(deterministic["edition_1_pulitzer_classes_caught"] == 5, "Edition 1 class count drifted")
     _require(deterministic["edition_2_pulitzer_classes_remaining"] == 0, "Edition 2 class count drifted")
     _require("3.84" in page, "M14-D reference latency missing")

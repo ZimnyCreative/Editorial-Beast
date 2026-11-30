@@ -215,13 +215,13 @@ class M8PulitzerAndBeatsTests(unittest.TestCase):
         self.assertEqual(packet["beat"], "culture")
         self.assertIn("pulitzer_craft", receipt)
         self.assertEqual(len(receipt["pulitzer_craft"]), 4)
-        # Stage 4 prompt must include beat + critic voice + Pulitzer 4-pillar guidance.
+        # Stage 4 prompt must include beat + critic voice + front-page 4-pillar guidance.
         self.assertIn("culture", seen_sys["draft"].casefold())
         self.assertIn("critic", seen_sys["draft"].casefold())
-        self.assertIn("pulitzer", seen_sys["draft"].casefold())
+        self.assertIn("4-pillar editorial craft gate", seen_sys["draft"].casefold())
 
         memo = (outcome.output_dir / "editorial_memo.md").read_text(encoding="utf-8")
-        self.assertIn("Pulitzer", memo)
+        self.assertIn("4-Pillar Craft", memo)
         self.assertIn("Beat: culture", memo)
 
     def test_assignment_desk_ask_alias_short_brief_loaded_premise_and_other_angles(self):

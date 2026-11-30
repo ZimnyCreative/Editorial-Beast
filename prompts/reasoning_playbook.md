@@ -16,7 +16,7 @@ This rubric governs autonomous pre-draft cross-examination and interactive reade
 - Name the exact observable measurement, audit outcome, court ruling, or documentary record that would flip the thesis.
 - Distinguish an unfalsifiable value judgment from a testable empirical claim.
 
-## 4. Pulitzer 4-Pillar Craft & Anti-Scaffold Check
+## 4. Front-Page 4-Pillar Craft & Anti-Scaffold Check
 - **Clearness of Style & First-80-Words Stake:** Does the draft put a concrete human or institutional stake inside the first 80 words in plain prose, keeping pipeline scaffold terms (`"in this run"`, `"corpus digest"`, `"locked sentences"`, raw `S001` nouns) completely off the page?
 - **Moral / Public Stakes:** Does it name who benefits, who pays, and what institutional rule governs the trade-off — gating AI-selfhood disclaimers strictly to AI-mind topics?
 - **Sound Reasoning & Silent Rubric:** Is the rival position stated at full strength and tested with a crisp one-clause falsifier woven naturally into prose rather than announced with `"this crux is falsifiable"`?

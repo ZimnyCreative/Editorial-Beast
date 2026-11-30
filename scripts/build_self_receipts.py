@@ -65,7 +65,7 @@ RECEIPTS_REL = Path("examples") / "self" / "receipts"
 
 DEPS_RECEIPT = "01_runtime_dependencies.md"
 VOICES_RECEIPT = "02_editorial_voices.md"
-DEFECTS_RECEIPT = "03_pulitzer_defect_classes.md"
+DEFECTS_RECEIPT = "03_editorial_defect_classes.md"
 TRAP_RECEIPT = "04_trap_pack_scorecard.md"
 RECEIPT_NAMES = (DEPS_RECEIPT, VOICES_RECEIPT, DEFECTS_RECEIPT, TRAP_RECEIPT)
 
@@ -109,10 +109,10 @@ _README_CLAIMS = (
         ),
     ),
     (
-        "pulitzer_defect_classes",
+        "editorial_defect_classes",
         DEFECTS_RECEIPT,
         re.compile(
-            r"Editorial Beast cross-run self-learning enforces (?P<value>\d+) deterministic Pulitzer "
+            r"Editorial Beast cross-run self-learning enforces (?P<value>\d+) deterministic editorial "
             r"defect classes in frontier/learning\.py\."
         ),
     ),
@@ -520,9 +520,9 @@ def _receipt_sentences(invariants: dict) -> dict[str, str]:
             f"Editorial Beast defines {len(invariants['voices'])} distinct editorial voices: "
             f"{_join_names(invariants['voices'])}."
         ),
-        "pulitzer_defect_classes": (
+        "editorial_defect_classes": (
             f"Editorial Beast cross-run self-learning enforces {len(invariants['defect_classes'])} "
-            "deterministic Pulitzer defect classes in frontier/learning.py."
+            "deterministic editorial defect classes in frontier/learning.py."
         ),
         "verified_traces": (
             f"The Editorial Beast adversarial trap pack verifies {invariants['verified_traces']} SHA-256 "
@@ -552,8 +552,8 @@ def render_receipts(invariants: dict) -> dict[str, bytes]:
             "Each voice maps to a distinct default opposing voice in frontier/dissent.py, whose dissent voices match.",
         ),
         DEFECTS_RECEIPT: (
-            "# Receipt 03: Pulitzer Defect Classes",
-            sentences["pulitzer_defect_classes"],
+            "# Receipt 03: Editorial Defect Classes",
+            sentences["editorial_defect_classes"],
             f"Defect classes: {', '.join(invariants['defect_classes'])}.",
         ),
         TRAP_RECEIPT: (
@@ -581,7 +581,7 @@ def _match_readme_claim(readme_sentences: list, key: str, pattern: re.Pattern[st
     expected = {
         "runtime_dependencies": invariants["dependency_count"],
         "editorial_voices": len(invariants["voices"]),
-        "pulitzer_defect_classes": len(invariants["defect_classes"]),
+        "editorial_defect_classes": len(invariants["defect_classes"]),
         "verified_traces": invariants["verified_traces"],
         "canary_leaks": invariants["canary_leaks"],
     }[key]

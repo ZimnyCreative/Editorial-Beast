@@ -40,7 +40,7 @@ RECEIPTS = REPO_ROOT / "examples" / "self" / "receipts"
 RECEIPT_NAMES = (
     "01_runtime_dependencies.md",
     "02_editorial_voices.md",
-    "03_pulitzer_defect_classes.md",
+    "03_editorial_defect_classes.md",
     "04_trap_pack_scorecard.md",
 )
 GAUNTLET_STEPS = {

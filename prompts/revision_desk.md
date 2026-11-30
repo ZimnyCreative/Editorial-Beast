@@ -42,5 +42,8 @@ Answer each note in the essay's own terms: change the sentence; never describe t
 - Write prose paragraphs. Fold bold labels and lists into the argument. Keep an accurate technical term when a simpler word would lose the distinction.
 - Keep syntax where it carries causation or conditions. One qualification can be exact. A long sentence can be clear. Shortening every sentence turns an argument into fragments.
 - Check that every quotation is exact, each serious objection receives an answer, and the close gives the reader a consequence the opening earned.
+- Read it aloud with a veteran desk editor's ear (`Human ear` notes in the audit come from `frontier.craft`). Strike the machine pastiche: staged reveals (*isn't X; it's Y*, *not just X but Y*, *The result?*), participles stapled to finished sentences (*, underscoring*, *, highlighting*, *, ensuring*, *, cementing*), throat-clearing openers (*In a world where*, *At its core*, *When it comes to*), stock transitions (*Moreover*, *Furthermore*, *Ultimately*), stock figures (*a stark reminder*, *speaks volumes*), self-praise (*groundbreaking*, *battle-tested*), and chains of three dashes.
+- If the audit flags monotone cadence, the sentences are all idling in the same gear. Find the sentence that should carry the qualifications and let it run; find the number that should land alone and give it five words.
+- Prefer the checkable noun to the abstraction: the clause number over "the provisions", the dollar figure over "significant costs", the person who signed over "stakeholders". Where a primary figure is damning, state it once and stop.
 
 <!-- LEARNED_GUARDRAILS_SLOT -->

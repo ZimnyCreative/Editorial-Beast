@@ -1,16 +1,16 @@
 # Editorial Beast — Revise. Spike. Halt.
 
-**Dependabot for your conclusions** — lock written claims to primary-source falsifiers, audit human & AI drafts for `$0.00` (`0` pip deps, pure Python 3.12 stdlib, POSIX Linux/macOS/WSL), watch live filings at `0` LLM tokens when nothing material changes, and automatically retract, recall, or halt when reality flips. Built for Pulitzer-caliber commentary and criticism (a design target, not an award claim).
+**Dependabot for your conclusions.** The costly mistakes in a newsroom or a deal room are rarely invented. A number was right on Tuesday and wrong by Friday, or a definition narrowed while every clause that leans on it stayed word for word the same. Editorial Beast pins the numbers and quotations in a draft, human or AI, to the lines of the primary sources they came from, rechecks those pins when a source moves, and names the sentences that no longer hold. It runs for `$0.00` on pure Python 3.12 stdlib with `0` pip dependencies (POSIX Linux/macOS/WSL), spends `0` LLM tokens when nothing material changed, and retracts, recalls or halts when something did. It is less interested in writing your conclusions than in telling you when they expired.
 
-**Zero-key `$0.00` verification (`<15s`, `0` API keys):** `python3 -m frontier proof` · `python3 -m frontier redteam --json` · `python3 -m frontier gauntlet --json` · `python3 -I scripts/verify_evolving.py --replay --json` · trap pack `0/120` canary leaks · optional live Gemini `$0.05–$0.11` per essay.
+**Check it yourself in under 15 seconds, with no API keys:** `python3 -m frontier proof`, then `python3 -m frontier redteam --json`, `python3 -m frontier gauntlet --json` and `python3 -I scripts/verify_evolving.py --replay --json`. The trap pack has leaked `0/120` canaries. Live drafting through Gemini is optional, at about `$0.05–$0.11` an essay.
 
-**4-Stage Lifecycle:** `1. Lock` (`redline` / `claims.lock`) → `2. Audit & Diff` (`spike` / `diff --git`) → `3. Watch & Abstain` (`check-falsifiers` lexical watch + `reconcile --falsifier-spec` / `NO_NEW_EDITION_HELD`, `0` tokens) → `4. Retract, Recall & Halt` (`reconcile` / `recall` / `KILL_SWITCH`).
+**Four stages, each a command:** `1. Lock` (`redline --receipts … --lock` → `claims.lock`) → `2. Audit & Diff` (`spike`, `diff --git`) → `3. Watch & Abstain` (`check-falsifiers` screens new filings; `reconcile --falsifier-spec` answers `NO_NEW_EDITION_HELD` for `0` tokens when the change doesn't matter) → `4. Retract, Recall & Halt` (`reconcile`, `recall`, `KILL_SWITCH`).
 
 ### ▶ [Open the Zero-JS Offline Newsroom Portal (`examples/showcase/index.html`)](examples/showcase/index.html) · [Freshness Statement (`FRESHNESS.md`)](FRESHNESS.md)
 
-**The 1,000-job retraction (real 2026 BLS releases):** September's upward revision cleared a standing dissent's retraction threshold by `+1,000` jobs, and the desk retracted that thesis (a retrospective trial; [details below](#the-1000-job-retraction-flagship-6--06b-real-2026-bls-releases)).
+**The 1,000-job retraction (real 2026 BLS releases):** A standing dissent wrote down the revision that would sink it. September's came in `+1,000` jobs past that line, and the desk retracted the thesis. It was a retrospective trial, not a forward bet ([details below](#the-1000-job-retraction-flagship-6--06b-real-2026-bls-releases)).
 
-**Early synthetic prose sample** from [Flagship #4](examples/showcase/04_library_fine_amnesty_critic.md) (`critic` voice, synthetic corpus, `50/50` self-scored; not the real BLS exhibit):
+**Early synthetic prose sample** from [Flagship #4](examples/showcase/04_library_fine_amnesty_critic.md) (`critic` voice, synthetic corpus, `50/50` self-scored; this is not the BLS exhibit):
 
 > Yet Resolution 2026-44 turns the old fine regime into a structural penalty against the very rooms amnesty revived.
 > The resolution distributes the county’s $240,000 print replacement fund strictly by audited FY2025 gross circulation rather than shelf losses.
@@ -19,18 +19,18 @@
 
 ---
 
-## Why This Exists: 4-Stage Lifecycle & Risk-Control Primitives
+## How It Works
 
-Editorial Beast is not a chatbot wrapper. It is a deterministic, SHA-256 hash-sealed claim lifecycle engine (seal timestamps are `git-commit / archive-anchored` on local runs, not external RFC 3161 TSA hardware time):
+Editorial Beast checks stale numbers, drifted quotes, and silent obligation or defined-term walkbacks with no model in the verification path. Claim lockfiles (`claims.lock`), kill and warrant receipts (`KILLED_RECEIPT.json`, `warrant.json`), `SealedConcession` files, and hash-chained `.jsonl` audit traces are sealed with SHA-256, while diffs and SARIF reports record the SHA-256 of their inputs. (Committed timestamps rest on git history and archived sources, not an external RFC 3161 timestamp authority.)
 
 1. **Lock:** Bind numeric claims and verbatim quotes in any draft to SHA-256 primary-source line spans (`claims.lock`).
 2. **Audit & Diff:** Run the `$0.00` Truth Firewall (`--offline`, `spike`, `redline`, `diff --before/--after`, `diff --git`, redacted-by-default `--sarif`) on human or AI drafts to catch sign flips, Unicode numeric hazards, unit errors, defined-term dilution (`EFFECTIVE_CHANGE_VIA_DEFINITION`), and undisclosed walkbacks.
 3. **Watch & Abstain:** Screen new filings with the lexical candidate watchdog (`check-falsifiers`: `CLEAR` / `WATCH` / `TRIGGER_CANDIDATE`) and adjudicate declarative `Decimal` predicates via `reconcile --falsifier-spec`. Noise, typos, and wrong-docket notices return `NO_NEW_EDITION_HELD` (`0` LLM tokens, `$0.00`, `exit 0`).
 4. **Retract, Recall & Halt:** When a load-bearing fact flips, `reconcile` classifies `CHANGED_MIND` vs. `ORIGINAL_ERROR` (`exit 3`) or opens an Evidence Warrant (`warrant.json`, `exit 4`), `falsifier.py` (`evaluate_sealed_concession`) reveals `0`-token pre-sealed `SealedConcession` text, and `recall` halts downstream `eb:pin` documents.
 
-> **Where Practitioners Start on Day 1 (`$0.00`, 0 Keys):** Real teams adopt deterministic verification and diffing before ever enabling LLM drafting:
-> - **Catch defined-term & obligation walkbacks (redacted SARIF 2.1.0 + irrevocable in-process `--offline` audit hook):** `python3 -m frontier --offline diff --before examples/dpa_defined_term_walkback/v1_dpa.md --after examples/dpa_defined_term_walkback/v2_dpa.md --sarif /tmp/dpa.sarif --strict` *(exits `1` by design: 3 `EFFECTIVE_CHANGE_VIA_DEFINITION` catches)*
-> - **Gate any human or AI draft against local primary receipts (coverage banner + Unicode/arithmetic guards):** `python3 -m frontier --offline spike <draft.md> --receipts <dir> --sarif /tmp/redline.sarif`
+> **Where to start on Monday morning (`$0.00`, no keys).** Leave the drafting model off. Point the diff and the copy desk at documents you already have:
+> - **Catch defined-term & obligation walkbacks (redacted SARIF 2.1.0 + irrevocable in-process `--offline` audit hook):** `python3 -m frontier diff --offline --before examples/dpa_defined_term_walkback/v1_dpa.md --after examples/dpa_defined_term_walkback/v2_dpa.md --sarif output/dpa.sarif --strict` *(exits `1` by design: 3 `EFFECTIVE_CHANGE_VIA_DEFINITION` catches)*
+> - **Gate any human or AI draft against local primary receipts (coverage banner + Unicode/arithmetic guards):** `python3 -m frontier spike --offline <draft.md> --receipts <dir> --sarif output/redline.sarif`
 > - **Core-vs-Sidecar discipline:** Core stays pure stdlib over UTF-8 text/Markdown/JSON/CSV/code/git diffs with zero foreign-agent MCP surface; binary PDF/DOCX/XLSX/OCR converters belong in isolated out-of-process sidecars.
 
 ### Practitioners' Risk-Control Translation Table
@@ -45,7 +45,7 @@ Editorial Beast is not a chatbot wrapper. It is a deterministic, SHA-256 hash-se
 
 ### Declarative Falsifier & Exact Signed `FlipDistance`
 
-Every falsifier is a hash-sealed JSON predicate evaluated in exact unrounded Python `Decimal` arithmetic (`frontier/falsifier.py`) — zero floats, zero LLM judgment:
+Every falsifier is a hash-sealed JSON predicate, evaluated in exact unrounded Python `Decimal` arithmetic (`frontier/falsifier.py`). No floats and no model judgment touch the verdict:
 
 ```json
 {
@@ -113,7 +113,7 @@ Editorial Beast ships with 0 third-party runtime pip dependencies in pyproject.t
 
 Editorial Beast defines 3 distinct editorial voices (polemicist, explainer, and critic), with each voice mapped to a distinct default opposing voice in frontier/dissent.py.
 
-Editorial Beast cross-run self-learning enforces 5 deterministic Pulitzer defect classes in frontier/learning.py.
+Editorial Beast cross-run self-learning enforces 5 deterministic editorial defect classes in frontier/learning.py.
 
 The Editorial Beast adversarial trap pack verifies 120 SHA-256 hash-chained traces across 6 archived runs.
 
@@ -148,7 +148,7 @@ python3 -m frontier redline --recheck examples/self/receipts --lock README.claim
 | Standalone Claude cold-read (`claude-sonnet-5-5`) | `4.5/10`, with 5 documented defects preserved unedited ([review](examples/showcase/06-bls-dissent-correction/COLD_READ_REVIEW.md)) | Not run, so `4.5` is not a like-for-like baseline for the A/B scores below |
 | Counterbalanced A/B, sealed take (Anthropic / OpenAI blind judges) | `6.5` / `5.4` | `7.6/10` / `7.2/10` |
 | Blind A/B wins across both disclosed takes | `0/4` | **`4/4` unanimous** ([receipt](examples/showcase/06b-bls-dissent-self-learned/PROGRESSION_RECEIPT.json)) |
-| Deterministic Pulitzer defect classes (rule names) | `5/5` fired | **`5/5 -> 0/5`** |
+| Deterministic editorial defect classes (rule names) | `5/5` fired | **`5/5 -> 0/5`** |
 | Rule-based redline findings | `16` | `0` (`16 -> 0`) |
 | Locked claims | `49` on fresh audit (`30` in the original sealed report) | `52` |
 
@@ -248,8 +248,8 @@ python3 -m frontier verify-audit "traces/$RUN_ID.jsonl"
 python3 -m frontier ask "library fine amnesty" --mode evolving \
   --corpus examples/corpus_evolving_day1 --backend replay \
   --replay-file examples/replays/evolving_day1_replay.jsonl \
-  --memory-dir /tmp/eb-mem-day1 --as-of 2026-10-03T09:00:00Z --run-id evolve-01-library-day1
-python3 -m frontier memory-status --memory-dir /tmp/eb-mem-day1 --json
+  --memory-dir output/eb-mem-day1 --as-of 2026-10-03T09:00:00Z --run-id evolve-01-library-day1
+python3 -m frontier memory-status --memory-dir output/eb-mem-day1 --json
 python3 -I scripts/verify_evolving.py --replay --json
 python3 -I scripts/verify_bls_double_reversal.py --json
 # --allow-same-voice is required here because the archived majority packet records voice="unknown":
@@ -261,7 +261,7 @@ python3 -m frontier verify-dissent output/dissent-bls-demo --json
 
 # 5. Claims lockfile (`redline` / `spike`), silent-walkback hunter (`diff`), reconcile, recall & lessons
 python3 -m frontier redline examples/showcase/06-bls-dissent-correction/draft.md \
-  --receipts examples/showcase/06-bls-dissent-correction/corpus --lock /tmp/eb.claims.lock --html /tmp/eb-redline.html --json
+  --receipts examples/showcase/06-bls-dissent-correction/corpus --lock output/eb.claims.lock --html output/eb-redline.html --json
 python3 -m frontier spike examples/showcase/04_library_fine_amnesty_critic.md --json
 python3 -m frontier diff --before examples/showcase/05_bls_july2026_dissent_polemicist.md \
   --after examples/showcase/06-bls-dissent-correction/draft.md --json

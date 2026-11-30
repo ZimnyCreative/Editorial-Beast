@@ -18,7 +18,7 @@ class Milestone12JudgePackagingTests(unittest.TestCase):
         readme_lines = (REPO_ROOT / "README.md").read_text(encoding="utf-8").splitlines()
         top20 = "\n".join(readme_lines[:20])
         self.assertIn("Revise. Spike. Halt.", top20)
-        self.assertIn("Pulitzer-caliber commentary and criticism", top20)
+        self.assertIn("telling you when they expired", top20)
         self.assertIn("$0.00", top20)
         self.assertIn("$0.05–$0.11", top20)
         self.assertIn("python3 -m frontier gauntlet --json", top20)

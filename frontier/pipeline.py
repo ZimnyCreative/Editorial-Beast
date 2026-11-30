@@ -755,7 +755,7 @@ def _quarantine_evidence(report, *, workspace_root: Path | None = None):
 
 
 _PULITZER_DRAFT_GATE = (
-    "Pulitzer 4-Pillar Editorial Craft Gate: "
+    "Front-Page 4-Pillar Editorial Craft Gate: "
     "(1) Clearness of Style — put a concrete human or institutional stake inside the first 80 words in plain active prose, "
     "and keep pipeline scaffold terms ('in this run', 'corpus digest', 'locked sentences', raw S001 nouns) off the page; "
     "(2) Moral / Public Stakes — make explicit who benefits, who pays, and what institutional rule governs the trade-off, "
@@ -2185,6 +2185,7 @@ class FrontierPipeline:
             assignment=self._assignment, memory_context=self._memory_context,
             scope_signal_missing=self._scope_signal_missing,
         )
+        memo += _human_ear_memo_section(essay)
         if self._source_conflicts:
             rows = "\n".join(
                 f"- {_code_span(claim['source_id'])} — {_md_literal(claim['text'])}"
@@ -2299,6 +2300,21 @@ class FrontierPipeline:
         return receipt, budget["run_cost_usd"]
 
 
+def _human_ear_memo_section(essay_md: str) -> str:
+    """Editor-only Human-Ear Desk readout for the memo; advisory, never part of any model request."""
+    from frontier.craft import lint_prose_craft
+
+    report = lint_prose_craft(essay_md)
+    m = report.metrics
+    lines = [
+        f"\n## Human-Ear Desk · {report.score}/100 · {report.verdict}\n",
+        f"Cadence: {int(m['sentences'])} sentences, burstiness {m['burstiness']}, "
+        f"18-22 word share {m['band_18_22_share']}, longest same-gear run {int(m['longest_same_gear_run'])}.\n",
+    ]
+    lines.extend(f"- {item.category}: {_md_literal(item.excerpt)}" for item in report.findings[:8])
+    return "\n".join(lines) + "\n"
+
+
 def _memo(inquiry, arguments, voice, source_lines, *, reviewer_name: str = "Human Editor",
           beat: str = "general", assignment: AssignmentBrief | None = None,
           memory_context: list[dict] | None = None, scope_signal_missing: bool = False):
@@ -2318,7 +2334,7 @@ def _memo(inquiry, arguments, voice, source_lines, *, reviewer_name: str = "Huma
         f"- {name.replace('_', ' ').title()} · {score}/10"
         for name, score in (voice.pulitzer_craft or {}).items()
     )
-    pulitzer_section = f"### Pulitzer 4-Pillar Craft\n\n{pulitzer_lines}\n\n" if pulitzer_lines else ""
+    pulitzer_section = f"### Front-Page 4-Pillar Craft\n\n{pulitzer_lines}\n\n" if pulitzer_lines else ""
     other_angles_section = ""
     if assignment is not None:
         alt_lines = [

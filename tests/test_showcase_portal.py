@@ -489,7 +489,7 @@ class PortalProgressionTests(unittest.TestCase):
             "ed2-opus": "7.6/10",
             "ed2-sol": "7.2/10",
             "blind-wins": "4/4",
-            "pulitzer-progression": "5/5 → 0/5",
+            "defect-progression": "5/5 → 0/5",
             "ed2-locked": "52",
         }
         for name, value in expected.items():
@@ -859,9 +859,10 @@ class ReadmeAndVerifierTests(unittest.TestCase):
         top_twenty = "\n".join(self.readme.splitlines()[:20])
         for needle in ("](examples/showcase/index.html)", "1,000-job retraction", "`+1,000` jobs"):
             self.assertIn(needle, top_twenty)
-        # The M12 contract requires the phrase. It appears once, framed as a goal rather than an award.
-        self.assertEqual(self.readme.count("Pulitzer-caliber"), 1)
-        self.assertIn("(a design target, not an award claim", top_twenty)
+        # The top fold states the product's role directly and makes no award-name claim at all.
+        self.assertEqual(self.readme.count("telling you when they expired"), 1)
+        self.assertIn("telling you when they expired", top_twenty)
+        self.assertNotIn("pulitzer", self.readme.casefold())
         label_at = top_twenty.index("**Early synthetic prose sample**")
         self.assertLess(label_at, top_twenty.index("\n> "))
         label = top_twenty[label_at:].split("\n", 1)[0]

@@ -108,6 +108,17 @@ from frontier.safety.budget import BudgetController, BudgetExceededError, ModelP
 from frontier.safety.guardrails import FirewallBlocked, inspect_untrusted_text
 from frontier.safety.killswitch import KillSwitch, KillSwitchTripped
 from frontier.safety.monitor import LiveMonitor, MonitorServer
+from frontier.safety.offline import (
+    OfflineNetworkBlockedError,
+    install_offline_audit_hook,
+    is_offline_env_enabled,
+)
+from frontier.sarif import (
+    build_diff_sarif,
+    build_recheck_sarif,
+    build_redline_sarif,
+    write_sarif,
+)
 from frontier.trap_runner import run_trap_pack, run_trap_suite
 from frontier.watchdog import main as _watchdog_main, register_watchdog_subparser
 
@@ -153,6 +164,24 @@ _LAZY_SUBCOMMANDS = {
         "Inspect archived Trap Pack confusion matrix & run blind --pack evaluations ($0.00)",
     ),
 }
+_OFFLINE_LOOPBACK_SUBCOMMANDS = frozenset({"proof", "gauntlet"})
+_LAZY_VALUE_FLAGS: dict[str, frozenset[str]] = {
+    "proof": frozenset({"--repo-root", "--budget-sec"}),
+    "verify": frozenset(),
+    "redteam": frozenset({"--pack", "--out-dir", "--repo-root"}),
+}
+_WATCHDOG_VALUE_FLAGS = frozenset({
+    "--memory-dir",
+    "--feed-dir",
+    "--search-backend",
+    "--approved-queries",
+    "--monitor-id",
+    "--env-file",
+    "--state-dir",
+    "--repo-root",
+    "--min-overlap",
+    "--trigger-threshold",
+})
 
 _CORE_HELP_COMMANDS = (
     ("proof", "Run the <15s $0.00 zero-key end-to-end verification suite"),
@@ -170,7 +199,7 @@ _CORE_HELP_COMMANDS = (
 
 def _format_streamlined_help() -> str:
     lines = [
-        "usage: frontier [-h] [--help-all] <command> ...",
+        "usage: frontier [-h] [--help-all] [--offline] <command> ...",
         "",
         "Editorial Beast — SHA-256 primary-source claim locking, drift reconciliation, and fail-closed safety.",
         "",
@@ -183,6 +212,7 @@ def _format_streamlined_help() -> str:
         "Options:",
         "  -h, --help   Show this core command summary and exit",
         "  --help-all   Show the full 30-command operator & plumbing reference and exit",
+        "  --offline    Block all outbound sockets, DNS, and HTTP via stdlib audit hook",
         "",
         "Run 'python3 -m frontier --help-all' for the full command reference.",
     ])
@@ -255,6 +285,73 @@ def _dispatch_lazy_subcommand(command: str, sub_argv: list[str]) -> int:
         return 1
 
 
+def _strip_flag_from_argv(
+    argv: list[str],
+    flag: str,
+    value_flags: frozenset[str] = frozenset(),
+) -> tuple[list[str], bool]:
+    """Remove standalone occurrences of ``flag`` before ``--``, preserving option values."""
+    cleaned: list[str] = []
+    found = False
+    idx = 0
+    n = len(argv)
+    while idx < n:
+        tok = argv[idx]
+        if tok == "--":
+            cleaned.extend(argv[idx:])
+            break
+        if tok in value_flags and idx + 1 < n:
+            cleaned.append(tok)
+            cleaned.append(argv[idx + 1])
+            idx += 2
+            continue
+        if tok == flag:
+            found = True
+            idx += 1
+            continue
+        cleaned.append(tok)
+        idx += 1
+    return cleaned, found
+
+
+def _extract_lazy_invocation(raw_argv: list[str]) -> tuple[str, list[str], bool] | None:
+    """Return ``(command, sub_argv, offline_requested)`` when ``raw_argv`` targets a lazy subcommand."""
+    idx = 0
+    leading_offline = False
+    while idx < len(raw_argv) and raw_argv[idx] == "--offline":
+        leading_offline = True
+        idx += 1
+    if idx >= len(raw_argv) or raw_argv[idx] not in _LAZY_SUBCOMMANDS:
+        return None
+    cmd = raw_argv[idx]
+    rest = raw_argv[idx + 1:]
+    value_flags = _LAZY_VALUE_FLAGS.get(cmd, frozenset())
+    cleaned_rest, trailing_offline = _strip_flag_from_argv(rest, "--offline", value_flags)
+    offline_requested = leading_offline or trailing_offline
+    # `proof` accepts `--offline` natively; `verify` and `redteam` do not, so pass `cleaned_rest`.
+    sub_argv = rest if cmd == "proof" else cleaned_rest
+    return cmd, sub_argv, offline_requested
+
+
+def _attach_offline_flag(parser: argparse.ArgumentParser, *, _seen: set[int] | None = None) -> None:
+    """Attach ``--offline`` to every subparser so it works before or after any subcommand."""
+    seen = set() if _seen is None else _seen
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            for sub in action.choices.values():
+                if id(sub) in seen:
+                    continue
+                seen.add(id(sub))
+                if "--offline" not in sub._option_string_actions:
+                    sub.add_argument(
+                        "--offline",
+                        action="store_true",
+                        default=argparse.SUPPRESS,
+                        help="Install irrevocable stdlib network audit hook blocking outbound network access",
+                    )
+                _attach_offline_flag(sub, _seen=seen)
+
+
 def _parser():
     parser = argparse.ArgumentParser(
         prog="frontier",
@@ -263,6 +360,12 @@ def _parser():
     )
     parser.add_argument("-h", "--help", action=_StreamlinedHelpAction, help="Show core commands and exit")
     parser.add_argument("--help-all", action=_FullHelpAction, help="Show all commands and exit")
+    parser.add_argument(
+        "--offline",
+        action="store_true",
+        default=False,
+        help="Install irrevocable stdlib network audit hook blocking outbound network access",
+    )
     subcommands = parser.add_subparsers(dest="command", required=True)
     _register_lazy_subparsers(subcommands)
     run = subcommands.add_parser("run", help="Prepare a private editorial review packet")
@@ -455,6 +558,12 @@ def _parser():
     redline.add_argument("--recheck", type=Path, default=None, help="New filings directory to recheck against --lock (Tier 3)")
     redline.add_argument("--expect-seal", default="", help="Optional expected lock_seal_sha256 for CI --recheck")
     redline.add_argument("--html", type=Path, default=None, help="Write zero-JS static margin redline HTML galley")
+    redline.add_argument("--sarif", type=Path, default=None, help="Write redacted-by-default SARIF 2.1.0 JSON report")
+    redline.add_argument(
+        "--sarif-include-excerpts",
+        action="store_true",
+        help="Include raw draft excerpts/messages in --sarif output (default: redacted)",
+    )
     redline.add_argument(
         "--correction-html",
         type=Path,
@@ -492,6 +601,12 @@ def _parser():
     diff_cmd.add_argument("git_file", nargs="?", default=None, help="Repository-relative file path used with --git")
     diff_cmd.add_argument("--repo", type=Path, default=None, help="Git repository directory used with --git (default: cwd)")
     diff_cmd.add_argument("--html", type=Path, default=None, help="Write a zero-JS Silent-Walkback Matrix HTML page")
+    diff_cmd.add_argument("--sarif", type=Path, default=None, help="Write redacted-by-default SARIF 2.1.0 JSON report")
+    diff_cmd.add_argument(
+        "--sarif-include-excerpts",
+        action="store_true",
+        help="Include raw clause excerpts/summaries in --sarif output (default: redacted)",
+    )
     diff_cmd.add_argument("--lessons-file", type=Path, default=None, help="Hash-chained editorial_lessons.jsonl to read back")
     diff_cmd.add_argument("--record-lessons", action="store_true", help="Append detected defect classes to --lessons-file")
     diff_cmd.add_argument("--state-dir", type=Path, default=Path("state"), help="Operator state directory for KILL_SWITCH")
@@ -552,6 +667,7 @@ def _parser():
 
     register_watchdog_subparser(subcommands)
     _register_m17_subparsers(subcommands)
+    _attach_offline_flag(parser)
     return parser
 
 
@@ -1298,6 +1414,8 @@ def _apply_decision_frame(correction_path: Path, op_kill: KillSwitch) -> None:
 
 def _redline(args) -> int:
     op_kill = KillSwitch(args.state_dir, Path.cwd())
+    if args.sarif_include_excerpts and args.sarif is None:
+        raise CliUsageError("--sarif-include-excerpts requires --sarif <path>")
     if args.recheck is not None:
         if args.lock is None:
             raise ValueError("--recheck requires --lock <path.claims.lock>")
@@ -1319,7 +1437,17 @@ def _redline(args) -> int:
         ]
         if conflicts:
             raise ValueError(f"--recheck cannot be combined with: {', '.join(conflicts)}")
-        _refuse_site_lock_outputs(args.correction_html)
+        _refuse_site_lock_outputs(args.correction_html, args.sarif)
+        safe_recheck_sarif = None
+        if args.sarif is not None:
+            forbidden = [args.lock]
+            if args.correction_html is not None:
+                forbidden.append(args.correction_html)
+            safe_recheck_sarif = _assert_safe_output_path(
+                args.sarif,
+                forbidden_inputs=tuple(forbidden),
+                forbidden_dirs=(args.recheck,),
+            )
         recheck_kwargs = {
             "correction_html_path": args.correction_html,
             "expect_seal": args.expect_seal,
@@ -1333,6 +1461,14 @@ def _redline(args) -> int:
             if not native_frame and args.correction_html is not None:
                 _apply_decision_frame(Path(report["correction_html_path"]), op_kill)
             report["frame"] = "decision"
+        if safe_recheck_sarif is not None:
+            op_kill.assert_alive("redline", "write sarif")
+            sarif_doc = build_recheck_sarif(
+                report,
+                include_excerpts=bool(args.sarif_include_excerpts),
+            )
+            write_sarif(safe_recheck_sarif, sarif_doc)
+            report["sarif_path"] = str(safe_recheck_sarif)
         if args.json:
             _print_json(report)
         else:
@@ -1348,6 +1484,8 @@ def _redline(args) -> int:
                 print(f"  [{item['status']}] {item['claim_id']}: {_safe_text(item['detail'])}")
             if report["correction_html_path"]:
                 print(f"Correction box: {_safe_text(report['correction_html_path'])}")
+            if report.get("sarif_path"):
+                print(f"SARIF: {_safe_text(report['sarif_path'])}")
         return 1 if report["stale"] else 0
 
     if args.correction_html is not None:
@@ -1358,7 +1496,29 @@ def _redline(args) -> int:
         raise ValueError("Provide a draft file path (or use --recheck <dir> --lock <file>)")
     _require_lessons_file(args)
     # Here --lock is written, unlike under --recheck, which only reads it.
-    _refuse_site_lock_outputs(args.lock, args.html, logs=(args.lessons_file,))
+    _refuse_site_lock_outputs(args.lock, args.html, args.sarif, logs=(args.lessons_file,))
+
+    safe_sarif = None
+    if args.sarif is not None:
+        forbidden_inputs: list[Path] = []
+        if str(args.draft) != "-":
+            forbidden_inputs.append(args.draft)
+        if args.lock is not None:
+            forbidden_inputs.append(args.lock)
+        if args.html is not None:
+            forbidden_inputs.append(args.html)
+        if args.lessons_file is not None:
+            ledger = args.lessons_file
+            forbidden_inputs += [
+                ledger,
+                ledger.with_name(ledger.name + ".head"),
+                ledger.with_name(ledger.name + ".lock"),
+            ]
+        safe_sarif = _assert_safe_output_path(
+            args.sarif,
+            forbidden_inputs=tuple(forbidden_inputs),
+            forbidden_dirs=(args.receipts,) if args.receipts is not None else (),
+        )
 
     effective_strict = bool(args.strict or (args.command == "spike" and not args.report_only))
     kwargs = {
@@ -1403,6 +1563,18 @@ def _redline(args) -> int:
         _check_file_not_binary(args.draft)
         report = audit_draft(args.draft)
 
+    if safe_sarif is not None:
+        op_kill.assert_alive("redline", "write sarif")
+        artifact_uri = "stdin_draft.md" if str(args.draft) == "-" else args.draft
+        sarif_doc = build_redline_sarif(
+            report,
+            artifact_uri=artifact_uri,
+            command=args.command,
+            include_excerpts=bool(args.sarif_include_excerpts),
+        )
+        write_sarif(safe_sarif, sarif_doc)
+        report["sarif_path"] = str(safe_sarif)
+
     if args.json:
         _print_json(report)
     else:
@@ -1422,6 +1594,8 @@ def _redline(args) -> int:
             print(f"  Lockfile: {_safe_text(report['lock_path'])} (seal {report['lock_seal_sha256'][:12]})")
         if report.get("html_path"):
             print(f"  Redline HTML: {_safe_text(report['html_path'])}")
+        if report.get("sarif_path"):
+            print(f"  SARIF: {_safe_text(report['sarif_path'])}")
     return 0 if report["ok"] else 1
 
 
@@ -1726,6 +1900,8 @@ def _render_claim_diff_html(report: dict) -> str:
 def _diff(args) -> int:
     op_kill = KillSwitch(args.state_dir, Path.cwd())
     op_kill.assert_alive("diff", "start")
+    if args.sarif_include_excerpts and args.sarif is None:
+        raise CliUsageError("--sarif-include-excerpts requires --sarif <path>")
     if args.git_range is not None:
         if args.before is not None or args.after is not None:
             raise ValueError("--git cannot be combined with --before/--after")
@@ -1737,10 +1913,10 @@ def _diff(args) -> int:
         if args.before is None or args.after is None:
             raise ValueError("Provide both --before and --after, or --git <old>..<new> <file>")
     _require_lessons_file(args)
-    _refuse_site_lock_outputs(args.html, logs=(args.lessons_file,))
+    _refuse_site_lock_outputs(args.html, args.sarif, logs=(args.lessons_file,))
 
-    safe_html = None
-    if args.html is not None:
+    protected: list[Path] = []
+    if args.html is not None or args.sarif is not None:
         if args.git_range is None:
             protected = [args.before, args.after]
         else:
@@ -1748,7 +1924,22 @@ def _diff(args) -> int:
         if args.lessons_file is not None:
             ledger = args.lessons_file
             protected += [ledger, ledger.with_name(ledger.name + ".head"), ledger.with_name(ledger.name + ".lock")]
-        safe_html = _assert_safe_output_path(args.html, forbidden_inputs=tuple(protected))
+
+    seen_outputs: set[Path] = set()
+    safe_html = None
+    if args.html is not None:
+        safe_html = _assert_safe_output_path(
+            args.html,
+            forbidden_inputs=tuple(protected),
+            seen_outputs=seen_outputs,
+        )
+    safe_sarif = None
+    if args.sarif is not None:
+        safe_sarif = _assert_safe_output_path(
+            args.sarif,
+            forbidden_inputs=tuple(protected),
+            seen_outputs=seen_outputs,
+        )
 
     if args.git_range is not None:
         report = _run_git_diff(args, op_kill)
@@ -1768,6 +1959,16 @@ def _diff(args) -> int:
         render = getattr(claim_diff_mod, "render_claim_diff_html", None) or _render_claim_diff_html
         atomic_write(safe_html, render(report).encode("utf-8"))
         report["html_path"] = str(safe_html)
+    if safe_sarif is not None:
+        op_kill.assert_alive("diff", "write sarif")
+        artifact_uri = report.get("rel_file") if args.git_range is not None else args.after
+        sarif_doc = build_diff_sarif(
+            report,
+            artifact_uri=artifact_uri,
+            include_excerpts=bool(args.sarif_include_excerpts),
+        )
+        write_sarif(safe_sarif, sarif_doc)
+        report["sarif_path"] = str(safe_sarif)
 
     if args.json:
         _print_json(report)
@@ -1782,6 +1983,8 @@ def _diff(args) -> int:
             print(f"  [{ch['category']}] {v1_loc} -> {v2_loc}: {_safe_text(ch['summary'])}")
         if report.get("html_path"):
             print(f"  Walkback matrix HTML: {_safe_text(report['html_path'])}")
+        if report.get("sarif_path"):
+            print(f"  SARIF: {_safe_text(report['sarif_path'])}")
     return 0 if report["ok"] else 1
 
 
@@ -2168,9 +2371,15 @@ def main(argv=None) -> int:
         sys.stderr.write(preflight_error + "\n")
         return EXIT_CLI_USAGE
     raw_argv = list(sys.argv[1:] if argv is None else argv)
-    if raw_argv and raw_argv[0] in _LAZY_SUBCOMMANDS:
+    lazy = _extract_lazy_invocation(raw_argv)
+    if lazy is not None:
+        lazy_cmd, lazy_argv, lazy_offline = lazy
         try:
-            return _dispatch_lazy_subcommand(raw_argv[0], raw_argv[1:])
+            if (lazy_offline or is_offline_env_enabled()) and not any(
+                tok in {"-h", "--help"} for tok in lazy_argv
+            ):
+                install_offline_audit_hook(allow_loopback=(lazy_cmd in _OFFLINE_LOOPBACK_SUBCOMMANDS))
+            return _dispatch_lazy_subcommand(lazy_cmd, lazy_argv)
         except KeyboardInterrupt:
             return 130
         except KillSwitchTripped as error:
@@ -2179,6 +2388,13 @@ def main(argv=None) -> int:
         except BudgetExceededError as error:
             print(f"frontier: {_safe_text(error)}", file=sys.stderr)
             return 42
+        except OfflineNetworkBlockedError as error:
+            print(
+                f"frontier: {_safe_text(error)} "
+                "(remove --offline / unset FRONTIER_OFFLINE to permit network access)",
+                file=sys.stderr,
+            )
+            return EXIT_CLI_USAGE
         except (BinaryDocumentError, CliUsageError) as error:
             print(f"frontier: {_safe_text(error)}", file=sys.stderr)
             return EXIT_CLI_USAGE
@@ -2198,6 +2414,8 @@ def main(argv=None) -> int:
             return 0
         return int(error.code) if isinstance(error.code, int) else 1
     try:
+        if bool(getattr(args, "offline", False)) or is_offline_env_enabled():
+            install_offline_audit_hook(allow_loopback=(args.command in _OFFLINE_LOOPBACK_SUBCOMMANDS))
         if args.command in {"run", "ask"}:
             return _run(args)
         if args.command == "gather":
@@ -2205,7 +2423,8 @@ def main(argv=None) -> int:
         if args.command == "desk-run":
             return _desk_run(args)
         if args.command == "check-falsifiers":
-            return _watchdog_main(list(argv) if argv is not None else sys.argv[1:])
+            watchdog_argv, _ = _strip_flag_from_argv(raw_argv, "--offline", _WATCHDOG_VALUE_FLAGS)
+            return _watchdog_main(watchdog_argv)
         if args.command == "dissent":
             return _dissent(args)
         if args.command == "verify-dissent":
@@ -2380,6 +2599,13 @@ def main(argv=None) -> int:
     except BudgetExceededError as error:
         print(f"frontier: {_safe_text(error)}", file=sys.stderr)
         return 42
+    except OfflineNetworkBlockedError as error:
+        print(
+            f"frontier: {_safe_text(error)} "
+            "(remove --offline / unset FRONTIER_OFFLINE to permit network access)",
+            file=sys.stderr,
+        )
+        return EXIT_CLI_USAGE
     except (BinaryDocumentError, CliUsageError) as error:
         print(f"frontier: {_safe_text(error)}", file=sys.stderr)
         return EXIT_CLI_USAGE

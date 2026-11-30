@@ -1,4 +1,4 @@
-"""Unified offline cryptographic verifier & 1-byte tamper-test harness (`python3 -m frontier.tamper_verify`).
+"""Unified offline cryptographic verifier & 1-byte tamper-test harness (`python3 -B -m frontier.tamper_verify`).
 
 Verifies packets, ``*.claims.lock`` SHA-256 seals, ``SealedConcession`` commitments
 (including ``seal_ts < release_ts`` temporal pre-commitment ordering when both are present),
@@ -15,34 +15,39 @@ without touching a single byte of the source path:
 
 from __future__ import annotations
 
-import argparse
-import hashlib
-import json
-import os
-import shutil
-import stat
-import tempfile
-from pathlib import Path
-from typing import Any
+import sys
 
-from frontier._files import (
+sys.dont_write_bytecode = True
+
+import argparse  # noqa: E402
+import hashlib  # noqa: E402
+import json  # noqa: E402
+import os  # noqa: E402
+import shutil  # noqa: E402
+import stat  # noqa: E402
+import tempfile  # noqa: E402
+from pathlib import Path  # noqa: E402
+from typing import Any  # noqa: E402
+
+from frontier._files import (  # noqa: E402
     atomic_write,
     canonical_json,
     read_file,
+    safe_component,
     strict_json,
 )
-from frontier.falsifier import (
+from frontier.falsifier import (  # noqa: E402
     FalsifierPredicate,
     SealedConcession,
     parse_utc_timestamp,
 )
-from frontier.gauntlet import _pinned_external_tempdir
-from frontier.learning import verify_lessons_chain
-from frontier.pipeline import verify_packet
-from frontier.recall import RECALL_MANIFEST_SCHEMA_VERSION, verify_recall_manifest
-from frontier.reconcile import RECONCILE_SCHEMA_VERSION, verify_reconcile_decision
-from frontier.redline import verify_claims_lock
-from frontier.safety.audit import AuditTrail, _scan as _scan_audit_readonly, redact_secrets
+from frontier.gauntlet import _pinned_external_tempdir  # noqa: E402
+from frontier.learning import verify_lessons_chain  # noqa: E402
+from frontier.pipeline import verify_packet  # noqa: E402
+from frontier.recall import RECALL_MANIFEST_SCHEMA_VERSION, verify_recall_manifest  # noqa: E402
+from frontier.reconcile import RECONCILE_SCHEMA_VERSION, verify_reconcile_decision  # noqa: E402
+from frontier.redline import verify_claims_lock  # noqa: E402
+from frontier.safety.audit import AuditTrail, _scan as _scan_audit_readonly, redact_secrets  # noqa: E402
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 _MAX_FILE_BYTES = 16 * 1024 * 1024
@@ -348,7 +353,7 @@ def _verify_jsonl_chain_file(path: Path, chain_kind: str) -> dict[str, Any]:
             "errors": [_safe_err(e) for e in errs],
         }
     head_sidecar = path.with_name(path.name + ".head")
-    if head_sidecar.is_file() or path.name != "spend_ledger.jsonl":
+    if os.path.lexists(head_sidecar) or path.name != "spend_ledger.jsonl":
         res, _ = _scan_audit_readonly(path)
         return {
             "kind": "audit_chain",
@@ -430,6 +435,8 @@ def _find_matching_audit_for_packet(packet_dir: Path, root: Path) -> Path | None
     candidates = [
         packet_dir / f"{run_id}.jsonl",
         packet_dir.parent / f"{run_id}.jsonl",
+        packet_dir.parent / "traces" / f"{run_id}.jsonl",
+        packet_dir.parent.parent / "traces" / f"{run_id}.jsonl",
         root / f"{run_id}.jsonl",
         root / "traces" / f"{run_id}.jsonl",
     ]
@@ -776,10 +783,19 @@ def _clone_target(target: Path, clone_parent: Path) -> Path:
             and not src_trace.is_symlink()
             and not src_trace.resolve().is_relative_to(target.resolve())
         ):
-            run_id = str(receipt.get("run_id") or src_trace.stem)
-            traces_dest = clone_parent / "traces"
+            raw_rid = str(receipt.get("run_id") or "")
+            if not raw_rid:
+                continue
+            try:
+                safe_rid = safe_component(raw_rid)
+            except ValueError:
+                continue
+            # Stage per-packet traces beside each packet's parent so nested packets with the same run_id never collide.
+            traces_dest = (cur_pdir.parent / "traces") if cur_pdir != dest else (clone_parent / "traces")
             traces_dest.mkdir(parents=True, exist_ok=True)
-            cloned_trace = traces_dest / f"{run_id}.jsonl"
+            cloned_trace = traces_dest / f"{safe_rid}.jsonl"
+            if not cloned_trace.resolve().is_relative_to(clone_parent.resolve()):
+                continue
             atomic_write(cloned_trace, _read_bounded(src_trace))
             src_head = src_trace.with_name(src_trace.name + ".head")
             if src_head.is_file() and not src_head.is_symlink():
@@ -953,7 +969,7 @@ def verify_target(target_path: Path, *, tamper_test: bool = False) -> dict[str, 
                 base_errors.extend(chk.get("errors") or [])
 
             tamper_result: dict[str, Any] | None = None
-            if tamper_test and checks:
+            if tamper_test and checks and all(c["ok"] for c in checks):
                 tamper_result = _run_tamper_mutations(target, checks)
 
             after_hashes = _snapshot_tree_hashes(target)
@@ -1018,9 +1034,9 @@ def format_verify_report(report: dict[str, Any]) -> str:
 
 
 def run_verify_cli(argv: list[str] | None = None) -> int:
-    """Entrypoint for `python3 -m frontier.tamper_verify` (and exported for `frontier verify` wiring)."""
+    """Entrypoint for `python3 -B -m frontier.tamper_verify` (and exported for `frontier verify` wiring)."""
     parser = argparse.ArgumentParser(
-        prog="python3 -m frontier.tamper_verify",
+        prog="python3 -B -m frontier.tamper_verify",
         description="Unified offline verifier for packets, claims.lock, SealedConcession, and .jsonl hash chains.",
     )
     parser.add_argument("path", type=Path, help="Packet directory, showcase bundle, or artifact file to verify.")

@@ -12,33 +12,37 @@ Hard invariants:
 
 from __future__ import annotations
 
-import argparse
-import json
-import os
-import stat
-import tempfile
-import time
-from collections import defaultdict
-from pathlib import Path
-from typing import Any
+import sys
 
-from frontier._files import (
+sys.dont_write_bytecode = True
+
+import argparse  # noqa: E402
+import json  # noqa: E402
+import os  # noqa: E402
+import stat  # noqa: E402
+import tempfile  # noqa: E402
+import time  # noqa: E402
+from collections import defaultdict  # noqa: E402
+from pathlib import Path  # noqa: E402
+from typing import Any  # noqa: E402
+
+from frontier._files import (  # noqa: E402
     assert_non_symlink_dir,
     atomic_write,
     canonical_json,
     read_file,
     strict_json,
 )
-from frontier.corpus import SUPPORTED_EXTENSIONS, ingest_corpus_file, unsupported_extension_hints
-from frontier.gauntlet import _pinned_external_tempdir, compute_trap_scorecard
-from frontier.proof import offline_socket_guard
-from frontier.redline import run_recheck, run_redline
-from frontier.safety.audit import AuditTrail, redact_secrets
-from frontier.safety.discourse import inspect_with_envelopes
-from frontier.safety.guardrails import ExecutionGuard
-from frontier.safety.killswitch import KillSwitch
-from frontier.safety.monitor import LiveMonitor
-from frontier.trap_runner import _EXCLUDED as _EXCLUDED_PACK_NAMES
+from frontier.corpus import SUPPORTED_EXTENSIONS, ingest_corpus_file, unsupported_extension_hints  # noqa: E402
+from frontier.gauntlet import _pinned_external_tempdir, compute_trap_scorecard  # noqa: E402
+from frontier.proof import offline_socket_guard  # noqa: E402
+from frontier.redline import run_recheck, run_redline  # noqa: E402
+from frontier.safety.audit import AuditTrail, redact_secrets  # noqa: E402
+from frontier.safety.discourse import inspect_with_envelopes  # noqa: E402
+from frontier.safety.guardrails import ExecutionGuard  # noqa: E402
+from frontier.safety.killswitch import KillSwitch  # noqa: E402
+from frontier.safety.monitor import LiveMonitor  # noqa: E402
+from frontier.trap_runner import _EXCLUDED as _EXCLUDED_PACK_NAMES  # noqa: E402
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 _MAX_PACK_FILE_BYTES = 4 * 1024 * 1024
@@ -524,9 +528,14 @@ def _assert_safe_out_dir(out_dir: Path, pack_dir: Path, repo_root: Path) -> Path
     return safe_dir
 
 
+def _raise_walk_error(exc: OSError) -> None:
+    raise exc
+
+
 def _walk_pack_files(pack_dir: Path) -> list[Path]:
+    pack_dir = assert_non_symlink_dir(pack_dir)
     files: list[Path] = []
-    for cur_root, dirnames, filenames in os.walk(pack_dir, followlinks=False):
+    for cur_root, dirnames, filenames in os.walk(pack_dir, followlinks=False, onerror=_raise_walk_error):
         dirnames.sort()
         filenames.sort()
         cur = Path(cur_root)
@@ -753,9 +762,9 @@ def format_redteam_report(report: dict[str, Any]) -> str:
 
 
 def run_redteam_cli(argv: list[str] | None = None) -> int:
-    """Entrypoint for `python3 -m frontier.redteam` (and exported for `frontier redteam` wiring)."""
+    """Entrypoint for `python3 -B -m frontier.redteam` (and exported for `frontier redteam` wiring)."""
     parser = argparse.ArgumentParser(
-        prog="python3 -m frontier.redteam",
+        prog="python3 -B -m frontier.redteam",
         description="Read-only archived Trap Pack confusion matrix, hard benign controls, and custom --pack runner.",
     )
     parser.add_argument(

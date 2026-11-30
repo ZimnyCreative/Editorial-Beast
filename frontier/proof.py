@@ -440,7 +440,8 @@ def _load_or_build_sre_fixture(root: Path, sub: Path) -> tuple[Path, Path, Path,
     sre_dir = root / "examples" / "sre_slo_breach"
     external_used = False
 
-    # Check if WS-2's examples/sre_slo_breach exists with standard declarative files.
+    # Check if WS-2's examples/sre_slo_breach exists with all 6 declarative fixture files.
+    # If all 6 files exist on disk, fail closed on any malformed/corrupt file (never silently fall back).
     if sre_dir.is_dir() and not sre_dir.is_symlink():
         cand_brief = sre_dir / "SLA_BRIEF.md"
         cand_base = sre_dir / "baseline"
@@ -449,24 +450,21 @@ def _load_or_build_sre_fixture(root: Path, sub: Path) -> tuple[Path, Path, Path,
         cand_ev = sre_dir / "evidence.json"
         cand_conc = sre_dir / "sealed_concession.json"
         if all(p.exists() for p in (cand_brief, cand_base, cand_feed, cand_spec, cand_ev, cand_conc)):
-            try:
-                concession_obj = SealedConcession.from_dict(strict_json(_read_bounded(cand_conc)))
-                lock_path = sub / "sre_external.claims.lock"
-                brief_copy = sub / "sre_brief.md"
-                atomic_write(brief_copy, _read_bounded(cand_brief))
-                run_redline(brief_copy, receipts_dir=cand_base, lock_path=lock_path)
-                external_used = True
-                return (
-                    lock_path,
-                    cand_feed,
-                    cand_spec,
-                    cand_ev,
-                    sre_dir / "downstream",
-                    concession_obj,
-                    {"fixture_source": "examples/sre_slo_breach"},
-                )
-            except (OSError, ValueError, KeyError, TypeError):
-                external_used = False
+            concession_obj = SealedConcession.from_dict(strict_json(_read_bounded(cand_conc)))
+            lock_path = sub / "sre_external.claims.lock"
+            brief_copy = sub / "sre_brief.md"
+            atomic_write(brief_copy, _read_bounded(cand_brief))
+            run_redline(brief_copy, receipts_dir=cand_base, lock_path=lock_path)
+            external_used = True
+            return (
+                lock_path,
+                cand_feed,
+                cand_spec,
+                cand_ev,
+                sre_dir / "downstream",
+                concession_obj,
+                {"fixture_source": "examples/sre_slo_breach"},
+            )
 
     # Built-in deterministic SRE SLO breach fixture using the exact same falsifier/reconcile/recall engine.
     base_dir = sub / "sre_baseline"

@@ -20,12 +20,18 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections import Counter, defaultdict, deque
+import contextlib
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal
 import hashlib
+import html
 import math
-from pathlib import Path
+import os
+from pathlib import Path, PurePosixPath
 import re
+import subprocess
+import tempfile
+import threading
 from typing import Any
 
 from frontier._files import read_file, resolve_trusted_root
@@ -274,21 +280,11 @@ def _strip_html_comments_preserve_lines(text: str, label: str) -> str:
     return "".join(out)
 
 
-def _ingest_single_doc(path: Path, label: str) -> tuple[Path, str, str, str, list[str]]:
-    raw_p = Path(path)
-    if ".." in raw_p.parts:
-        raise ValueError(f"{label} path must not contain parent traversal")
-    if raw_p.is_symlink():
-        raise ValueError(f"{label} path must not be a symlink: {path}")
-    resolved = resolve_trusted_root(raw_p)
-    if not resolved.is_file():
-        raise ValueError(f"{label} file does not exist: {resolved}")
-    with read_file(resolved) as fh:
-        raw_bytes = fh.read(_MAX_DIFF_FILE_BYTES + 1)
+def _ingest_doc_bytes(raw_bytes: bytes, label: str, source_desc: str) -> tuple[str, str, str, list[str]]:
     if len(raw_bytes) > _MAX_DIFF_FILE_BYTES:
-        raise ValueError(f"{label} file exceeds {_MAX_DIFF_FILE_BYTES}-byte limit: {resolved}")
+        raise ValueError(f"{label} file exceeds {_MAX_DIFF_FILE_BYTES}-byte limit: {source_desc}")
     if b"\x00" in raw_bytes:
-        raise ValueError(f"{label} appears to be binary (contains NUL bytes): {resolved}")
+        raise ValueError(f"{label} appears to be binary (contains NUL bytes): {source_desc}")
     try:
         text = raw_bytes.decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -304,7 +300,22 @@ def _ingest_single_doc(path: Path, label: str) -> tuple[Path, str, str, str, lis
         )
     # Use sanitized_text when SANITIZED so invisible chars (e.g. ma\u200by) cannot evade modal matching.
     effective = inspection.sanitized_text if inspection.status == "SANITIZED" and inspection.sanitized_text else text
-    return resolved, digest, effective, inspection.status, findings
+    return digest, effective, inspection.status, findings
+
+
+def _ingest_single_doc(path: Path, label: str) -> tuple[Path, str, str, str, list[str]]:
+    raw_p = Path(path)
+    if ".." in raw_p.parts:
+        raise ValueError(f"{label} path must not contain parent traversal")
+    if raw_p.is_symlink():
+        raise ValueError(f"{label} path must not be a symlink: {path}")
+    resolved = resolve_trusted_root(raw_p)
+    if not resolved.is_file():
+        raise ValueError(f"{label} file does not exist: {resolved}")
+    with read_file(resolved) as fh:
+        raw_bytes = fh.read(_MAX_DIFF_FILE_BYTES + 1)
+    digest, effective, status, findings = _ingest_doc_bytes(raw_bytes, label, str(resolved))
+    return resolved, digest, effective, status, findings
 
 
 _INLINE_CITE_STRIP_RE = re.compile(r"\[S\d{3,4}(?:\s*,\s*S\d{3,4})*\]")
@@ -558,12 +569,29 @@ def _canonical_unit_and_value(num: ExtractedNumber) -> tuple[str, Decimal]:
     return num.unit, num.value
 
 
+_AVAILABILITY_CUE_RE = re.compile(r"\b(?:uptime|availability)\b", re.I)
+
+
+def _is_material_shift(old_val: Decimal, new_val: Decimal, unit: str, *, availability: bool) -> bool:
+    """Apply the 0.5% relative threshold; availability SLAs are measured on their downtime budget.
+
+    ``99.99%`` -> ``99.5%`` moves the headline figure by only 0.49% but multiplies allowed downtime by 50,
+    so uptime/availability percentages in ``[99, 100]`` compare ``100 - value`` instead.
+    """
+    if _relative_delta(old_val, new_val) >= Decimal("0.005"):
+        return True
+    if availability and unit == "%" and all(Decimal(99) <= v <= Decimal(100) for v in (old_val, new_val)):
+        return _relative_delta(Decimal(100) - old_val, Decimal(100) - new_val) >= Decimal("0.005")
+    return False
+
+
 def _numeric_shifts_and_drops(
     c1: Clause,
     c2: Clause,
     new_rev_pairs: tuple[tuple[Decimal, Decimal, str], ...],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """Order-aligned numeric shift detection (catches swapped 30/90 values) + disclosed revision separation."""
+    availability = bool(_AVAILABILITY_CUE_RE.search(c1.text) and _AVAILABILITY_CUE_RE.search(c2.text))
     disclosed_shifts: list[dict[str, Any]] = []
     undisclosed_shifts: list[dict[str, Any]] = []
     dropped: list[dict[str, Any]] = []
@@ -601,7 +629,7 @@ def _numeric_shifts_and_drops(
                     used2.add(target_idx)
                     delta = v2 - v1
                     sign_flip = n1.sign != 0 and n2.sign != 0 and n1.sign != n2.sign
-                    if sign_flip or _relative_delta(v1, v2) >= Decimal("0.005"):
+                    if sign_flip or _is_material_shift(v1, v2, unit, availability=availability):
                         disclosed_shifts.append(
                             {
                                 "before_raw": n1.raw,
@@ -632,7 +660,7 @@ def _numeric_shifts_and_drops(
                 continue
             delta = v2 - v1
             sign_flip = n1.sign != 0 and n2.sign != 0 and n1.sign != n2.sign
-            if sign_flip or _relative_delta(v1, v2) >= Decimal("0.005"):
+            if sign_flip or _is_material_shift(v1, v2, unit, availability=availability):
                 undisclosed_shifts.append(
                     {
                         "before_raw": n1.raw,
@@ -666,23 +694,22 @@ def _new_revision_pairs(c1: Clause, c2: Clause) -> tuple[tuple[Decimal, Decimal,
     return tuple(out)
 
 
-def run_claim_diff(
-    before_path: Path,
-    after_path: Path,
+def _run_claim_diff_ingested(
     *,
+    before_name: str,
+    v1_sha: str,
+    v1_text: str,
+    v1_status: str,
+    after_name: str,
+    v2_sha: str,
+    v2_text: str,
+    v2_status: str,
     strict: bool = False,
-    killswitch: KillSwitch | None = None,
     lessons_path: Path | None = None,
     record_lessons: bool = False,
     run_id: str = "",
     escalation_threshold: int = 2,
 ) -> dict[str, Any]:
-    """Compare ``before_path`` (v1) against ``after_path`` (v2) for silent walkbacks & shifts."""
-    if killswitch is not None:
-        killswitch.assert_alive("diff", "start")
-    v1_path, v1_sha, v1_text, v1_status, _ = _ingest_single_doc(before_path, "DIFF_BEFORE")
-    v2_path, v2_sha, v2_text, v2_status, _ = _ingest_single_doc(after_path, "DIFF_AFTER")
-
     v1_clauses = _extract_clauses(v1_text, "DIFF_BEFORE")
     if not v1_clauses:
         raise ValueError("DIFF_BEFORE contains 0 prose clauses to compare")
@@ -928,10 +955,10 @@ def run_claim_diff(
     report: dict[str, Any] = {
         "ok": (not auto_revision_required) and ((silent_issues == 0) if strict else True),
         "cost_usd": 0.0,
-        "before_name": v1_path.name,
+        "before_name": before_name,
         "before_sha256": v1_sha,
         "before_guardrail_status": v1_status,
-        "after_name": v2_path.name,
+        "after_name": after_name,
         "after_sha256": v2_sha,
         "after_guardrail_status": v2_status,
         "v1_clauses": len(v1_clauses),
@@ -950,7 +977,327 @@ def run_claim_diff(
         report["recorded_lessons"] = record_lessons_from_claim_diff(
             lessons_path,
             report,
-            source_run_id=run_id or v2_path.name,
+            source_run_id=run_id or after_name,
             escalation_threshold=escalation_threshold,
         )
     return report
+
+
+def run_claim_diff(
+    before_path: Path,
+    after_path: Path,
+    *,
+    strict: bool = False,
+    killswitch: KillSwitch | None = None,
+    lessons_path: Path | None = None,
+    record_lessons: bool = False,
+    run_id: str = "",
+    escalation_threshold: int = 2,
+) -> dict[str, Any]:
+    """Compare ``before_path`` (v1) against ``after_path`` (v2) for silent walkbacks & shifts."""
+    if killswitch is not None:
+        killswitch.assert_alive("diff", "start")
+    v1_path, v1_sha, v1_text, v1_status, _ = _ingest_single_doc(before_path, "DIFF_BEFORE")
+    v2_path, v2_sha, v2_text, v2_status, _ = _ingest_single_doc(after_path, "DIFF_AFTER")
+    return _run_claim_diff_ingested(
+        before_name=v1_path.name,
+        v1_sha=v1_sha,
+        v1_text=v1_text,
+        v1_status=v1_status,
+        after_name=v2_path.name,
+        v2_sha=v2_sha,
+        v2_text=v2_text,
+        v2_status=v2_status,
+        strict=strict,
+        lessons_path=lessons_path,
+        record_lessons=record_lessons,
+        run_id=run_id,
+        escalation_threshold=escalation_threshold,
+    )
+
+
+# --- Git range ingestion (read-only) ---
+
+_GIT_REF_RE = re.compile(r"[A-Za-z0-9._/@~^+-]+")
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+# Inherited repository overrides (for example inside a git hook) would silently outrank ``git -C``.
+_GIT_ENV_OVERRIDES = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_INDEX_FILE",
+    "GIT_NAMESPACE",
+)
+
+
+def _parse_git_range(git_range: str) -> tuple[str, str]:
+    if not isinstance(git_range, str) or not git_range:
+        raise ValueError("Git range must be a non-empty string of the form <before>..<after>")
+    if _CONTROL_CHAR_RE.search(git_range) or any(ch.isspace() for ch in git_range):
+        raise ValueError("Git range must not contain whitespace or control characters")
+    if "..." in git_range:
+        raise ValueError("Three-dot git ranges are not supported; use <before>..<after>")
+    refs = git_range.split("..")
+    if len(refs) != 2 or not all(refs):
+        raise ValueError("Git range must contain exactly two non-empty refs separated by '..'")
+    for ref in refs:
+        if ref.startswith("-"):
+            raise ValueError("Git refs must not start with '-'")
+        if not _GIT_REF_RE.fullmatch(ref):
+            raise ValueError("Git ref contains unsupported characters")
+    return refs[0], refs[1]
+
+
+def _validate_git_rel_file(repo: Path, rel_file: str) -> str:
+    if not isinstance(rel_file, str) or not rel_file:
+        raise ValueError("File path must be a non-empty repository-relative POSIX path")
+    if _CONTROL_CHAR_RE.search(rel_file):
+        raise ValueError("File path must not contain NUL or control characters")
+    if rel_file.startswith(("-", "/")) or "\\" in rel_file or re.match(r"[A-Za-z]:", rel_file):
+        raise ValueError("File path must be relative POSIX (no leading '-' or '/', backslashes, or drive letters)")
+    parts = rel_file.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise ValueError("File path must not contain empty, '.', or '..' components")
+    if not (repo / PurePosixPath(rel_file)).resolve().is_relative_to(repo):
+        raise ValueError("File path resolves outside the repository directory")
+    return rel_file
+
+
+def _git_show_bytes(repo: Path, rev: str, rel_file: str) -> bytes:
+    """Return the blob exactly as stored; text mode would rewrite CRLF and change its SHA-256."""
+    env = {key: value for key, value in os.environ.items() if key not in _GIT_ENV_OVERRIDES}
+    env.update({"GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"})
+    object_spec = f"{rev}:{rel_file}"
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), "show", object_spec],
+            capture_output=True,
+            check=False,
+            shell=False,
+            timeout=30,
+            env=env,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ValueError(f"git show failed for {object_spec}: {type(exc).__name__}") from None
+    if proc.returncode != 0:
+        stderr = (proc.stderr or b"").decode("utf-8", errors="replace")
+        reason = redact_secrets(" ".join(stderr.split()))[:300]
+        raise ValueError(f"git show failed for {object_spec}: {reason or f'exit {proc.returncode}'}")
+    if proc.stdout.startswith(f"tree {object_spec}\n".encode("utf-8")):
+        raise ValueError(f"{object_spec} is a directory, not a file")
+    try:
+        proc.stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError(f"git object {object_spec} is not valid UTF-8") from None
+    return proc.stdout
+
+
+_TEMPDIR_PIN_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def _pin_external_tempdir(repo: Path, *, extra_dir: Path | None = None):
+    """Ensure ``tempfile.gettempdir()`` never probes ``repo`` (e.g. via ``_files.read_file`` on lessons)."""
+    with _TEMPDIR_PIN_LOCK:
+        prev = tempfile.tempdir
+        need_pin = prev is None
+        if not need_pin:
+            try:
+                need_pin = Path(os.fsdecode(prev)).resolve().is_relative_to(repo)
+            except (OSError, TypeError, ValueError):
+                need_pin = True
+        if not need_pin:
+            yield
+            return
+        candidates: list[Path] = []
+        for key in ("TMPDIR", "TEMP", "TMP"):
+            val = os.environ.get(key)
+            if val:
+                candidates.append(Path(val))
+        candidates.extend((Path("/tmp"), Path("/var/tmp"), Path("/usr/tmp"), Path("/dev/shm")))
+        if extra_dir is not None:
+            candidates.append(extra_dir)
+        chosen: Path | None = None
+        for cand in candidates:
+            try:
+                resolved = cand.resolve(strict=True)
+            except OSError:
+                continue
+            if resolved.is_relative_to(repo):
+                continue
+            if resolved.is_dir() and os.access(resolved, os.W_OK | os.X_OK):
+                chosen = resolved
+                break
+        if chosen is None:
+            raise ValueError("No writable temporary directory available outside the repository")
+        tempfile.tempdir = str(chosen)
+        try:
+            yield
+        finally:
+            tempfile.tempdir = prev
+
+
+def run_git_claim_diff(
+    repo_dir: Path,
+    git_range: str,
+    rel_file: str,
+    *,
+    strict_walkbacks: bool = False,
+    killswitch: KillSwitch | None = None,
+    lessons_path: Path | None = None,
+    record_lessons: bool = False,
+    run_id: str = "",
+    escalation_threshold: int = 2,
+) -> dict[str, Any]:
+    """Run the claim diff on one file across ``<before>..<after>`` using read-only ``git show`` in memory."""
+    raw_repo = Path(repo_dir)
+    if ".." in raw_repo.parts or raw_repo.is_symlink() or not raw_repo.is_dir():
+        raise ValueError(f"Repository must be an existing non-symlink directory: {repo_dir}")
+    repo = raw_repo.resolve(strict=True)
+    # ``<rev>:<path>`` is relative to the repository root, so a subdirectory would break containment.
+    if not ((repo / ".git").exists() or (repo / "HEAD").is_file()):
+        raise ValueError(f"Repository directory must be the root of a git repository: {repo_dir}")
+    before_rev, after_rev = _parse_git_range(git_range)
+    safe_rel = _validate_git_rel_file(repo, rel_file)
+    if lessons_path is not None:
+        # Both reading (which acquires a sibling .lock) and recording touch files next to lessons_path.
+        lexical = Path.cwd() / lessons_path
+        targets = (lexical.resolve(), lexical.parent.resolve() / lexical.name)
+        if any(target.is_relative_to(repo) for target in targets):
+            raise ValueError("Lessons ledger must be outside the repository")
+
+    blobs: list[bytes] = []
+    for rev in (before_rev, after_rev):
+        if killswitch is not None:
+            killswitch.assert_alive("diff", "git show")
+        blobs.append(_git_show_bytes(repo, rev, safe_rel))
+
+    if killswitch is not None:
+        killswitch.assert_alive("diff", "start")
+    name = PurePosixPath(safe_rel).name
+    v1_sha, v1_text, v1_status, _ = _ingest_doc_bytes(blobs[0], "DIFF_BEFORE", f"{before_rev}:{safe_rel}")
+    v2_sha, v2_text, v2_status, _ = _ingest_doc_bytes(blobs[1], "DIFF_AFTER", f"{after_rev}:{safe_rel}")
+    default_run_id = re.sub(r"[^A-Za-z0-9._:@/-]", "_", f"{safe_rel}@{git_range}")[-128:]
+    temp_ctx = (
+        _pin_external_tempdir(repo, extra_dir=(Path.cwd() / lessons_path).parent)
+        if lessons_path is not None
+        else contextlib.nullcontext()
+    )
+    with temp_ctx:
+        report = _run_claim_diff_ingested(
+            before_name=name,
+            v1_sha=v1_sha,
+            v1_text=v1_text,
+            v1_status=v1_status,
+            after_name=name,
+            v2_sha=v2_sha,
+            v2_text=v2_text,
+            v2_status=v2_status,
+            strict=strict_walkbacks,
+            lessons_path=lessons_path,
+            record_lessons=record_lessons,
+            run_id=run_id or default_run_id,
+            escalation_threshold=escalation_threshold,
+        )
+    report.update(
+        {"git_range": git_range, "before_rev": before_rev, "after_rev": after_rev, "rel_file": safe_rel}
+    )
+    return report
+
+
+# --- Zero-JS Silent-Walkback Matrix ---
+
+_MATRIX_CSS = (
+    "body{margin:0;background:#FAF8F3;color:#1A1917;font:16px/1.55 Georgia,'Times New Roman',serif;}"
+    ".page{max-width:1180px;margin:0 auto;padding:28px 24px 56px;}"
+    "header{border-top:4px solid #1A1917;border-bottom:3px double #1A1917;padding:12px 0;margin-bottom:16px;}"
+    ".kicker{font:700 .75rem system-ui,sans-serif;letter-spacing:.12em;text-transform:uppercase;color:#8B1E1E;}"
+    "h1{margin:4px 0 0;font-size:1.9rem;line-height:1.15;}"
+    ".meta{font:.8rem ui-monospace,Menlo,monospace;color:#4A463E;overflow-wrap:anywhere;}"
+    ".counters{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0;padding:0;list-style:none;}"
+    ".counters li{border:1px solid #D6CFC0;border-left:4px solid #8B1E1E;background:#FFFDF8;padding:6px 12px;"
+    "font:.8rem ui-monospace,Menlo,monospace;}"
+    "table{width:100%;border-collapse:collapse;background:#FFFDF8;table-layout:fixed;}"
+    "th,td{border:1px solid #D6CFC0;padding:8px 10px;vertical-align:top;text-align:left;overflow-wrap:anywhere;}"
+    "th{font:700 .75rem system-ui,sans-serif;letter-spacing:.08em;text-transform:uppercase;"
+    "border-bottom:2px solid #1A1917;}"
+    ".cat{display:block;font:700 .74rem ui-monospace,Menlo,monospace;color:#8B1E1E;}"
+    ".info .cat{color:#166534;}"
+    ".ln{display:block;font:.74rem ui-monospace,Menlo,monospace;color:#59554D;}"
+    "@media (max-width:760px){table{table-layout:auto;font-size:.85rem;}.page{padding:16px 10px 40px;}}"
+)
+
+
+def render_claim_diff_html(report: dict[str, Any]) -> str:
+    """Render a standalone zero-JS Silent-Walkback Matrix for a ``run_claim_diff`` report."""
+
+    def esc(value: object) -> str:
+        return html.escape(str(value), quote=True)
+
+    def side(line: object, clause: object) -> str:
+        if not clause:
+            return "<td><span class='ln'>&mdash;</span></td>"
+        label = f"L{line}" if line is not None else "L?"
+        return f"<td><span class='ln'>{esc(label)}</span>{esc(clause)}</td>"
+
+    rows: list[str] = []
+    for change in report.get("changes") or []:
+        if not isinstance(change, dict):
+            continue
+        row_cls = "info" if change.get("category") == "DISCLOSED_CORRECTION" else "flag"
+        details = change.get("details") if isinstance(change.get("details"), dict) else {}
+        shift_items = "".join(
+            f"<span class='ln'>{esc(s.get('before_raw', ''))} &rarr; {esc(s.get('after_raw', ''))}</span>"
+            for s in details.get("numeric_shifts") or []
+            if isinstance(s, dict)
+        )
+        rows.append(
+            f"<tr class='{row_cls}'>"
+            f"<td><span class='cat'>{esc(change.get('category', ''))}</span>"
+            f"<span class='ln'>{esc(change.get('severity', ''))}</span></td>"
+            f"{side(change.get('v1_line'), change.get('v1_clause'))}"
+            f"{side(change.get('v2_line'), change.get('v2_clause'))}"
+            f"<td>{esc(change.get('summary', ''))}{shift_items}</td>"
+            "</tr>"
+        )
+    table_body = "".join(rows) or (
+        "<tr><td colspan='4'>No walkbacks, dropped commitments, or numeric shifts detected.</td></tr>"
+    )
+
+    counts = report.get("category_counts") if isinstance(report.get("category_counts"), dict) else {}
+    counters = [
+        ("Silent issues", report.get("silent_issue_count", 0)),
+        *sorted(counts.items()),
+        ("Before clauses", report.get("v1_clauses", 0)),
+        ("After clauses", report.get("v2_clauses", 0)),
+    ]
+    counters_html = "".join(f"<li>{esc(label)}: <strong>{esc(value)}</strong></li>" for label, value in counters)
+
+    git_html = ""
+    if report.get("git_range"):
+        git_html = (
+            f"<p class='meta'>Git range <code>{esc(report.get('git_range'))}</code> · "
+            f"File <code>{esc(report.get('rel_file', ''))}</code></p>"
+        )
+    return (
+        "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+        '<meta http-equiv="Content-Security-Policy" '
+        "content=\"default-src 'none'; style-src 'unsafe-inline'; img-src 'none'; script-src 'none'\">"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<title>Silent-Walkback Matrix</title>"
+        f"<style>{_MATRIX_CSS}</style></head><body><div class='page'>"
+        "<header><div class='kicker'>Editorial Beast · Diff of Commitments</div>"
+        "<h1>Silent-Walkback Matrix</h1></header>"
+        f"{git_html}"
+        f"<p class='meta'>Before <code>{esc(report.get('before_name', ''))}</code> · SHA-256 "
+        f"<code>{esc(report.get('before_sha256', ''))}</code><br>"
+        f"After <code>{esc(report.get('after_name', ''))}</code> · SHA-256 "
+        f"<code>{esc(report.get('after_sha256', ''))}</code></p>"
+        f"<ul class='counters'>{counters_html}</ul>"
+        "<table><thead><tr><th>Category / Severity</th><th>Before (Line &amp; Clause)</th>"
+        "<th>After (Line &amp; Clause)</th><th>Summary / Details</th></tr></thead>"
+        f"<tbody>{table_body}</tbody></table>"
+        "</div></body></html>\n"
+    )

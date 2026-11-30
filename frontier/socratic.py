@@ -242,6 +242,20 @@ def _rank_quotes_for_question(question: str, quote_index: dict[str, dict], top_k
     return [items[idx] for _, idx in scores[:max(1, top_k)]]
 
 
+_TERMINAL_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
+
+
+def _print_challenges(challenges: tuple[SocraticChallenge, ...], output: TextIO) -> None:
+    """Write each challenge as plain text; control characters are stripped so quotes cannot drive the terminal."""
+    for number, challenge in enumerate(challenges, 1):
+        lens, prompt = (
+            _TERMINAL_CONTROL_RE.sub(" ", redact_secrets(value)) for value in (challenge.lens, challenge.question)
+        )
+        cites = ", ".join(_TERMINAL_CONTROL_RE.sub(" ", qid) for qid in challenge.cited_quote_ids)
+        output.write(f"Challenge {number} [{lens}]: {prompt} (cites {cites})\n")
+    output.flush()
+
+
 def run_socratic_seminar(
     packet_dir: Path,
     *,
@@ -250,10 +264,21 @@ def run_socratic_seminar(
     stdin_stream: TextIO | None = None,
     max_turns: int = 6,
     on_turn: Callable[[dict], None] | None = None,
+    question: str | None = None,
+    list_challenges: bool = False,
+    stdout_stream: TextIO | None = None,
 ) -> dict:
-    """Verify packet first, then run a bounded Q&A seminar strictly grounded in locked quotes."""
+    """Verify packet first, then run a bounded Q&A seminar strictly grounded in locked quotes.
+
+    ``list_challenges`` prints the challenges and returns without reading input. ``question`` answers one
+    turn without reading input. Otherwise the challenges are printed before the interactive prompt.
+    """
     if type(max_turns) is not int or not 1 <= max_turns <= _MAX_SEMINAR_TURNS:
         raise ValueError(f"max_turns must be an integer between 1 and {_MAX_SEMINAR_TURNS}")
+    if question is not None and list_challenges:
+        raise ValueError("Pass either question or list_challenges, not both")
+    if question is not None and not question.strip():
+        raise ValueError("question must be non-empty")
     resolved_packet = resolve_trusted_root(packet_dir)
     verify_packet(resolved_packet)
 
@@ -280,17 +305,34 @@ def run_socratic_seminar(
         "locked_quotes": len(quote_index),
     })
 
-    stream = stdin_stream if stdin_stream is not None else sys.stdin
+    interactive = question is None and not list_challenges
+    stream = None
+    if interactive:
+        stream = stdin_stream if stdin_stream is not None else sys.stdin
+    if stdout_stream is not None:
+        output = stdout_stream
+    else:
+        # Without a turn callback the caller consumes the returned session (`socratic --json` prints it),
+        # so stdout stays machine-readable even on a TTY while stderr still shows the prompts.
+        output = sys.stderr if on_turn is None else sys.stdout
+    if list_challenges or interactive:
+        _print_challenges(challenges, output)
+    turn_limit = 0 if list_challenges else 1 if question is not None else max_turns
     turns: list[dict] = []
-    for turn_no in range(1, max_turns + 1):
+    for turn_no in range(1, turn_limit + 1):
         killswitch.assert_alive("socratic", f"turn:{turn_no}", since=checkpoint)
-        line = stream.readline()
+        if stream is None:
+            line = question
+        else:
+            output.write("socratic> ")
+            output.flush()
+            line = stream.readline()
         if not line:
             break
-        question = redact_secrets(line.strip())
-        if not question or question.casefold() in {"quit", "exit", ":q"}:
+        asked = redact_secrets(line.strip())
+        if not asked or (interactive and asked.casefold() in {"quit", "exit", ":q"}):
             break
-        matched = _rank_quotes_for_question(question, quote_index, top_k=2)
+        matched = _rank_quotes_for_question(asked, quote_index, top_k=2)
         cited_qids = [str(m["quote_id"]) for m in matched]
         snippets = []
         for m in matched:
@@ -307,7 +349,7 @@ def run_socratic_seminar(
         )
         turn = {
             "turn": turn_no,
-            "question": question,
+            "question": asked,
             "lens": lens.lens,
             "answer": answer,
             "cited_quote_ids": cited_qids,

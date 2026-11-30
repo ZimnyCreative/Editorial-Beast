@@ -2,18 +2,62 @@
 
 from __future__ import annotations
 
+import contextlib
+import ctypes
+import errno
+import fcntl
+import hashlib
 import html
+import json
+import math
+import os
 import re
+import stat
 from pathlib import Path
+from uuid import uuid4
 
 from frontier._brand_assets import ZC_PUBLISHER_NAME, ZC_SEAL_ALT, ZC_SEAL_DATA_URI
-from frontier._files import assert_path_within, atomic_write, read_file, resolve_trusted_root, safe_component, strict_json
-from frontier.freshness import check_packet_freshness
+from frontier._files import (
+    assert_path_within, atomic_write, directory_fd, open_regular_at, read_file,
+    resolve_trusted_root, safe_component, strict_json,
+)
+from frontier.freshness import (
+    _MAX_HASH_BYTES, _infer_project_root, _resolve_confined_candidate, classify_date_freshness,
+    normalize_as_of_utc,
+)
+from frontier.safety.audit import _FIELDS as _AUDIT_FIELDS, GENESIS, AuditTrail, redact_secrets
 from frontier.safety.guardrails import (
     build_private_leak_needles, contains_private_leak, is_private_non_quotable, normalize_private_text,
 )
+from frontier.safety.killswitch import KillSwitch, KillSwitchTripped
 
 _SLUG_CLEAN = re.compile(r"[^a-z0-9]+")
+# Every page name ``slugify_topic`` can produce; only these are ever withdrawn from ``articles/``.
+_GENERATED_ARTICLE_RE = re.compile(r"\d{2,}-[a-z0-9-]+\.html")
+# The masthead seal is an inline data: image, so img-src must allow data: and nothing else.
+_ARTICLE_CSP_META = (
+    '<meta http-equiv="Content-Security-Policy" '
+    "content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'none'\">"
+)
+# Mirrors the vocabularies frontier.dissent enforces when it writes a dissent packet.
+_DISSENT_BASIS_VALUES = frozenset({"evidence", "inference", "standpoint"})
+_DISSENT_BRIDGE_KINDS = frozenset({"inference", "standpoint"})
+# Audit events whose cost_usd is spend actually charged to a run.
+_SPEND_EVENTS = frozenset({"budget_usage", "budget_settle", "search_usage"})
+
+# Appended to a page only when the feature is present, so other editions render byte-identically.
+_SUPERSEDED_CSS = """.superseded-banner{border:3px solid var(--editorial-red);background:#FEE2E2;color:var(--editorial-red);padding:14px 18px;margin-bottom:16px;font-family:var(--font-ui);overflow-wrap:anywhere}
+.superseded-banner strong{display:block;font-size:1.25rem}
+"""
+_DISSENT_CSS = """.dissent-drawer{margin-top:20px;background:var(--paper-surface);border:1px solid var(--paper-rule-strong);border-left:5px solid var(--editorial-red);padding:14px 18px}
+.dissent-drawer summary{cursor:pointer;font-family:var(--font-ui);font-weight:700;font-size:.95rem;color:var(--editorial-red)}
+.dissent-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:18px;margin-top:12px;overflow-wrap:anywhere}
+.dissent-col{border-top:3px solid var(--paper-rule-strong);padding-top:8px}
+.dissent-side{border-top-color:var(--editorial-red)}
+@media (max-width:780px){.dissent-grid{grid-template-columns:1fr}}
+"""
+_SAFE_ARTICLE_HREF_RE = re.compile(r"[A-Za-z0-9._-]+\.html")
+_HEX64_RE = re.compile(r"[0-9a-f]{64}")
 
 # Classic Editorial Broadsheet (Light) — zero external CDN, WCAG AA+/AAA archival palette.
 BROADSHEET_CSS = """
@@ -284,7 +328,8 @@ def _verify_packet_hashes(run_dir: Path, artifact_hashes: object) -> bool:
 
 
 def _is_private_non_quotable(q: dict) -> bool:
-    return is_private_non_quotable(q)
+    """True for non-quotable quotes and for any quote explicitly marked ``privacy: private``."""
+    return is_private_non_quotable(q) or str(q.get("privacy") or "").strip().casefold() == "private"
 
 
 def _normalize_leak(text: str) -> str:
@@ -1116,7 +1161,10 @@ def _render_xray_shift_card(packet: dict, private_norms: tuple[tuple[str, ...], 
                 prior_falsifier = "[Withheld: private-brief-only content]"
 
         basis_bits: list[str] = []
-        for qid in rev.get("basis_quote_ids") or ():
+        basis_ids = rev.get("basis_quote_ids")
+        if basis_ids is not None and not isinstance(basis_ids, (list, tuple)):
+            raise ValueError("Malformed prior_position_review: basis_quote_ids must be a list")
+        for qid in basis_ids or ():
             qid_str = str(qid).strip()
             qobj = quotes_by_id.get(qid_str)
             if qobj is not None:
@@ -1295,15 +1343,202 @@ def _render_xray_claim_diff_drawer(
     )
 
 
+def _render_superseded_banner(
+    superseded_by: dict | None,
+    private_norms: tuple[tuple[str, ...], tuple[str, ...]],
+    private_phrases: tuple[str, ...],
+) -> str:
+    """Render the top-of-article supersession banner ("" when the edition is current)."""
+    if not isinstance(superseded_by, dict) or not str(superseded_by.get("run_id") or "").strip():
+        return ""
+    esc = html.escape
+    new_id = esc(str(superseded_by["run_id"]).strip())
+    href = str(superseded_by.get("href") or "")
+    link = (
+        f' <a href="{esc(href)}">Read the current edition &rarr;</a>'
+        if _SAFE_ARTICLE_HREF_RE.fullmatch(href)
+        else ""
+    )
+    reason = str(superseded_by.get("reason") or "").strip()
+    if reason and _has_private_leak_any(reason, private_norms, private_phrases):
+        reason = "[Withheld: private-brief-only content]"
+    reason_html = f" Stated reason: {esc(reason)}." if reason else ""
+    return (
+        '<div class="superseded-banner" role="alert">'
+        f"<strong>SUPERSEDED by {new_id}</strong>"
+        f"<span>A later verified edition replaces this one.{reason_html}{link}</span>"
+        "</div>\n"
+    )
+
+
+def _render_dissent_drawer(
+    dissent: dict | None,
+    quotes: list[dict],
+    private_norms: tuple[tuple[str, ...], tuple[str, ...]],
+    private_phrases: tuple[str, ...],
+) -> str:
+    """Render the zero-JS Majority vs. Dissent drawer; withheld entirely on any private-text hit."""
+    if not isinstance(dissent, dict) or not _dissent_vocabulary_ok(dissent):
+        return ""
+    quotes_by_id = {str(q.get("quote_id")): q for q in quotes if isinstance(q, dict)}
+    shared: list[tuple[str, dict]] = []
+    for qid in dissent.get("shared_quote_ids") or ():
+        quote = quotes_by_id.get(str(qid))
+        if quote is not None and _is_public_ledger_quote(quote):
+            shared.append((str(qid), quote))
+    screened = _dissent_free_text(dissent)
+    screened.append("\n".join(str(p) for p in dissent.get("paragraphs") or ()))
+    for _qid, quote in shared:
+        screened.extend(str(quote.get(key) or "") for key in (*_QUOTE_LABEL_KEYS, "text"))
+    single_tokens: set[str] = set()
+    for quote in quotes:
+        if not isinstance(quote, dict) or not _is_private_non_quotable(quote):
+            continue
+        raw_text = str(quote.get("text") or "").strip()
+        if not raw_text:
+            continue
+        norm = _normalize_leak(raw_text)
+        if norm and " " not in norm and len(norm) >= 2:
+            single_tokens.add(norm)
+        raw_cf = raw_text.casefold()
+        if raw_cf and not any(ch.isspace() for ch in raw_cf) and len(raw_cf) >= 2:
+            single_tokens.add(raw_cf)
+    for text in screened:
+        if _has_private_leak_any(text, private_norms, private_phrases):
+            return ""
+        if single_tokens and text:
+            norm_words = set(_normalize_leak(text).split())
+            if single_tokens & norm_words:
+                return ""
+            cf = text.casefold()
+            for tok in single_tokens:
+                if tok in cf and re.search(rf"(?<![a-z0-9]){re.escape(tok)}(?![a-z0-9])", cf):
+                    return ""
+    esc = html.escape
+
+    def field(key: str) -> str:
+        return esc(str(dissent.get(key) or ""))
+
+    thesis = dissent.get("dissent_thesis") if isinstance(dissent.get("dissent_thesis"), dict) else {}
+    bridge = dissent.get("contested_bridge") if isinstance(dissent.get("contested_bridge"), dict) else {}
+    relied_on: set[str] = set()
+    for block in (thesis, bridge):
+        relied_on.update(str(qid) for qid in block.get("quote_ids") or ())
+    ledger: list[str] = []
+    for qid, quote in shared:
+        cited = ' <span class="pill pill-warn">Cited by dissent thesis or bridge</span>' if qid in relied_on else ""
+        ledger.append(
+            f'<li><span class="pill">{esc(str(quote.get("source_id", "")))}</span> <code>{esc(qid)}</code> · '
+            f'line {esc(str(quote.get("line_start", quote.get("line_no", ""))))} · '
+            f'<code>sha256:{esc(str(quote.get("source_sha256", "")))}</code>{cited}</li>'
+        )
+    body_html = "".join(f"<p>{esc(str(p))}</p>" for p in dissent.get("paragraphs") or ())
+    return (
+        '<details class="dissent-drawer">'
+        f'<summary>Majority vs. Dissent · verified dissent in the {field("dissent_voice")} voice</summary>'
+        '<div class="dissent-grid">'
+        '<section class="dissent-col"><div class="kicker">Majority</div>'
+        f'<p class="meta">Voice: {field("majority_voice")}</p>'
+        f'<h3>{field("majority_title")}</h3>'
+        f'<p><strong>Majority thesis:</strong> {field("majority_thesis")}</p></section>'
+        '<section class="dissent-col dissent-side"><div class="kicker">Dissent</div>'
+        f'<p class="meta">Voice: {field("dissent_voice")}</p>'
+        f'<h3>{field("title")}</h3>'
+        f'<p class="deck">{field("deck")}</p>'
+        f'<p><strong>Dissent thesis ({esc(str(thesis.get("basis", "")))}):</strong> {esc(str(thesis.get("text", "")))}</p>'
+        f'<p><strong>Contested bridge ({esc(str(bridge.get("bridge_kind", "")))}):</strong> '
+        f'{esc(str(bridge.get("why_contested", "")))}</p>'
+        f'<p><strong>Competing falsifier:</strong> {field("competing_falsifier")}</p>'
+        f"{body_html}</section>"
+        "</div>"
+        f'<div class="kicker">Shared SHA-256 Quote Ledger ({len(ledger)} locked quotes)</div>'
+        f'<ul class="quote-list">{"".join(ledger)}</ul>'
+        f'<p class="meta">Dissent receipt SHA-256: <code>{field("receipt_sha256")}</code><br>'
+        f'Bound to majority receipt SHA-256: <code>{field("majority_receipt_sha256")}</code></p>'
+        "</details>\n"
+    )
+
+
+def _is_public_ledger_quote(quote: dict) -> bool:
+    return not _is_private_non_quotable(quote)
+
+
+# Quote metadata that article pages print next to (or instead of) the verbatim text.
+_QUOTE_LABEL_KEYS = ("quote_id", "source_id", "line_start", "line_no", "source_sha256")
+
+
+def _screen_quote_labels(
+    quotes: list[dict],
+    private_norms: tuple[tuple[str, ...], tuple[str, ...]],
+    private_phrases: tuple[str, ...],
+) -> list[dict]:
+    """Blank any printed quote label that carries private text; clean quotes pass through unchanged."""
+    screened: list[dict] = []
+    for quote in quotes:
+        if isinstance(quote, dict):
+            leaked = {
+                key: "[withheld]"
+                for key in _QUOTE_LABEL_KEYS
+                if key in quote and _has_private_leak_any(str(quote[key]), private_norms, private_phrases)
+            }
+            if leaked:
+                quote = {**quote, **leaked}
+        screened.append(quote)
+    return screened
+
+
+def _dissent_vocabulary_ok(dissent: dict) -> bool:
+    """True only when the rendered ``basis`` and ``bridge_kind`` labels are in their closed vocabularies."""
+    for key, name, allowed in (
+        ("dissent_thesis", "basis", _DISSENT_BASIS_VALUES),
+        ("contested_bridge", "bridge_kind", _DISSENT_BRIDGE_KINDS),
+    ):
+        block = dissent.get(key)
+        value = block.get(name) if isinstance(block, dict) else None
+        if not isinstance(value, str) or value not in allowed:
+            return False
+    return True
+
+
+def _dissent_free_text(dissent: dict) -> list[str]:
+    """Every model- or packet-authored string the dissent drawer can print."""
+    texts = [
+        str(dissent.get(key) or "")
+        for key in (
+            "dissent_id", "majority_run_id", "majority_voice", "dissent_voice", "majority_title",
+            "majority_thesis", "title", "deck", "competing_falsifier", "receipt_sha256",
+            "majority_receipt_sha256",
+        )
+    ]
+    texts.extend(str(p) for p in dissent.get("paragraphs") or ())
+    texts.extend(str(qid) for qid in dissent.get("shared_quote_ids") or ())
+    for key, names in (
+        ("dissent_thesis", ("text", "basis")),
+        ("contested_bridge", ("why_contested", "majority_claim", "bridge_kind")),
+    ):
+        block = dissent.get(key) if isinstance(dissent.get(key), dict) else {}
+        texts.extend(str(block.get(name) or "") for name in names)
+        texts.extend(str(qid) for qid in block.get("quote_ids") or ())
+    return [text for text in texts if text]
+
+
 def _render_packet_article_html(
     packet: dict,
     *,
     claim_diff: dict | None = None,
     claims_lock: dict | None = None,
+    dissent: dict | None = None,
+    superseded_by: dict | None = None,
+    content_security_policy: bool = True,
 ) -> str:
     esc = html.escape
+    csp_html = f"{_ARTICLE_CSP_META}\n" if content_security_policy else ""
     private_norms = _private_leak_needles(packet["quotes"])
     private_phrases = _private_source_phrases(packet)
+    # The dissent drawer screens the unmodified quotes so a leaking label withholds the whole drawer;
+    # every other section prints from the label-screened copy.
+    unscreened_quotes = packet["quotes"]
+    packet = {**packet, "quotes": _screen_quote_labels(unscreened_quotes, private_norms, private_phrases)}
     has_private_sources = (
         any(_is_private_non_quotable(q) for q in packet.get("quotes") or [] if isinstance(q, dict))
         or any(_is_private_source_record(s) for s in packet.get("clean_source_records") or [])
@@ -1421,7 +1656,8 @@ def _render_packet_article_html(
     socratic_items = []
     for ch in packet.get("socratic_challenges") or []:
         fields = [str(ch.get(k, "")) for k in ("question", "strongest_objection", "falsifier")]
-        if any(_text_has_private_leak(f, private_norms) for f in fields):
+        labels = [str(ch.get("lens", "")), *(str(c) for c in ch.get("cited_quote_ids", ()))]
+        if any(_text_has_private_leak(f, private_norms) for f in (*fields, *labels)):
             continue
         lens = esc(str(ch.get("lens", "")))
         q_txt = esc(fields[0])
@@ -1440,13 +1676,16 @@ def _render_packet_article_html(
         f'</details>'
         if socratic_items else ""
     )
+    superseded_html = _render_superseded_banner(superseded_by, private_norms, private_phrases)
+    dissent_html = _render_dissent_drawer(dissent, unscreened_quotes, private_norms, private_phrases)
+    extra_css = (_SUPERSEDED_CSS if superseded_html else "") + (_DISSENT_CSS if dissent_html else "")
     return f"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+{csp_html}<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{esc(packet['title'])} — The Frontier Broadsheet</title>
-<style>{BROADSHEET_CSS}</style>
+<style>{BROADSHEET_CSS}{extra_css}</style>
 </head>
 <body>
 <div class="page">
@@ -1458,7 +1697,7 @@ def _render_packet_article_html(
     <a class="masthead-nav" href="../index.html">&larr; Edition Index</a>
   </div>
 </header>
-<div class="banner">OFFLINE STATIC EDITION · ZERO CDN / ZERO JS / ZERO TRACKING · Run <code>{esc(packet['run_id'])}</code>{dateline} · Cost ${packet['cost_usd']:.4f} · Voice {packet['voice_score']}/50</div>
+{superseded_html}<div class="banner">OFFLINE STATIC EDITION · ZERO CDN / ZERO JS / ZERO TRACKING · Run <code>{esc(packet['run_id'])}</code>{dateline} · Cost ${packet['cost_usd']:.4f} · Voice {packet['voice_score']}/50</div>
 {draft_banner_html}
 {xray_legend_html}
 {shift_card_html}
@@ -1468,7 +1707,7 @@ def _render_packet_article_html(
   <p class="meta">{status_pills_html} · Backend: {esc(packet['backend'])} · Model: {esc(packet['model'])} · Clean sources: {packet['clean_sources']} · Quarantined: {packet['quarantined_sources']}{fresh_badge}</p>
   {paragraphs_html}
 </article>
-{quarantine_drawer_html}
+{dissent_html}{quarantine_drawer_html}
 {diff_drawer_html}
 <details class="provenance" open>
   <summary>Verified Quote Provenance Drawer ({len(packet['quotes'])} locked verbatim quotes)</summary>
@@ -1505,9 +1744,15 @@ def _render_edition_card(pkt: dict) -> str:
     )
     _, ed_status = _resolve_editorial_review_status(pkt)
     ed_pill_cls = "pill pill-warn" if ed_status == "UNREVIEWED GALLEY" else "pill"
+    superseded = pkt.get("superseded_by")
+    superseded_badge = (
+        f' <span class="pill pill-warn">SUPERSEDED by {esc(str(superseded["run_id"]))}</span>'
+        if isinstance(superseded, dict) and superseded.get("run_id")
+        else ""
+    )
     return (
         f'<article class="card">'
-        f'<div class="kicker">Run {esc(pkt["run_id"])} · {esc(pkt["backend"])}{urgent_badge}</div>'
+        f'<div class="kicker">Run {esc(pkt["run_id"])} · {esc(pkt["backend"])}{urgent_badge}{superseded_badge}</div>'
         f'<h2><a href="articles/{esc(pkt["slug"])}.html">{esc(pkt["title"])}</a></h2>'
         f'<p class="deck">{esc(pkt["deck"])}</p>'
         f'<p class="meta"><span class="pill">PACKET HASHES VERIFIED</span> '
@@ -1522,7 +1767,10 @@ def _render_edition_card(pkt: dict) -> str:
 
 def _render_edition_index_html(packets: list[dict]) -> str:
     # Deterministic zero-LLM reader-triage band: READ NOW (lead/urgent) -> QUICK BRIEF -> SAVE FOR LATER.
-    ranked = sorted(packets, key=lambda p: (not bool(p.get("urgent")), -int(p.get("voice_score", 0)), p["slug"]))
+    # Superseded editions sink so a replaced piece never leads READ NOW over its successor.
+    ranked = sorted(packets, key=lambda p: (
+        bool(p.get("superseded_by")), not bool(p.get("urgent")), -int(p.get("voice_score", 0)), p["slug"],
+    ))
     sections: list[str] = []
     if ranked:
         sections.append(
@@ -1574,8 +1822,15 @@ def render_broadsheet_html(
     *,
     claim_diff: dict | None = None,
     claims_lock: dict | None = None,
+    dissent: dict | None = None,
+    superseded_by: dict | None = None,
+    content_security_policy: bool = True,
 ) -> str:
-    """Public zero-JS broadsheet article renderer with fail-closed privacy check & sentence-span X-Ray."""
+    """Public zero-JS broadsheet article renderer with fail-closed privacy check & sentence-span X-Ray.
+
+    ``dissent`` and ``superseded_by`` are rendered as given: pass only values that were verified first,
+    as ``publish_packets`` does. ``content_security_policy`` adds the script-blocking CSP meta tag.
+    """
     if _detect_private_leak_in_packet(
         str(packet.get("title") or ""),
         str(packet.get("deck") or ""),
@@ -1583,7 +1838,75 @@ def render_broadsheet_html(
         list(packet.get("quotes") or []),
     ):
         raise ValueError("Refusing to render broadsheet: Private-Brief-Only subscription text detected in draft")
-    return _render_packet_article_html(packet, claim_diff=claim_diff, claims_lock=claims_lock)
+    return _render_packet_article_html(
+        packet,
+        claim_diff=claim_diff,
+        claims_lock=claims_lock,
+        dissent=dissent,
+        superseded_by=superseded_by,
+        content_security_policy=content_security_policy,
+    )
+
+
+def _read_confined_file_bytes(root_dir: Path, rel_path: Path, *, max_bytes: int = _MAX_SIDECAR_BYTES) -> bytes:
+    """Read one regular file below ``root_dir`` through descriptors that never follow a symlink.
+
+    Every check applies to the descriptor that is read, so there is no window between checking a path and
+    opening it. ``root_dir`` is the trusted, already-resolved base: it and each component below it are
+    opened with ``O_NOFOLLOW``, and the opened root must be the same directory that was just inspected.
+    """
+    rel = Path(rel_path)
+    if rel.is_absolute() or not rel.parts or ".." in rel.parts:
+        raise ValueError("Unsafe relative file path")
+    expected = os.lstat(root_dir)
+    if not stat.S_ISDIR(expected.st_mode):
+        raise ValueError("Trusted root must be a real directory, not a symlink")
+    current = os.open(root_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        opened = os.fstat(current)
+        if (opened.st_dev, opened.st_ino) != (expected.st_dev, expected.st_ino):
+            raise ValueError("Trusted root changed while it was being opened")
+        for part in rel.parts[:-1]:
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=current)
+            os.close(current)
+            current = child
+        # O_NONBLOCK keeps a planted FIFO from hanging the open before fstat can reject it.
+        fd = os.open(rel.parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=current)
+    finally:
+        os.close(current)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("Expected a regular file with a single hard link")
+        if info.st_size > max_bytes:
+            raise ValueError(f"File exceeds maximum allowed size ({max_bytes} bytes)")
+        handle = os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+    with handle:
+        data = handle.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(f"File exceeds maximum allowed size ({max_bytes} bytes)")
+    return data
+
+
+def _read_within_roots(path: Path, allowed_roots: tuple[Path, ...], *, max_bytes: int = _MAX_SIDECAR_BYTES) -> bytes:
+    """Confined read of ``path`` through the first allowed root that lexically contains it."""
+    for root in allowed_roots:
+        try:
+            rel = path.relative_to(root)
+        except ValueError:
+            continue
+        return _read_confined_file_bytes(root, rel, max_bytes=max_bytes)
+    raise ValueError("Path is outside every allowed root")
+
+
+def _parse_sidecar_object(raw: bytes, label: str) -> dict:
+    loaded = strict_json(raw)
+    if not isinstance(loaded, dict):
+        raise ValueError(f"{label} JSON must be an object")
+    return loaded
 
 
 def _load_optional_json_sidecar(spec: dict | Path | None, label: str) -> dict | None:
@@ -1592,19 +1915,1241 @@ def _load_optional_json_sidecar(spec: dict | Path | None, label: str) -> dict | 
     if isinstance(spec, dict):
         return spec
     raw_p = Path(spec)
-    if ".." in raw_p.parts or raw_p.is_symlink():
+    if ".." in raw_p.parts:
         raise ValueError(f"Unsafe {label} path: {spec}")
-    resolved = resolve_trusted_root(raw_p)
-    if not resolved.is_file():
-        raise ValueError(f"{label} file does not exist: {resolved}")
-    with read_file(resolved) as fh:
-        raw = fh.read(_MAX_SIDECAR_BYTES + 1)
-    if len(raw) > _MAX_SIDECAR_BYTES:
-        raise ValueError(f"{label} file exceeds maximum allowed size ({_MAX_SIDECAR_BYTES} bytes)")
-    loaded = strict_json(raw)
-    if not isinstance(loaded, dict):
-        raise ValueError(f"{label} JSON must be an object")
-    return loaded
+    # The operator names this path, so its parent is the trusted base; the leaf may not be a symlink.
+    parent = resolve_trusted_root(raw_p.parent)
+    try:
+        raw = _read_confined_file_bytes(parent, Path(raw_p.name))
+    except FileNotFoundError:
+        raise ValueError(f"{label} file does not exist: {parent / raw_p.name}") from None
+    except OSError:
+        raise ValueError(f"Unsafe {label} path: {spec}") from None
+    return _parse_sidecar_object(raw, label)
+
+
+_VERIFY_ERRORS = (OSError, ValueError, TypeError, KeyError, RuntimeError, RecursionError)
+
+
+def _verification_reason(error: BaseException) -> str:
+    """Operator-readable failure text; OSError messages are reduced to their type to avoid echoing paths."""
+    if isinstance(error, OSError):
+        return type(error).__name__
+    return redact_secrets(str(error))[:300] or type(error).__name__
+
+
+def _is_confined(path: Path, allowed_roots: tuple[Path, ...]) -> bool:
+    for root in allowed_roots:
+        try:
+            assert_path_within(path, root)
+        except (OSError, ValueError):
+            continue
+        return True
+    return False
+
+
+def _audit_verify_packet(run_dir: Path, receipt_bytes: bytes) -> list[dict]:
+    """Full packet verification (receipt, artifact hashes, audit chain and ``.head``); returns audit rows."""
+    from frontier.pipeline import _resolve_audit_trace, verify_packet
+
+    if run_dir.is_symlink():
+        raise ValueError("Packet directory must not be a symlink")
+    verify_packet(run_dir)
+    with read_file(run_dir / "receipt.json") as fh:
+        if fh.read() != receipt_bytes:
+            raise ValueError("receipt.json changed during verification")
+    receipt = strict_json(receipt_bytes)
+    resolved = resolve_trusted_root(run_dir)
+    trace = _resolve_audit_trace(resolved, receipt["audit_path"])
+    verified, records = AuditTrail(trace, resolved.name).read_verified(lock=False)
+    if not verified.ok or not records or receipt.get("audit_head_hash") != verified.head_hash:
+        raise ValueError("Packet audit chain does not match the receipt")
+    # Bind these exact receipt bytes to these exact rows, so later hash checks rest on the audit manifest.
+    head = records[-1]
+    if (
+        head["run_id"] != resolved.name
+        or head["event"] != "packet_prepared"
+        or head["data"].get("status") != receipt.get("status")
+        or head["data"].get("artifact_hashes") != receipt.get("artifact_hashes")
+    ):
+        raise ValueError("Packet manifest does not match the audit chain")
+    return records
+
+
+def _order_key(as_of_utc: str, sealed_ts_utc: str) -> str:
+    """Supersession ordering time: the sealed as-of cutoff, else the time the audit chain sealed the packet."""
+    for candidate in (as_of_utc, sealed_ts_utc):
+        if candidate.strip():
+            try:
+                return normalize_as_of_utc(candidate)
+            except (ValueError, OverflowError):
+                continue
+    return ""
+
+
+def _sealed_as_of(evidence: dict) -> str:
+    value = evidence.get("as_of_utc")
+    return value if isinstance(value, str) else ""
+
+
+def _authenticated_packet_fields(receipt: dict, records: list[dict], evidence: dict) -> dict:
+    """Return the audit and evidence values that strict publishing displays, ranks, and orders by.
+
+    ``records`` is the verified audit chain and ``evidence`` the hash-checked evidence_packet.json. A
+    receipt.json field that disagrees with them raises; one with no sealed counterpart is never used.
+    """
+    head = records[-1]
+    run_id = head["run_id"]
+    for label, doc in (("receipt.json", receipt), ("evidence_packet.json", evidence)):
+        if "run_id" in doc and doc["run_id"] != run_id:
+            raise ValueError(f"{label} run_id does not match the audit chain")
+
+    voice_score = head["data"].get("voice_score")
+    if voice_score is None:
+        voice_score = next(
+            (
+                row["data"]["voice_score"] for row in reversed(records)
+                if row["event"] == "stage_completed" and "voice_score" in row["data"]
+            ),
+            None,
+        )
+    if voice_score is not None:
+        if type(voice_score) is not int:
+            raise ValueError("Audit chain voice_score is not an integer")
+        if "voice_score" in receipt and (
+            type(receipt["voice_score"]) is not int or receipt["voice_score"] != voice_score
+        ):
+            raise ValueError("receipt.json voice_score does not match the audit chain")
+
+    as_of_utc = _sealed_as_of(evidence)
+    if as_of_utc and "as_of_utc" in receipt and receipt["as_of_utc"] != as_of_utc:
+        raise ValueError("receipt.json as_of_utc does not match the sealed evidence packet")
+
+    for key in ("backend", "model"):
+        if key not in receipt:
+            continue
+        if key in evidence:
+            matches = receipt[key] == evidence[key]
+        else:
+            # No evidence counterpart: fall back to what the verified audit chain recorded.
+            if key == "model":
+                recorded = [row["data"].get(key) for row in records if row["event"] == "llm_received"][-1:]
+            else:
+                recorded = [row["data"].get(key) for row in records if row["event"] == "budget_usage"]
+            matches = not recorded or redact_secrets(receipt[key]) in recorded
+        if not matches:
+            raise ValueError(f"receipt.json {key} does not match the sealed packet")
+
+    events = [row["data"] for row in records if row["event"] == "lineage_supersedes"]
+    if events:
+        for label, doc in (("receipt.json", receipt), ("evidence_packet.json", evidence)):
+            if "lineage" not in doc:
+                continue
+            claimed = doc["lineage"]
+            # Audit rows are secret-redacted when written, so compare the claim in the same form.
+            if not isinstance(claimed, dict) or any(
+                redact_secrets(claimed.get(key)) != events[-1].get(key)
+                for key in ("supersedes", "prior_audit_head", "reason")
+            ):
+                raise ValueError(f"{label} lineage does not match the audit chain")
+        if "supersedes" in receipt and receipt["supersedes"] != events[-1].get("supersedes"):
+            raise ValueError("receipt.json supersedes does not match the audit chain")
+
+    # receipt.json cost_usd has no sealed counterpart, so report the spend the audit chain recorded.
+    spend = 0.0
+    for row in records:
+        if row["event"] in _SPEND_EVENTS:
+            cost = row["data"].get("cost_usd")
+            if type(cost) not in {int, float} or not math.isfinite(cost) or cost < 0:
+                raise ValueError("Audit chain records an invalid cost_usd")
+            spend += cost
+
+    return {
+        "run_id": run_id,
+        "voice_score": voice_score or 0,
+        "as_of_utc": as_of_utc,
+        "cost_usd": round(spend, 6),
+        # The audit event is itself authenticated, so removing the receipt echo cannot hide a supersession.
+        "lineage": _authenticated_lineage(events[0], records) if events else None,
+    }
+
+
+def _authenticated_lineage(claimed: object, records: list[dict]) -> dict | None:
+    """The single supersession event sealed in the audit chain, provided ``claimed`` echoes it."""
+    events = [row["data"] for row in records if row.get("event") == "lineage_supersedes"]
+    if len(events) != 1 or not isinstance(claimed, dict):
+        return None
+    prior_id = events[0].get("supersedes")
+    prior_head = events[0].get("prior_audit_head")
+    if (
+        not isinstance(prior_id, str)
+        or not _SAFE_RUN_ID_RE.fullmatch(prior_id)
+        or not isinstance(prior_head, str)
+        or not _HEX64_RE.fullmatch(prior_head)
+        or claimed.get("supersedes") != prior_id
+        or claimed.get("prior_audit_head") != prior_head
+    ):
+        return None
+    return {"supersedes": prior_id, "prior_audit_head": prior_head, "reason": str(events[0].get("reason") or "")}
+
+
+def _mark_superseded(packets: list[dict]) -> None:
+    """Set ``superseded_by`` on prior editions; only publishable, audit-verified packets carry lineage."""
+    by_id = {p["run_id"]: p for p in packets}
+    # Sorted so that when several editions supersede one run, the latest one wins deterministically.
+    for newer in sorted(packets, key=lambda p: (p.get("order_utc") or p["as_of_utc"], p["run_id"])):
+        lineage = newer.get("lineage")
+        if not lineage:
+            continue
+        prior = by_id.get(lineage["supersedes"])
+        if prior is None or prior is newer or prior["audit_head_hash"] != lineage["prior_audit_head"]:
+            continue
+        reason = redact_secrets(lineage["reason"])
+        # The reason travels onto the prior page, so screen it against the newer packet's private text too.
+        if reason and _has_private_leak_any(
+            reason, _private_leak_needles(newer["quotes"]), _private_source_phrases(newer)
+        ):
+            reason = "[Withheld: private-brief-only content]"
+        prior["superseded_by"] = {"run_id": newer["run_id"], "href": f"{newer['slug']}.html", "reason": reason}
+
+
+def _discover_bound_sidecar(
+    run_dir: Path,
+    name: str,
+    allowed_roots: tuple[Path, ...],
+    accept,
+) -> dict | None:
+    """First regular, non-symlink, confined ``name`` in the packet dir or its parent that ``accept`` binds."""
+    for directory in (run_dir, run_dir.parent):
+        try:
+            loaded = _parse_sidecar_object(_read_within_roots(directory / name, allowed_roots), name)
+            if accept(loaded):
+                return loaded
+        except KillSwitchTripped:
+            raise
+        except _VERIFY_ERRORS:
+            continue
+    return None
+
+
+def _claims_lock_binds(lock: dict, draft_sha256: str) -> bool:
+    from frontier.redline import verify_claims_lock
+
+    ok, _errors = verify_claims_lock(lock)
+    return ok and lock.get("draft_sha256") == draft_sha256
+
+
+def _claim_diff_binds(diff: dict, draft_sha256: str) -> bool:
+    return isinstance(diff.get("changes"), list) and diff.get("after_sha256") == draft_sha256
+
+
+def _verify_audit_buffers(log: bytes, checkpoint: bytes, run_id: str) -> tuple[list[dict], str]:
+    """Verify an audit chain and its ``.head`` from bytes already in memory; returns rows and head hash.
+
+    Applies the same record, hash-chain, and checkpoint rules as ``AuditTrail.read_verified``.
+    """
+    if log and not log.endswith(b"\n"):
+        raise ValueError("Audit chain has an unterminated record")
+    head = GENESIS
+    records: list[dict] = []
+    for seq, raw in enumerate(log.split(b"\n")[:-1], 1):
+        row = strict_json(raw)
+        if (
+            not isinstance(row, dict)
+            or row.keys() != _AUDIT_FIELDS
+            or not isinstance(row["data"], dict)
+            or any(not isinstance(row[key], str) for key in _AUDIT_FIELDS - {"seq", "data"})
+            or type(row["seq"]) is not int
+            or row["seq"] != seq
+            or row["run_id"] != run_id
+            or row["prev_hash"] != head
+        ):
+            raise ValueError(f"Invalid audit chain entry {seq}")
+        unsigned = {key: value for key, value in row.items() if key != "entry_hash"}
+        head = _hashlib.sha256(_canonical_json(unsigned)).hexdigest()
+        if head != row["entry_hash"]:
+            raise ValueError(f"Audit chain entry {seq} hash mismatch")
+        records.append(row)
+    marker = strict_json(checkpoint)
+    if not records:
+        raise ValueError("Audit chain is empty")
+    if marker != {"entries": len(records), "head_hash": head}:
+        # The one-row checkpoint lag a crash can leave behind; anything else is truncation or drift.
+        if not (
+            isinstance(marker, dict)
+            and marker.keys() == {"entries", "head_hash"}
+            and type(marker["entries"]) is int
+            and len(records) == marker["entries"] + 1
+            and records[-1]["prev_hash"] == marker["head_hash"]
+        ):
+            raise ValueError("Audit chain checkpoint mismatch")
+    return records, head
+
+
+def _verify_dissent_buffers(
+    dissent_dir: Path,
+    allowed_roots: tuple[Path, ...],
+    receipt: dict,
+    buffers: dict[str, bytes],
+) -> None:
+    """Bind the exact bytes that will be rendered to the dissent's sealed audit chain."""
+    from frontier.dissent import _SEALED_RECEIPT_FIELDS
+    from frontier.pipeline import _resolve_audit_trace
+
+    for name in ("dissent.md", "dissent_packet.json"):
+        if _hashlib.sha256(buffers[name]).hexdigest() != receipt["artifact_hashes"][name]:
+            raise ValueError(f"Dissent artifact SHA-256 mismatch: {name}")
+    dissent_id = receipt["dissent_id"]
+    trace = _resolve_audit_trace(dissent_dir.parent / dissent_id, receipt["audit_path"])
+    if trace.name != f"{dissent_id}.jsonl":
+        raise ValueError("Dissent audit trace filename must match dissent_id")
+    chain: list[bytes] = []
+    for path in (trace, trace.with_name(trace.name + ".head")):
+        if any(path.is_relative_to(root) for root in allowed_roots):
+            chain.append(_read_within_roots(path, allowed_roots))
+        else:
+            # Traces normally sit outside the packet roots; the trace's own directory is the base.
+            chain.append(_read_confined_file_bytes(path.parent, Path(path.name)))
+    records, head_hash = _verify_audit_buffers(chain[0], chain[1], dissent_id)
+    sealed = records[-1]
+    if (
+        head_hash != receipt["audit_head_hash"]
+        or sealed["event"] != "dissent_prepared"
+        or any(sealed["data"].get(field) != receipt[field] for field in _SEALED_RECEIPT_FIELDS)
+    ):
+        raise ValueError("Dissent receipt does not match its sealed audit chain")
+    packet = strict_json(buffers["dissent_packet.json"])
+    if (
+        not isinstance(packet, dict)
+        or any(
+            packet.get(key) != receipt[key]
+            for key in ("dissent_id", "majority_run_id", "majority_receipt_sha256")
+        )
+        or packet.get("galley_sha256") != receipt["artifact_hashes"]["dissent.md"]
+    ):
+        raise ValueError("dissent_packet.json does not match the sealed dissent receipt")
+
+
+def _load_verified_dissent(
+    dissent_dir: Path,
+    allowed_roots: tuple[Path, ...],
+    *,
+    run_id: str,
+    majority_receipt_sha256: str,
+    quotes: list[dict],
+) -> dict:
+    """Verify a dissent packet, bind it to this exact majority receipt, and build the drawer payload."""
+    from frontier.dissent import verify_dissent_packet
+
+    receipt = verify_dissent_packet(dissent_dir)
+    if receipt["majority_run_id"] != run_id or receipt["majority_receipt_sha256"] != majority_receipt_sha256:
+        raise ValueError("Dissent is not bound to this majority receipt")
+    # verify_dissent_packet reads by path, so re-verify the descriptor-confined bytes that get rendered.
+    receipt_bytes = _read_within_roots(dissent_dir / "dissent_receipt.json", allowed_roots, max_bytes=64 * 1024)
+    if strict_json(receipt_bytes) != receipt:
+        raise ValueError("dissent_receipt.json changed during verification")
+    buffers = {
+        name: _read_within_roots(dissent_dir / name, allowed_roots)
+        for name in ("dissent.md", "dissent_packet.json")
+    }
+    _verify_dissent_buffers(dissent_dir, allowed_roots, receipt, buffers)
+
+    payload = strict_json(buffers["dissent_packet.json"])
+    cited = {str(qid) for qid in payload.get("shared_quote_ids") or ()}
+    for key in ("dissent_thesis", "contested_bridge"):
+        block = payload.get(key)
+        if not isinstance(block, dict):
+            raise ValueError(f"Dissent packet lacks {key}")
+        cited.update(str(qid) for qid in block.get("quote_ids") or ())
+    if not _dissent_vocabulary_ok(payload):
+        raise ValueError("Dissent basis or bridge_kind is outside the allowed vocabulary")
+    if not cited or cited - {str(q.get("quote_id")) for q in quotes}:
+        raise ValueError("Dissent cites quote IDs outside the majority packet")
+    _title, _deck, paragraphs = _parse_draft_markdown(buffers["dissent.md"].decode("utf-8"))
+    return {**payload, "paragraphs": paragraphs, "receipt_sha256": _hashlib.sha256(receipt_bytes).hexdigest()}
+
+
+def _discover_dissent(
+    run_dir: Path,
+    allowed_roots: tuple[Path, ...],
+    *,
+    run_id: str,
+    majority_receipt_sha256: str,
+    quotes: list[dict],
+) -> tuple[dict | None, list[dict]]:
+    """Return the first verified dissent for this packet plus a record of every rejected candidate."""
+    # (directory, attached): attached candidates live inside the packet, so they can only be meant for it.
+    candidates: list[tuple[Path, bool]] = [(run_dir / "dissent", True), (run_dir, True)]
+    parent = run_dir.parent
+    if _is_confined(parent, allowed_roots):
+        try:
+            candidates.extend((child, False) for child in sorted(parent.iterdir()) if child != run_dir)
+        except OSError:
+            pass
+
+    found: dict | None = None
+    rejected: list[dict] = []
+    for directory, attached in candidates:
+        receipt_path = directory / "dissent_receipt.json"
+        try:
+            if not receipt_path.is_symlink() and not receipt_path.exists():
+                continue
+            if not attached:
+                # Unverified peek, used only to skip dissents that belong to a different majority run.
+                peek = strict_json(_read_within_roots(receipt_path, allowed_roots, max_bytes=64 * 1024))
+                if not isinstance(peek, dict) or peek.get("majority_run_id") != run_id:
+                    continue
+            # verify_dissent_packet resolves symlinks, so reject them before handing it a path.
+            if directory.is_symlink() or not _is_confined(directory, allowed_roots):
+                raise ValueError("Dissent directory must be a non-symlink directory inside an allowed root")
+            payload = _load_verified_dissent(
+                directory, allowed_roots,
+                run_id=run_id, majority_receipt_sha256=majority_receipt_sha256, quotes=quotes,
+            )
+        except KillSwitchTripped:
+            raise
+        except _VERIFY_ERRORS as error:
+            rejected.append({"run_id": run_id, "dissent_dir": directory.name, "reason": _verification_reason(error)})
+            continue
+        if found is None:
+            found = payload
+    return found, rejected
+
+
+# Any of these from one packet's files skips that packet; KillSwitchTripped is re-raised before them.
+_PACKET_ERRORS = _VERIFY_ERRORS + (AttributeError, IndexError, ArithmeticError)
+
+
+class _PacketSkipped(Exception):
+    def __init__(self, run_id: str, reason: str):
+        super().__init__(reason)
+        self.run_id = run_id
+        self.reason = reason
+
+
+def _discover_packet_dirs(out_root: Path) -> list[Path]:
+    """Directories holding a receipt.json or a draft.md, so an incomplete packet is reported, not dropped."""
+    if os.path.lexists(out_root / "receipt.json"):
+        return [out_root]
+    if not out_root.is_dir():
+        return []
+    found = [
+        child for child in sorted(out_root.iterdir())
+        if child.is_dir() and any(os.path.lexists(child / name) for name in ("receipt.json", "draft.md"))
+    ]
+    if not found and os.path.lexists(out_root / "draft.md"):
+        return [out_root]
+    return found
+
+
+_PUBLISHED_MANIFEST_NAME = ".published_articles.json"
+_MAX_MANIFEST_BYTES = 16 * 1024 * 1024
+_HEX64_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def _valid_manifest_entry(entry: object) -> dict[str, int | str] | None:
+    if not isinstance(entry, dict) or set(entry) != {"dev", "ino", "sha256"}:
+        return None
+    dev, ino, sha = entry.get("dev"), entry.get("ino"), entry.get("sha256")
+    if (
+        type(dev) is int and dev >= 0
+        and type(ino) is int and ino >= 0
+        and isinstance(sha, str) and _HEX64_RE.fullmatch(sha)
+    ):
+        return {"dev": dev, "ino": ino, "sha256": sha}
+    return None
+
+
+def _normalize_manifest_entries(raw_entry: object, *, strict: bool = False) -> list[dict[str, int | str]]:
+    """Normalize one entry dict or a list of entry dicts into deduplicated valid entries.
+
+    When ``strict=True``, the legacy empty-digest marker ``""`` is accepted as an empty list, while
+    any malformed ownership record raises ``ValueError`` so corruption fails closed.
+    """
+    if raw_entry == "":
+        return []
+    if isinstance(raw_entry, dict):
+        items: list[object] = [raw_entry]
+    elif isinstance(raw_entry, list):
+        if strict and not raw_entry:
+            raise ValueError("Published article manifest contains an empty ownership list")
+        items = raw_entry
+    else:
+        if strict:
+            raise ValueError("Published article manifest contains a malformed ownership record")
+        return []
+    out: list[dict[str, int | str]] = []
+    seen: set[tuple[int, int, str]] = set()
+    for item in items:
+        parsed = _valid_manifest_entry(item)
+        if parsed is None:
+            if strict:
+                raise ValueError("Published article manifest contains a malformed ownership entry")
+            continue
+        key = (int(parsed["dev"]), int(parsed["ino"]), str(parsed["sha256"]))
+        if key not in seen:
+            seen.add(key)
+            out.append(parsed)
+    return out
+
+
+def _load_published_manifest(site_root: Path) -> dict[str, list[dict[str, int | str]]]:
+    """Read ``{filename: [{dev, ino, sha256}, ...]}`` for pages written to ``articles/``.
+
+    Returns ``{}`` only when ``.published_articles.json`` does not exist yet. Any I/O error,
+    symlink/confinement refusal, malformed JSON, or invalid ownership record raises so publishing
+    fails closed instead of treating a corrupted manifest as empty and dropping ownership.
+    """
+    try:
+        raw = _read_confined_file_bytes(site_root, Path(_PUBLISHED_MANIFEST_NAME), max_bytes=_MAX_MANIFEST_BYTES)
+    except FileNotFoundError:
+        return {}
+    data = strict_json(raw)
+    if not isinstance(data, dict) or set(data) != {"articles"} or not isinstance(data.get("articles"), dict):
+        raise ValueError("Published article manifest has invalid schema")
+    articles = data["articles"]
+    out: dict[str, list[dict[str, int | str]]] = {}
+    for name, raw_entry in articles.items():
+        if not isinstance(name, str) or not _GENERATED_ARTICLE_RE.fullmatch(name):
+            raise ValueError(f"Published article manifest has invalid article key: {name!r}")
+        parsed_list = _normalize_manifest_entries(raw_entry, strict=True)
+        if parsed_list:
+            out[name] = parsed_list
+    return out
+
+
+def _write_published_manifest(
+    site_root: Path, entries: dict[str, list[dict[str, int | str]] | dict[str, int | str]],
+) -> None:
+    manifest_path = assert_path_within(site_root / _PUBLISHED_MANIFEST_NAME, site_root)
+    mapping: dict[str, list[dict[str, int | str]]] = {}
+    for name in sorted(entries):
+        if not _GENERATED_ARTICLE_RE.fullmatch(name):
+            continue
+        parsed_list = _normalize_manifest_entries(entries[name])
+        if parsed_list:
+            mapping[name] = parsed_list
+    payload = json.dumps({"articles": mapping}, separators=(",", ":")).encode("utf-8") + b"\n"
+    if len(payload) > _MAX_MANIFEST_BYTES:
+        raise ValueError("Published article manifest exceeds maximum size limit")
+    atomic_write(manifest_path, payload)
+
+
+def _atomic_write_tracked(
+    path: Path,
+    data: bytes,
+    *,
+    replaced: dict[str, bool],
+    before_replace: object = None,
+) -> dict[str, int | str]:
+    """Atomic write that records the fresh temp inode before ``os.replace`` and marks ``replaced['ok']``.
+
+    ``before_replace(entry)`` receives ``{"dev", "ino", "sha256"}`` for the newly created temp file
+    right before ``os.replace`` so write-ahead manifest entries are strictly bound to our own inode and
+    can never match a pre-existing operator file even if both ``os.replace`` and rollback fail.
+    """
+    page_sha = hashlib.sha256(data).hexdigest()
+    with directory_fd(path.parent, create=True) as parent:
+        tmp = f".frontier-{uuid4().hex}.tmp"
+        fd = open_regular_at(parent, tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        try:
+            with os.fdopen(fd, "wb") as file:
+                file.write(data)
+                file.flush()
+                os.fsync(file.fileno())
+                st = os.fstat(file.fileno())
+            entry: dict[str, int | str] = {"dev": st.st_dev, "ino": st.st_ino, "sha256": page_sha}
+            if callable(before_replace):
+                before_replace(entry)
+            os.replace(tmp, path.name, src_dir_fd=parent, dst_dir_fd=parent)
+            replaced["ok"] = True
+            os.fsync(parent)
+            return entry
+        finally:
+            try:
+                os.unlink(tmp, dir_fd=parent)
+            except FileNotFoundError:
+                pass
+
+
+_PUBLISH_LOCK_NAME = ".publish.lock"
+
+
+@contextlib.contextmanager
+def _site_publish_lock(site_root: Path):
+    """Serialize site withdrawals, article writes, and manifest updates across concurrent publishers."""
+    lock_path = assert_path_within(site_root / _PUBLISH_LOCK_NAME, site_root)
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def _stat_and_sha256_at(parent_fd: int, name: str) -> tuple[int, int, str] | None:
+    """Return ``(st_dev, st_ino, sha256)`` of a regular file in ``parent_fd`` without following symlinks."""
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            return (st.st_dev, st.st_ino, hashlib.file_digest(fh, "sha256").hexdigest())
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+_RENAME_NOREPLACE = 1
+
+
+def _renameat2_noreplace(src_dir_fd: int, src: str, dst_dir_fd: int, dst: str) -> tuple[bool, int]:
+    """Atomically rename ``src`` to ``dst`` only if ``dst`` does not exist (never replaces dirs or follows symlinks)."""
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        fn = libc.renameat2
+    except (OSError, AttributeError):
+        return False, errno.ENOSYS
+    fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    fn.restype = ctypes.c_int
+    ctypes.set_errno(0)
+    rc = fn(src_dir_fd, os.fsencode(src), dst_dir_fd, os.fsencode(dst), _RENAME_NOREPLACE)
+    if rc == 0:
+        return True, 0
+    return False, ctypes.get_errno() or errno.EIO
+
+
+def _restore_across_dirs(src_dir_fd: int, src_name: str, dst_dir_fd: int, dst_name: str) -> None:
+    """Restore ``src_name`` in ``src_dir_fd`` back to ``dst_name`` in ``dst_dir_fd`` without clobbering.
+
+    Uses ``renameat2(RENAME_NOREPLACE)`` first, then POSIX ``os.link`` + ``os.unlink`` (which atomically
+    refuses existing targets with ``EEXIST`` and directories with ``EPERM`` without requiring ``os.stat``).
+    """
+    ok, _err = _renameat2_noreplace(src_dir_fd, src_name, dst_dir_fd, dst_name)
+    if ok:
+        return
+    try:
+        os.link(src_name, dst_name, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd, follow_symlinks=False)
+        os.unlink(src_name, dir_fd=src_dir_fd)
+    except OSError:
+        pass
+
+
+def _restore_staged(parent: int, staged: str, name: str) -> None:
+    """Restore a staged entry back to ``name`` without clobbering any newer entry or following symlinks."""
+    _restore_across_dirs(parent, staged, parent, name)
+
+
+def _open_withdrawal_archive_fd(site_root: Path) -> tuple[int, Path]:
+    """Open (creating mode 0o700 if absent) a private withdrawal archive outside ``site_root``.
+
+    Lives beside ``site_root`` as ``.<site_root.name>.withdrawn`` so withdrawn pages are never
+    permanently unlinked and never remain inside the served static site tree. Refuses symlinks
+    and foreign-owned directories, and always fsyncs the parent directory so archive creation
+    is crash-durable even across retries.
+    """
+    parent_dir = site_root.parent
+    if parent_dir == site_root or not site_root.name:
+        raise OSError("Cannot create withdrawal archive outside filesystem root")
+    archive_name = f".{site_root.name}.withdrawn"
+    with directory_fd(parent_dir) as parent_fd:
+        try:
+            os.mkdir(archive_name, 0o700, dir_fd=parent_fd)
+        except FileExistsError:
+            pass
+        arch_fd = os.open(archive_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+        try:
+            arch_st = os.fstat(arch_fd)
+            if arch_st.st_uid != os.geteuid():
+                raise PermissionError(f"Withdrawal archive {archive_name!r} is not owned by current user")
+            if stat.S_IMODE(arch_st.st_mode) & 0o077:
+                os.fchmod(arch_fd, 0o700)
+            os.fsync(parent_fd)
+        except BaseException:
+            os.close(arch_fd)
+            raise
+        return arch_fd, parent_dir / archive_name
+
+
+def _archive_staged(
+    articles_fd: int,
+    staged: str,
+    name: str,
+    arch_fd: int,
+    *,
+    restore_name: str | None = None,
+) -> str:
+    """Atomically move verified staged page ``staged`` into private archive ``arch_fd`` without overwrite.
+
+    Uses ``renameat2(RENAME_NOREPLACE)`` on Linux and ``os.link`` + ``os.fsync(arch_fd)`` +
+    ``os.unlink(staged)`` as a POSIX no-overwrite fallback, ensuring ``arch_fd`` is durable before
+    returning. On ``renameat2`` fsync failure, attempts to restore back to
+    ``articles_fd/(restore_name or name)`` and re-raises.
+    """
+    rollback_target = restore_name if restore_name is not None else name
+    archived_name = f"{name}.{uuid4().hex[:12]}.withdrawn"
+    ok, err = _renameat2_noreplace(articles_fd, staged, arch_fd, archived_name)
+    if ok:
+        try:
+            os.fsync(arch_fd)
+        except OSError:
+            _restore_across_dirs(arch_fd, archived_name, articles_fd, rollback_target)
+            raise
+        return archived_name
+    if err in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
+        os.link(staged, archived_name, src_dir_fd=articles_fd, dst_dir_fd=arch_fd, follow_symlinks=False)
+        try:
+            os.fsync(arch_fd)
+        except OSError:
+            try:
+                os.unlink(archived_name, dir_fd=arch_fd)
+            except OSError:
+                pass
+            raise
+        os.unlink(staged, dir_fd=articles_fd)
+        return archived_name
+    raise OSError(err, os.strerror(err), archived_name)
+
+
+def _withdraw_stale_articles(
+    site_root: Path,
+    articles_dir: Path,
+    keep: set[str],
+    *,
+    withdrawn_out: set[str] | None = None,
+    failed_out: dict[str, str] | None = None,
+    archived_out: list[str] | None = None,
+) -> set[str]:
+    """Withdraw article pages owned by a prior publish manifest that this pass will not rewrite.
+
+    First reconciles any leftover ``.frontier-rm-*.tmp`` staged files from an interrupted withdrawal
+    so retries never leave staged articles in ``articles/`` or prematurely clear manifest ownership.
+    Then stages each matching candidate to a private temp name before verifying ``(dev, ino, sha256)``
+    and atomically moving it into a private ``0o700`` archive outside ``site_root``. Any failure is
+    recorded in ``failed_out`` and retains manifest ownership for retry.
+    """
+    withdrawn = withdrawn_out if withdrawn_out is not None else set()
+    failed = failed_out if failed_out is not None else {}
+    archived = archived_out if archived_out is not None else []
+    owned = _load_published_manifest(site_root)
+    if not owned:
+        return withdrawn
+    all_owned_names = [name for name in sorted(owned) if _GENERATED_ARTICLE_RE.fullmatch(name)]
+    stale_names = [name for name in all_owned_names if name not in keep]
+    try:
+        dir_ctx = directory_fd(articles_dir)
+        parent = dir_ctx.__enter__()
+    except OSError as exc:
+        for name in all_owned_names:
+            failed[name] = f"articles directory open failed: {exc}"
+        return withdrawn
+    arch_fd: int | None = None
+    arch_dir: Path | None = None
+    pending_withdrawn: set[str] = set()
+    pending_archived: list[str] = []
+    staged_failed: set[str] = set()
+    try:
+        # 1) Reconcile any leftover `.frontier-rm-*.tmp` staged files from an interrupted withdrawal.
+        owned_inodes_to_names: dict[tuple[int, int], set[str]] = {}
+        owned_triple_to_name: dict[tuple[int, int, str], str] = {}
+        for oname, elist in owned.items():
+            if not _GENERATED_ARTICLE_RE.fullmatch(oname):
+                continue
+            for e in elist:
+                ino_key = (int(e["dev"]), int(e["ino"]))
+                owned_inodes_to_names.setdefault(ino_key, set()).add(oname)
+                owned_triple_to_name[(ino_key[0], ino_key[1], str(e["sha256"]))] = oname
+        try:
+            leftover_staged = sorted(
+                entry for entry in os.listdir(parent)
+                if entry.startswith(".frontier-rm-") and entry.endswith(".tmp")
+            )
+        except OSError as exc:
+            leftover_staged = []
+            for name in all_owned_names:
+                failed[name] = f"articles directory list failed: {exc}"
+                staged_failed.add(name)
+        for staged in leftover_staged:
+            try:
+                st_info = os.stat(staged, dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                for name in all_owned_names:
+                    failed.setdefault(name, f"leftover staged stat failed ({staged}): {exc}")
+                staged_failed.update(all_owned_names)
+                continue
+            if not stat.S_ISREG(st_info.st_mode):
+                continue
+            ino_key = (st_info.st_dev, st_info.st_ino)
+            if ino_key not in owned_inodes_to_names:
+                continue
+            owner_candidates = sorted(owned_inodes_to_names[ino_key])
+            try:
+                checked = _stat_and_sha256_at(parent, staged)
+            except OSError as exc:
+                for oname in owner_candidates:
+                    failed[oname] = f"leftover staged read failed: {exc}"
+                    staged_failed.add(oname)
+                continue
+            if checked is None or checked not in owned_triple_to_name:
+                continue
+            oname = owned_triple_to_name[checked]
+            try:
+                if arch_fd is None:
+                    arch_fd, arch_dir = _open_withdrawal_archive_fd(site_root)
+                # Restore back to `staged` (not `oname`) if archive fsync fails, because `oname` may
+                # be kept and overwritten later in this very publish pass.
+                archived_name = _archive_staged(parent, staged, oname, arch_fd, restore_name=staged)
+            except OSError as exc:
+                failed[oname] = f"leftover staged archive failed: {exc}"
+                staged_failed.add(oname)
+            else:
+                if arch_dir is not None:
+                    pending_archived.append(str(arch_dir / archived_name))
+
+        # 2) Withdraw all remaining stale owned pages at their public filenames.
+        for name in stale_names:
+            if name in staged_failed:
+                continue
+            expected_list = owned[name]
+            expected_inodes = {(int(e["dev"]), int(e["ino"])) for e in expected_list}
+            expected_triples = {(int(e["dev"]), int(e["ino"]), str(e["sha256"])) for e in expected_list}
+            try:
+                info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError:
+                pending_withdrawn.add(name)
+                failed.pop(name, None)
+                continue
+            except OSError as exc:
+                failed[name] = f"stat failed: {exc}"
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                failed[name] = "non-regular entry at owned article path"
+                continue
+            if (info.st_dev, info.st_ino) not in expected_inodes:
+                # Different inode than any we installed (operator replacement): stop claiming it.
+                pending_withdrawn.add(name)
+                failed.pop(name, None)
+                continue
+            staged = f".frontier-rm-{uuid4().hex}.tmp"
+            try:
+                os.rename(name, staged, src_dir_fd=parent, dst_dir_fd=parent)
+            except FileNotFoundError:
+                pending_withdrawn.add(name)
+                failed.pop(name, None)
+                continue
+            except OSError as exc:
+                failed[name] = f"rename failed: {exc}"
+                continue
+            try:
+                staged_info = os.stat(staged, dir_fd=parent, follow_symlinks=False)
+            except OSError as exc:
+                _restore_staged(parent, staged, name)
+                failed[name] = f"staged stat failed: {exc}"
+                continue
+            if not stat.S_ISREG(staged_info.st_mode):
+                # A directory or symlink replaced `name` between stat and rename: put it back untouched
+                # and keep manifest ownership intact (same as the pre-rename non-regular check).
+                _restore_staged(parent, staged, name)
+                failed[name] = "non-regular entry replaced owned article"
+                continue
+            try:
+                checked = _stat_and_sha256_at(parent, staged)
+            except OSError as exc:
+                _restore_staged(parent, staged, name)
+                failed[name] = f"staged read failed: {exc}"
+                continue
+            if checked is None:
+                _restore_staged(parent, staged, name)
+                failed[name] = "non-regular entry during hash verification"
+                continue
+            if checked in expected_triples:
+                try:
+                    if arch_fd is None:
+                        arch_fd, arch_dir = _open_withdrawal_archive_fd(site_root)
+                    archived_name = _archive_staged(parent, staged, name, arch_fd)
+                except OSError as exc:
+                    _restore_staged(parent, staged, name)
+                    failed[name] = f"archive failed: {exc}"
+                else:
+                    pending_withdrawn.add(name)
+                    failed.pop(name, None)
+                    if arch_dir is not None:
+                        pending_archived.append(str(arch_dir / archived_name))
+            else:
+                # Verified regular file swapped right before rename: restore without clobbering any newer file.
+                _restore_staged(parent, staged, name)
+                pending_withdrawn.add(name)
+                failed.pop(name, None)
+        # Only report pages withdrawn (clearing manifest ownership) once articles_dir itself is synced.
+        if pending_withdrawn or pending_archived:
+            os.fsync(parent)
+            withdrawn.update(pending_withdrawn)
+            archived.extend(pending_archived)
+    finally:
+        if arch_fd is not None:
+            os.close(arch_fd)
+        dir_ctx.__exit__(None, None, None)
+    return withdrawn
+
+
+def _freshness_from_evidence(
+    run_dir: Path,
+    evidence: object,
+    *,
+    as_of_utc: str | None,
+    workspace_root: Path | None,
+    source_root: Path | None,
+    stale_days: int = 30,
+) -> dict:
+    """``check_packet_freshness`` computed from the hash-verified evidence already in memory.
+
+    evidence_packet.json is never reopened, so a later swap on disk cannot change the badge. Only the
+    cited corpus files are read, for hash drift, through ``read_file``'s no-follow descriptors.
+    """
+    if not isinstance(evidence, dict):
+        raise ValueError("Invalid evidence_packet.json")
+    run_dir = resolve_trusted_root(run_dir)
+    effective_as_of = normalize_as_of_utc(as_of_utc)
+    inferred_root = _infer_project_root(run_dir)
+    resolved_source_root = resolve_trusted_root(Path(source_root)) if source_root is not None else None
+    sources_report: list[dict] = []
+    counts = {"current": 0, "stale": 0, "missing": 0, "unverifiable": 0}
+
+    for src in evidence.get("clean_sources", []):
+        if not isinstance(src, dict):
+            continue
+        published_at = src.get("published_at")
+        citation_sha = str(src.get("citation_sha256") or src.get("sha256") or "")
+        source_path_str = str(src.get("source_path") or "")
+        rel_path_str = str(src.get("rel_path") or "")
+        status, age_days = classify_date_freshness(published_at, as_of_utc=effective_as_of, stale_days=stale_days)
+        hash_drifted = source_missing = hash_unverifiable = False
+
+        if source_path_str:
+            disk_path: Path | None = None
+            if source_path_str.startswith("<external>/"):
+                if resolved_source_root is None:
+                    hash_unverifiable = True
+                else:
+                    for cand_rel in (rel_path_str, source_path_str.removeprefix("<external>/")):
+                        if cand_rel:
+                            disk_path = _resolve_confined_candidate(resolved_source_root, Path(cand_rel))
+                            if disk_path is not None:
+                                break
+            else:
+                raw_disk = Path(source_path_str)
+                if raw_disk.is_absolute():
+                    disk_path = raw_disk
+                elif ".." not in raw_disk.parts:
+                    for base in (
+                        workspace_root, inferred_root, run_dir.parent.parent, run_dir.parent, run_dir, Path.cwd(),
+                    ):
+                        if base is not None:
+                            disk_path = _resolve_confined_candidate(base, raw_disk)
+                            if disk_path is not None:
+                                break
+
+            if not hash_unverifiable:
+                if disk_path is not None and disk_path.is_file() and not disk_path.is_symlink():
+                    try:
+                        with read_file(disk_path) as fh:
+                            raw_bytes = fh.read(_MAX_HASH_BYTES + 1)
+                        if len(raw_bytes) > _MAX_HASH_BYTES or (
+                            citation_sha and _hashlib.sha256(raw_bytes).hexdigest() != citation_sha
+                        ):
+                            hash_drifted = True
+                            status = "Stale"
+                    except OSError:
+                        source_missing = True
+                        status = "Missing"
+                else:
+                    source_missing = True
+                    if status == "Current":
+                        status = "Missing"
+
+        counts[status.lower()] += 1
+        if hash_unverifiable:
+            counts["unverifiable"] += 1
+        sources_report.append({
+            "source_id": str(src.get("source_id") or ""),
+            "rel_path": rel_path_str,
+            "published_at": published_at,
+            "captured_at_utc": src.get("captured_at_utc"),
+            "citation_sha256": citation_sha,
+            "age_days": age_days,
+            "hash_drifted": hash_drifted,
+            "hash_unverifiable": hash_unverifiable,
+            "source_missing": source_missing,
+            "freshness_status": status,
+        })
+
+    return {
+        "as_of_utc": effective_as_of,
+        "stale_days": stale_days,
+        "summary": {**counts, "total": len(sources_report)},
+        "sources": sources_report,
+    }
+
+
+def _vet_packet(
+    run_dir: Path,
+    slug_index: int,
+    allowed_roots: tuple[Path, ...],
+    *,
+    require_audit: bool,
+    loaded_diff: dict | None,
+    discover_diff: bool,
+    loaded_lock: dict | None,
+    discover_lock: bool,
+    as_of_utc: str | None,
+    workspace_root: Path | None,
+    source_root: Path | None,
+) -> tuple[dict, dict | None, dict | None, dict | None, list[dict]] | None:
+    """Verify one packet and gather its render inputs.
+
+    Returns None for a non-COMPLETED packet that a default publish passes over, and raises
+    ``_PacketSkipped`` (or a ``_PACKET_ERRORS`` member) for one that must be reported.
+    """
+    try:
+        with read_file(run_dir / "receipt.json") as fh:
+            receipt_bytes = fh.read()
+        receipt = strict_json(receipt_bytes)
+    except KillSwitchTripped:
+        raise
+    except _VERIFY_ERRORS as error:
+        raise _PacketSkipped(run_dir.name, f"Unreadable receipt.json: {_verification_reason(error)}") from None
+    if not isinstance(receipt, dict) or receipt.get("status") != "COMPLETED":
+        if require_audit:
+            raise _PacketSkipped(run_dir.name, "Receipt is not a COMPLETED packet")
+        return None
+    receipt_run_id = str(receipt.get("run_id") or run_dir.name)
+    audit_records: list[dict] | None = None
+    if require_audit or "lineage" in receipt:
+        try:
+            audit_records = _audit_verify_packet(run_dir, receipt_bytes)
+        except KillSwitchTripped:
+            raise
+        except _PACKET_ERRORS as error:
+            if require_audit:
+                raise _PacketSkipped(
+                    receipt_run_id, f"Audit-chain packet verification failed: {_verification_reason(error)}",
+                ) from None
+    if not _verify_packet_hashes(run_dir, receipt.get("artifact_hashes")):
+        raise _PacketSkipped(receipt_run_id, "Artifact SHA-256 verification failed against receipt.json")
+    with read_file(run_dir / "draft.md") as fh:
+        draft_bytes = fh.read()
+    with read_file(run_dir / "evidence_packet.json") as fh:
+        evidence_bytes = fh.read()
+    # Render only the exact bytes that match the receipt (closes the verify-then-read window).
+    if (
+        _hashlib.sha256(draft_bytes).hexdigest() != receipt["artifact_hashes"]["draft.md"]
+        or _hashlib.sha256(evidence_bytes).hexdigest() != receipt["artifact_hashes"]["evidence_packet.json"]
+    ):
+        raise _PacketSkipped(receipt_run_id, "Artifact changed after SHA-256 verification")
+    draft_md = draft_bytes.decode("utf-8")
+    evidence_data: dict = {}
+    loaded = strict_json(evidence_bytes)
+    if isinstance(loaded, dict):
+        evidence_data = loaded
+    sealed: dict | None = None
+    if require_audit:
+        try:
+            sealed = _authenticated_packet_fields(receipt, audit_records, evidence_data)
+        except ValueError as error:
+            raise _PacketSkipped(
+                receipt_run_id, f"Receipt metadata verification failed: {_verification_reason(error)}",
+            ) from None
+    private_draft = _has_private_draft_header(draft_md) or bool(evidence_data.get("private_draft"))
+    # Read editorial_review_status strictly from hash-verified evidence_packet.json (never unauthenticated receipt.json).
+    raw_editorial_review = str(evidence_data.get("editorial_review_status") or "").strip().upper()
+    title, deck, paragraphs = _parse_draft_markdown(draft_md)
+    raw_quotes = evidence_data.get("verified_quotes", [])
+    quotes_list: list[dict] = []
+    if isinstance(raw_quotes, dict):
+        for qid, qobj in raw_quotes.items():
+            if isinstance(qobj, dict):
+                quotes_list.append({"quote_id": qid, **qobj})
+    elif isinstance(raw_quotes, list):
+        for idx_q, qobj in enumerate(raw_quotes, 1):
+            if isinstance(qobj, dict):
+                quotes_list.append({"quote_id": qobj.get("quote_id", f"Q{idx_q:03d}"), **qobj})
+    # Fail-closed check: never publish an article whose title/deck/body leaks Private-Brief-Only text.
+    if _detect_private_leak_in_packet(title, deck, paragraphs, quotes_list):
+        raise _PacketSkipped(
+            receipt_run_id, "Private-Brief-Only subscription text detected in draft title, deck, or body",
+        )
+
+    # Values receipt.json alone could forge. Strict publishing takes each from the audit chain or evidence.
+    order_utc = ""
+    if sealed is not None:
+        run_id = sealed["run_id"]
+        shown_as_of = sealed["as_of_utc"]
+        voice_score = sealed["voice_score"]
+        cost_usd = sealed["cost_usd"]
+        lineage = sealed["lineage"]
+        urgent_claim = evidence_data.get("urgent")
+        backend_name = str(evidence_data.get("backend") or "local")
+        model_name = str(evidence_data.get("model") or "")
+        freshness_as_of = shown_as_of
+    else:
+        run_id = receipt_run_id
+        shown_as_of = str(receipt.get("as_of_utc") or evidence_data.get("as_of_utc") or "")
+        voice_score = int(receipt.get("voice_score") or 0)
+        cost_usd = float(receipt.get("cost_usd") or 0.0)
+        lineage = _authenticated_lineage(receipt.get("lineage"), audit_records) if audit_records else None
+        urgent_claim = receipt.get("urgent") or evidence_data.get("urgent")
+        backend_name = str(evidence_data.get("backend") or receipt.get("backend") or "local")
+        model_name = str(evidence_data.get("model") or receipt.get("model") or "")
+        receipt_as_of = receipt.get("as_of_utc")
+        freshness_as_of = receipt_as_of if isinstance(receipt_as_of, str) else ""
+    if audit_records:
+        order_utc = _order_key(_sealed_as_of(evidence_data), audit_records[-1]["ts_utc"])
+
+    slug = slugify_topic((run_id if sealed is not None else receipt.get("run_id")) or title, index=slug_index)
+    counts = evidence_data.get("counts", {}) if isinstance(evidence_data.get("counts"), dict) else {}
+    try:
+        freshness_report = _freshness_from_evidence(
+            run_dir,
+            loaded,
+            as_of_utc=as_of_utc or (freshness_as_of if freshness_as_of.strip() else None),
+            workspace_root=workspace_root,
+            source_root=source_root,
+        )
+    except (OSError, ValueError):
+        freshness_report = None
+    socratic_challenges: list[dict] = []
+    if quotes_list:
+        try:
+            from frontier.socratic import interrogate_thesis
+            socratic_challenges = [_asdict(ch) for ch in interrogate_thesis(evidence_data)]
+        except (ValueError, TypeError):
+            socratic_challenges = []
+    urgent_flag = bool(urgent_claim or re.search(r"\b(?:urgent|breaking|deadline)\b", title, re.I))
+    evidence_obj = evidence_data.get("evidence") if isinstance(evidence_data.get("evidence"), dict) else {}
+    evidence_claims = evidence_obj.get("claims") if isinstance(evidence_obj.get("claims"), list) else []
+    clean_source_records = evidence_data.get("clean_sources") if isinstance(evidence_data.get("clean_sources"), list) else []
+    quarantined_source_records = (
+        evidence_data.get("quarantined_sources")
+        if isinstance(evidence_data.get("quarantined_sources"), list)
+        else []
+    )
+    prior_position_review = (
+        evidence_data.get("prior_position_review")
+        if isinstance(evidence_data.get("prior_position_review"), list)
+        else []
+    )
+    memory_consulted = (
+        evidence_data.get("memory_consulted")
+        if isinstance(evidence_data.get("memory_consulted"), list)
+        else []
+    )
+    packet = {
+        "slug": slug,
+        "run_id": run_id,
+        "title": title,
+        "deck": deck,
+        "paragraphs": paragraphs,
+        "quotes": quotes_list,
+        "evidence_claims": evidence_claims,
+        "clean_source_records": clean_source_records,
+        "quarantined_source_records": quarantined_source_records,
+        "prior_position_review": prior_position_review,
+        "memory_consulted": memory_consulted,
+        "socratic_challenges": socratic_challenges,
+        "urgent": urgent_flag,
+        "backend": backend_name,
+        "model": model_name,
+        "as_of_utc": shown_as_of,
+        "order_utc": order_utc,
+        "freshness": freshness_report,
+        "voice_score": voice_score,
+        "cost_usd": cost_usd,
+        "clean_sources": int(counts.get("clean_sources", len(clean_source_records))),
+        "quarantined_sources": int(counts.get("quarantined_sources", len(quarantined_source_records))),
+        "audit_head_hash": str(receipt.get("audit_head_hash") or ""),
+        "artifact_hashes": receipt.get("artifact_hashes") or {},
+        "private_draft": private_draft,
+        "editorial_review_status": raw_editorial_review,
+        "lineage": lineage,
+    }
+    draft_sha = str(receipt["artifact_hashes"]["draft.md"])
+    packet_diff = loaded_diff
+    if discover_diff:
+        packet_diff = _discover_bound_sidecar(
+            run_dir, "claim_diff.json", allowed_roots, lambda doc: _claim_diff_binds(doc, draft_sha),
+        )
+    packet_lock = loaded_lock
+    if discover_lock:
+        packet_lock = _discover_bound_sidecar(
+            run_dir, "draft.claims.lock", allowed_roots, lambda doc: _claims_lock_binds(doc, draft_sha),
+        )
+    dissent, rejected_dissents = _discover_dissent(
+        run_dir,
+        allowed_roots,
+        run_id=packet["run_id"],
+        majority_receipt_sha256=_hashlib.sha256(receipt_bytes).hexdigest(),
+        quotes=quotes_list,
+    )
+    return packet, packet_diff, packet_lock, dissent, rejected_dissents
+
+
+def _skip_record(run_id: str, error: BaseException) -> dict:
+    return {
+        "run_id": redact_secrets(run_id),
+        "reason": f"Article could not be rendered or written: {_verification_reason(error)}",
+    }
+
+
+def _render_surviving_pages(
+    candidates: list[tuple[dict, dict | None, dict | None, dict | None]],
+    *,
+    require_audit: bool,
+    explicit_diff: bool,
+    explicit_lock: bool,
+    killswitch: KillSwitch | None,
+) -> tuple[list[tuple[tuple, bytes]], list[dict]]:
+    """Render each candidate in memory; a malformed one is reported without affecting its siblings."""
+    rendered: list[tuple[tuple, bytes]] = []
+    failures: list[dict] = []
+    for index, item in enumerate(candidates, 1):
+        if killswitch is not None:
+            killswitch.assert_alive("publish", f"render packet {index}")
+        packet, packet_diff, packet_lock, dissent = item
+        autodiscovered_sidecar = (
+            (not explicit_diff and packet_diff is not None)
+            or (not explicit_lock and packet_lock is not None)
+        )
+        try:
+            page = render_broadsheet_html(
+                packet,
+                claim_diff=packet_diff,
+                claims_lock=packet_lock,
+                dissent=dissent,
+                superseded_by=packet.get("superseded_by"),
+                # Explicit-sidecar / plain default publish preserves byte-exact parity with frozen M14 showcase HTML.
+                content_security_policy=(
+                    require_audit
+                    or dissent is not None
+                    or packet.get("superseded_by") is not None
+                    or autodiscovered_sidecar
+                ),
+            ).encode("utf-8")
+            # The index card must be renderable too, or one packet could still abort the index write.
+            _render_edition_card(packet).encode("utf-8")
+        except KillSwitchTripped:
+            raise
+        except _PACKET_ERRORS as error:
+            failures.append(_skip_record(packet["run_id"], error))
+            continue
+        rendered.append((item, page))
+    return rendered, failures
 
 
 def publish_packets(
@@ -1616,8 +3161,17 @@ def publish_packets(
     as_of_utc: str | None = None,
     workspace_root: Path | None = None,
     source_root: Path | None = None,
+    require_audit: bool = False,
+    killswitch: KillSwitch | None = None,
 ) -> dict:
-    """Render completed editorial packets from output_dir into a confined static site_dir."""
+    """Render completed editorial packets from output_dir into a confined static site_dir.
+
+    ``require_audit=True`` publishes only packets that pass ``verify_packet`` (artifact hashes plus the
+    audit chain and its ``.head``). Supersession banners always require that check on the newer packet.
+    Sidecars not passed explicitly are discovered per packet and rendered only when they bind to it.
+    """
+    if killswitch is not None:
+        killswitch.assert_alive("publish", "start")
     out_root = resolve_trusted_root(output_dir)
     site_root = resolve_trusted_root(site_dir)
     site_root.mkdir(parents=True, exist_ok=True)
@@ -1626,151 +3180,198 @@ def publish_packets(
     loaded_diff = _load_optional_json_sidecar(claim_diff, "claim_diff")
     loaded_lock = _load_optional_json_sidecar(claims_lock, "claims_lock")
 
-    run_dirs: list[Path] = []
-    if (out_root / "receipt.json").is_file() and (out_root / "draft.md").is_file():
-        run_dirs.append(out_root)
-    elif out_root.is_dir():
-        for child in sorted(out_root.iterdir()):
-            if child.is_dir() and (child / "receipt.json").is_file() and (child / "draft.md").is_file():
-                run_dirs.append(child)
+    run_dirs = _discover_packet_dirs(out_root)
 
-    published: list[dict] = []
+    allowed_roots: tuple[Path, ...] = (out_root,)
+    if source_root is not None and ".." not in Path(source_root).parts:
+        allowed_roots += (resolve_trusted_root(Path(source_root)),)
+
+    render_inputs: list[tuple[dict, dict | None, dict | None, dict | None]] = []
     skipped_unverified: list[dict] = []
+    skipped_dissents: list[dict] = []
+    slug_index = 0
     for index, run_dir in enumerate(run_dirs, 1):
-        with read_file(run_dir / "receipt.json") as fh:
-            receipt = strict_json(fh.read())
-        if not isinstance(receipt, dict) or receipt.get("status") != "COMPLETED":
-            continue
-        if not _verify_packet_hashes(run_dir, receipt.get("artifact_hashes")):
-            skipped_unverified.append({
-                "run_id": str(receipt.get("run_id") or run_dir.name),
-                "reason": "Artifact SHA-256 verification failed against receipt.json",
-            })
-            continue
-        with read_file(run_dir / "draft.md") as fh:
-            draft_md = fh.read().decode("utf-8")
-        evidence_data: dict = {}
-        ev_path = run_dir / "evidence_packet.json"
-        if ev_path.is_file():
-            with read_file(ev_path) as fh:
-                loaded = strict_json(fh.read())
-                if isinstance(loaded, dict):
-                    evidence_data = loaded
-        private_draft = _has_private_draft_header(draft_md) or bool(evidence_data.get("private_draft"))
-        # Read editorial_review_status strictly from hash-verified evidence_packet.json (never unauthenticated receipt.json).
-        artifact_hashes = receipt.get("artifact_hashes") if isinstance(receipt.get("artifact_hashes"), dict) else {}
-        ev_hash_verified = ev_path.is_file() and "evidence_packet.json" in artifact_hashes
-        raw_editorial_review = (
-            str(evidence_data.get("editorial_review_status") or "").strip().upper()
-            if ev_hash_verified
-            else ""
-        )
-        title, deck, paragraphs = _parse_draft_markdown(draft_md)
-        raw_quotes = evidence_data.get("verified_quotes", [])
-        quotes_list: list[dict] = []
-        if isinstance(raw_quotes, dict):
-            for qid, qobj in raw_quotes.items():
-                if isinstance(qobj, dict):
-                    quotes_list.append({"quote_id": qid, **qobj})
-        elif isinstance(raw_quotes, list):
-            for idx_q, qobj in enumerate(raw_quotes, 1):
-                if isinstance(qobj, dict):
-                    quotes_list.append({"quote_id": qobj.get("quote_id", f"Q{idx_q:03d}"), **qobj})
-        # Fail-closed check: never publish an article whose title/deck/body leaks Private-Brief-Only text.
-        if _detect_private_leak_in_packet(title, deck, paragraphs, quotes_list):
-            skipped_unverified.append({
-                "run_id": str(receipt.get("run_id") or run_dir.name),
-                "reason": "Private-Brief-Only subscription text detected in draft title, deck, or body",
-            })
-            continue
-        slug = slugify_topic(receipt.get("run_id") or title, index=index)
-        counts = evidence_data.get("counts", {}) if isinstance(evidence_data.get("counts"), dict) else {}
-        freshness_report = None
-        if ev_path.is_file():
-            eff_as_of = as_of_utc or (
-                receipt.get("as_of_utc") if isinstance(receipt.get("as_of_utc"), str) and receipt.get("as_of_utc").strip() else None
+        if killswitch is not None:
+            killswitch.assert_alive("publish", f"verify packet {index}")
+        # Slugs number only packets that have both files, so an incomplete sibling never renames a page.
+        if (run_dir / "receipt.json").is_file() and (run_dir / "draft.md").is_file():
+            slug_index += 1
+        try:
+            vetted = _vet_packet(
+                run_dir,
+                slug_index,
+                allowed_roots,
+                require_audit=require_audit,
+                loaded_diff=loaded_diff,
+                discover_diff=claim_diff is None,
+                loaded_lock=loaded_lock,
+                discover_lock=claims_lock is None,
+                as_of_utc=as_of_utc,
+                workspace_root=workspace_root,
+                source_root=source_root,
             )
-            try:
-                freshness_report = check_packet_freshness(
-                    run_dir,
-                    as_of_utc=eff_as_of,
-                    workspace_root=workspace_root,
-                    source_root=source_root,
-                )
-            except (OSError, ValueError):
-                freshness_report = None
-        socratic_challenges: list[dict] = []
-        if quotes_list:
-            try:
-                from frontier.socratic import interrogate_thesis
-                socratic_challenges = [_asdict(ch) for ch in interrogate_thesis(evidence_data)]
-            except (ValueError, TypeError):
-                socratic_challenges = []
-        urgent_flag = bool(
-            receipt.get("urgent")
-            or evidence_data.get("urgent")
-            or re.search(r"\b(?:urgent|breaking|deadline)\b", title, re.I)
-        )
-        evidence_obj = evidence_data.get("evidence") if isinstance(evidence_data.get("evidence"), dict) else {}
-        evidence_claims = evidence_obj.get("claims") if isinstance(evidence_obj.get("claims"), list) else []
-        clean_source_records = evidence_data.get("clean_sources") if isinstance(evidence_data.get("clean_sources"), list) else []
-        quarantined_source_records = (
-            evidence_data.get("quarantined_sources")
-            if isinstance(evidence_data.get("quarantined_sources"), list)
-            else []
-        )
-        prior_position_review = (
-            evidence_data.get("prior_position_review")
-            if isinstance(evidence_data.get("prior_position_review"), list)
-            else []
-        )
-        memory_consulted = (
-            evidence_data.get("memory_consulted")
-            if isinstance(evidence_data.get("memory_consulted"), list)
-            else []
-        )
-        packet = {
-            "slug": slug,
-            "run_id": str(receipt.get("run_id") or run_dir.name),
-            "title": title,
-            "deck": deck,
-            "paragraphs": paragraphs,
-            "quotes": quotes_list,
-            "evidence_claims": evidence_claims,
-            "clean_source_records": clean_source_records,
-            "quarantined_source_records": quarantined_source_records,
-            "prior_position_review": prior_position_review,
-            "memory_consulted": memory_consulted,
-            "socratic_challenges": socratic_challenges,
-            "urgent": urgent_flag,
-            "backend": str(evidence_data.get("backend") or receipt.get("backend") or "local"),
-            "model": str(evidence_data.get("model") or receipt.get("model") or ""),
-            "as_of_utc": str(receipt.get("as_of_utc") or evidence_data.get("as_of_utc") or ""),
-            "freshness": freshness_report,
-            "voice_score": int(receipt.get("voice_score") or 0),
-            "cost_usd": float(receipt.get("cost_usd") or 0.0),
-            "clean_sources": int(counts.get("clean_sources", len(clean_source_records))),
-            "quarantined_sources": int(counts.get("quarantined_sources", len(quarantined_source_records))),
-            "audit_head_hash": str(receipt.get("audit_head_hash") or ""),
-            "artifact_hashes": receipt.get("artifact_hashes") or {},
-            "private_draft": private_draft,
-            "editorial_review_status": raw_editorial_review,
-        }
-        html_path = assert_path_within(articles_dir / f"{slug}.html", site_root)
-        atomic_write(
-            html_path,
-            render_broadsheet_html(packet, claim_diff=loaded_diff, claims_lock=loaded_lock).encode("utf-8"),
-        )
-        packet["html_path"] = str(html_path)
-        published.append(packet)
+        except KillSwitchTripped:
+            raise
+        except _PacketSkipped as skipped:
+            skipped_unverified.append({"run_id": redact_secrets(skipped.run_id), "reason": skipped.reason})
+            continue
+        except _PACKET_ERRORS as error:
+            skipped_unverified.append({
+                "run_id": redact_secrets(run_dir.name),
+                "reason": f"Packet could not be read or decoded: {_verification_reason(error)}",
+            })
+            continue
+        if vetted is None:
+            continue
+        packet, packet_diff, packet_lock, dissent, rejected_dissents = vetted
+        skipped_dissents.extend(rejected_dissents)
+        render_inputs.append((packet, packet_diff, packet_lock, dissent))
 
-    index_path = assert_path_within(site_root / "index.html", site_root)
-    atomic_write(index_path, _render_edition_index_html(published).encode("utf-8"))
+    # Pages are written only after every packet is vetted, so a skipped packet can never supersede one.
+    # A packet that then fails to render or write is dropped and the survivors are redone, so it cannot
+    # leave a supersession banner behind either. Each retry has fewer candidates, so the loop ends.
+    candidates = render_inputs
+    with _site_publish_lock(site_root):
+        # Validate any existing manifest upfront (even when output_dir is missing) so a corrupted
+        # or unreadable manifest always fails closed before touching articles/ or index.html.
+        _load_published_manifest(site_root)
+        withdrawn_all: set[str] = set()
+        failed_withdrawals: dict[str, str] = {}
+        archived_withdrawals: list[str] = []
+        published_entries: dict[str, dict[str, int | str]] = {}
+        while True:
+            for packet, *_ in candidates:
+                packet.pop("superseded_by", None)
+            _mark_superseded([item[0] for item in candidates])
+            # Withdrawn before any write, so an interrupted pass cannot leave a rejected packet's old page online.
+            # Skip withdrawal when output_dir does not exist so a mistyped path cannot wipe an existing site.
+            if killswitch is not None:
+                killswitch.assert_alive("publish", "withdraw stale pages")
+            if out_root.exists():
+                just_withdrawn: set[str] = set()
+                just_failed: dict[str, str] = {}
+                just_archived: list[str] = []
+                withdraw_failed = False
+                try:
+                    _withdraw_stale_articles(
+                        site_root,
+                        articles_dir,
+                        {f"{item[0]['slug']}.html" for item in candidates},
+                        withdrawn_out=just_withdrawn,
+                        failed_out=just_failed,
+                        archived_out=just_archived,
+                    )
+                except BaseException:
+                    withdraw_failed = True
+                    raise
+                finally:
+                    archived_withdrawals.extend(just_archived)
+                    if not withdraw_failed:
+                        failed_withdrawals.clear()
+                    else:
+                        for done_name in just_withdrawn:
+                            failed_withdrawals.pop(done_name, None)
+                    failed_withdrawals.update(just_failed)
+                    if just_withdrawn:
+                        withdrawn_all.update(just_withdrawn)
+                        try:
+                            current = _load_published_manifest(site_root)
+                            updated = {k: v for k, v in current.items() if k not in just_withdrawn}
+                            _write_published_manifest(site_root, updated)
+                        except (OSError, ValueError):
+                            if not withdraw_failed:
+                                raise
+            rendered, failures = _render_surviving_pages(
+                candidates,
+                require_audit=require_audit,
+                explicit_diff=claim_diff is not None,
+                explicit_lock=claims_lock is not None,
+                killswitch=killswitch,
+            )
+            if not failures:
+                written: list[tuple] = []
+                published_entries: dict[str, list[dict[str, int | str]]] = {}
+                for index, (item, page) in enumerate(rendered, 1):
+                    if killswitch is not None:
+                        killswitch.assert_alive("publish", f"write packet {index}")
+                    packet = item[0]
+                    filename = f"{packet['slug']}.html"
+                    prior_manifest = _load_published_manifest(site_root) if out_root.exists() else {}
+                    prev_list = list(prior_manifest.get(filename, ()))
+                    write_state = {"ok": False}
+
+                    def _record_inode(
+                        entry: dict[str, int | str],
+                        _fn: str = filename,
+                        _pm: dict = prior_manifest,
+                        _prev: list = prev_list,
+                    ):
+                        # Keep any previously live owned entry alongside the fresh temp inode until
+                        # os.replace succeeds, so even a simultaneous replace + rollback failure can
+                        # never orphan a previously owned article.
+                        if out_root.exists():
+                            _write_published_manifest(site_root, {**_pm, _fn: [*_prev, entry]})
+
+                    try:
+                        html_path = assert_path_within(articles_dir / filename, site_root)
+                        written_entry = _atomic_write_tracked(
+                            html_path, page, replaced=write_state, before_replace=_record_inode,
+                        )
+                    except KillSwitchTripped:
+                        raise
+                    except _PACKET_ERRORS as error:
+                        if out_root.exists() and not write_state["ok"]:
+                            # Our os.replace never ran, so restore exact prior ownership state.
+                            try:
+                                cur = _load_published_manifest(site_root)
+                                if prev_list:
+                                    cur[filename] = prev_list
+                                else:
+                                    cur.pop(filename, None)
+                                _write_published_manifest(site_root, cur)
+                            except (OSError, ValueError):
+                                pass  # Both prev_list (still live) and temp inode (non-matching) stay safe.
+                        failures.append(_skip_record(packet["run_id"], error))
+                        continue
+                    packet["html_path"] = str(html_path)
+                    published_entries[filename] = [written_entry]
+                    written.append(item)
+                if not failures:
+                    break
+                candidates = written
+            else:
+                candidates = [item for item, _page in rendered]
+            skipped_unverified.extend(failures)
+        published = [item[0] for item in candidates]
+
+        if killswitch is not None:
+            killswitch.assert_alive("publish", "write index")
+        index_path = assert_path_within(site_root / "index.html", site_root)
+        atomic_write(index_path, _render_edition_index_html(published).encode("utf-8"))
+        if out_root.exists():
+            # Preserve any concurrently added pages and any pages whose unlink failed transiently.
+            current = _load_published_manifest(site_root)
+            final_owned = {k: v for k, v in current.items() if k not in withdrawn_all}
+            for fn, entries in published_entries.items():
+                if fn in failed_withdrawals and fn in final_owned:
+                    merged = list(final_owned[fn])
+                    for entry in entries:
+                        if entry not in merged:
+                            merged.append(entry)
+                    final_owned[fn] = merged
+                else:
+                    final_owned[fn] = entries
+            _write_published_manifest(site_root, final_owned)
     return {
         "site_dir": str(site_root),
         "index_path": str(index_path),
         "articles_published": len(published),
         "skipped_unverified": skipped_unverified,
+        "skipped_dissents": skipped_dissents,
+        "failed_withdrawals": [
+            {"file": fn, "reason": reason} for fn, reason in sorted(failed_withdrawals.items())
+        ],
+        "archived_withdrawals": archived_withdrawals,
         "articles": [
             {"run_id": p["run_id"], "slug": p["slug"], "title": p["title"], "html_path": p["html_path"]}
             for p in published
@@ -1839,6 +3440,7 @@ def _render_article_html(article: PublishedArticle) -> str:
 <html lang="en">
 <head>
 <meta charset="utf-8">
+{_ARTICLE_CSP_META}
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{esc(article.title)} — Editorial Beast Sandbox</title>
 <style>{BROADSHEET_CSS}</style>

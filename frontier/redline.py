@@ -29,11 +29,18 @@ from pathlib import Path
 import re
 import stat
 import tempfile
-from typing import Any
+from typing import Any, Callable
 import unicodedata
 
 from frontier._files import assert_non_symlink_dir, atomic_write, read_file, resolve_trusted_root, strict_json
-from frontier.corpus import CorpusIngestionReport, CorpusSource, VerifiedQuote, ingest_corpus
+from frontier.corpus import (
+    CorpusIngestionReport,
+    CorpusSource,
+    VerifiedQuote,
+    ingest_corpus,
+    ingest_corpus_file,
+)
+from frontier.lint_arithmetic import ArithmeticFinding, lint_draft_arithmetic
 from frontier.learning import (
     DEFAULT_ESCALATION_THRESHOLD,
     REDLINE_KIND_TO_DEFECT,
@@ -89,6 +96,11 @@ _CLAIM_KEYS = frozenset(
     }
 )
 _CLAIM_TYPES = frozenset({"numeric", "quote"})
+
+# Truth firewall: ONLY these recheck statuses are positive evidence of contradiction. Anything else
+# (UNVERIFIABLE, SOURCE_QUARANTINED, unknown) is "not re-confirmed" and must never be struck through.
+CONTRADICTED_STATUSES = frozenset({"SIGN_FLIP", "MAGNITUDE_DRIFT", "QUOTE_DRIFTED"})
+CORRECTION_FRAMES = frozenset({"editorial", "decision"})
 
 _STOPWORDS: frozenset[str] = frozenset(
     {
@@ -304,7 +316,7 @@ def _sha256_bytes(data: bytes) -> str:
 
 
 def _normalize_quotes(text: str) -> str:
-    return (
+    s = (
         text.replace("\ufeff", "")
         .replace("\u201c", '"')
         .replace("\u201d", '"')
@@ -312,8 +324,15 @@ def _normalize_quotes(text: str) -> str:
         .replace("\u2019", "'")
         .replace("\u2212", "-")
         .replace("\u2013", "-")
-        .replace("\u2014", " — ")
     )
+    if "\u2014" in s:
+        parts = s.split("\u2014")
+        last = len(parts) - 1
+        s = " — ".join(
+            part.rstrip(" ") if i == 0 else (part.lstrip(" ") if i == last else part.strip(" "))
+            for i, part in enumerate(parts)
+        )
+    return s
 
 
 def _is_word_char(ch: str) -> bool:
@@ -988,6 +1007,15 @@ def _assert_safe_output_path(
     return safe_target
 
 
+def _is_single_receipt_file(path: Path) -> bool:
+    """True for a lone regular receipt file; symlinked files are rejected outright."""
+    if not path.is_file():
+        return False
+    if path.is_symlink():
+        raise ValueError(f"Receipts file must not be a symlink: {path}")
+    return True
+
+
 def _ingest_receipts_safely(
     receipts_dir: Path,
     *,
@@ -997,10 +1025,13 @@ def _ingest_receipts_safely(
     exclude_norm_sha: str = "",
     exclude_shingles: frozenset[str] = frozenset(),
 ) -> tuple[CorpusIngestionReport, list[CorpusSource], list[CorpusSource]]:
-    """Ingest ``receipts_dir`` through ``frontier.corpus.ingest_corpus`` fail-closed, excluding draft & near-copies."""
-    resolved_dir = assert_non_symlink_dir(receipts_dir)
-    if not resolved_dir.is_dir():
-        raise ValueError(f"Receipts path is not a directory: {resolved_dir}")
+    """Ingest ``receipts_dir`` (a directory or one regular file) fail-closed, excluding draft & near-copies."""
+    raw_receipts = Path(receipts_dir)
+    single_file = _is_single_receipt_file(raw_receipts)
+    if not single_file:
+        resolved_dir = assert_non_symlink_dir(raw_receipts)
+        if not resolved_dir.is_dir():
+            raise ValueError(f"Receipts path is not a directory or regular file: {resolved_dir}")
     exclude_ino = _file_inode_id(exclude_path) if exclude_path is not None else None
 
     with tempfile.TemporaryDirectory(prefix="frontier-redline-airlock-") as tmp_str:
@@ -1015,7 +1046,10 @@ def _ingest_receipts_safely(
         active_ks.assert_alive("redline", "ingest receipts")
         audit = AuditTrail(traces_dir / "redline_audit.jsonl", "redline")
         monitor = LiveMonitor(state_dir, "redline", active_ks)
-        report = ingest_corpus(resolved_dir, guard, active_ks, audit, monitor)
+        if single_file:
+            report = ingest_corpus_file(raw_receipts, guard, active_ks, audit, monitor)
+        else:
+            report = ingest_corpus(resolved_dir, guard, active_ks, audit, monitor)
 
     eligible: list[CorpusSource] = []
     quarantined: list[CorpusSource] = []
@@ -1137,8 +1171,13 @@ def _split_prose_blocks(clean_text: str) -> list[list[str]]:
 def _match_quote_against_sources(
     quote_text: str,
     sources: list[CorpusSource],
+    *,
+    drift_candidate: Callable[[str], bool] | None = None,
 ) -> tuple[str, CorpusSource | None, VerifiedQuote | None, float]:
-    """Shared Tier 2 & 3 quote matcher: contiguous token subsequence only (never reverse containment)."""
+    """Shared Tier 2 & 3 quote matcher: contiguous token subsequence only (never reverse containment).
+
+    ``drift_candidate`` limits which passages may count as a drifted version of the quote.
+    """
     q_tokens = _quote_tokens(quote_text)
     if not q_tokens:
         return "QUOTE_UNSOURCED", None, None, 0.0
@@ -1181,7 +1220,7 @@ def _match_quote_against_sources(
 
         # 2) Fuzzy near-match check (candidate for QUOTE_DRIFTED).
         for vq, s_tokens in tokenized:
-            if not s_tokens:
+            if not s_tokens or (drift_candidate is not None and not drift_candidate(vq.text)):
                 continue
             overlap = len(q_set & set(s_tokens)) / max(len(q_set), 1)
             if overlap < 0.55:
@@ -2814,35 +2853,93 @@ def render_redline_html(report: dict[str, Any], raw_draft: str) -> str:
     )
 
 
-def render_correction_box_html(recheck_report: dict[str, Any]) -> str:
-    """Render a zero-JS, zero-CDN static Editor's Correction / Update HTML box with strict escaping."""
-    items_html: list[str] = []
-    for item in recheck_report.get("stale_claims", []):
+def render_correction_box_html(recheck_report: dict[str, Any], *, frame: str = "editorial") -> str:
+    """Render a zero-JS, zero-CDN static correction / revisit-decision HTML box with strict escaping.
+
+    Only ``CONTRADICTED_STATUSES`` rows are struck through. Every other row is listed under
+    "Not re-confirmed" with no ``<del>``/``<s>`` markup, so an unrelated filing never retracts a claim.
+    """
+    if frame not in CORRECTION_FRAMES:
+        raise ValueError(f"Unknown correction frame {frame!r}; expected one of {sorted(CORRECTION_FRAMES)}")
+
+    # stale_claims and unverifiable_claims may overlap; render each distinct row exactly once.
+    rows: list[dict[str, Any]] = []
+    seen_rows: set[str] = set()
+    for bucket in ("stale_claims", "unverifiable_claims"):
+        for item in recheck_report.get(bucket, []):
+            if not isinstance(item, dict):
+                continue
+            key = json.dumps(item, sort_keys=True, separators=(",", ":"))
+            if key not in seen_rows:
+                seen_rows.add(key)
+                rows.append(item)
+
+    contradicted_html: list[str] = []
+    unconfirmed_html: list[str] = []
+    for item in rows:
         status = html.escape(str(item.get("status", "")), quote=True)
         cid = html.escape(str(item.get("claim_id", "")), quote=True)
         prior_text = html.escape(str(item.get("sentence", "")), quote=True)
-        updated_quote = html.escape(str(item.get("new_quote", "") or item.get("detail", "")), quote=True)
-        new_src = html.escape(str(item.get("new_source_id", "") or item.get("source_id", "")), quote=True)
-        new_line = html.escape(str(item.get("new_line_start") or item.get("line_start") or 0), quote=True)
-        new_sha = html.escape(str(item.get("new_source_sha256", "") or item.get("source_sha256", "")), quote=True)
         falsifier = html.escape(str(item.get("falsifier", "")), quote=True)
-        items_html.append(
-            "<article class='item'>"
-            f"<div class='badge'>{status} · {cid}</div>"
-            f"<p class='prior'><strong>Prior copy:</strong> <del>{prior_text}</del></p>"
-            f"<p class='update'><strong>Updated record:</strong> <ins>{updated_quote}</ins> "
-            f"<span class='cite'>[{new_src}:L{new_line}]</span></p>"
-            f"<p class='falsifier'><strong>Falsifier:</strong> {falsifier}</p>"
-            f"<div class='sha'>Edition source SHA-256: <code>{new_sha}</code></div>"
-            "</article>"
-        )
+        if str(item.get("status", "")) in CONTRADICTED_STATUSES:
+            updated_quote = html.escape(str(item.get("new_quote", "") or item.get("detail", "")), quote=True)
+            new_src = html.escape(str(item.get("new_source_id", "") or item.get("source_id", "")), quote=True)
+            new_line = html.escape(str(item.get("new_line_start") or item.get("line_start") or 0), quote=True)
+            new_sha = html.escape(
+                str(item.get("new_source_sha256", "") or item.get("source_sha256", "")), quote=True
+            )
+            contradicted_html.append(
+                "<article class='item'>"
+                f"<div class='badge'>{status} · {cid}</div>"
+                f"<p class='prior'><strong>Prior copy:</strong> <del>{prior_text}</del></p>"
+                f"<p class='update'><strong>Updated record:</strong> <ins>{updated_quote}</ins> "
+                f"<span class='cite'>[{new_src}:L{new_line}]</span></p>"
+                f"<p class='falsifier'><strong>Falsifier:</strong> {falsifier}</p>"
+                f"<div class='sha'>Edition source SHA-256: <code>{new_sha}</code></div>"
+                "</article>"
+            )
+        else:
+            detail = html.escape(str(item.get("detail", "")), quote=True)
+            src = html.escape(str(item.get("source_id", "")), quote=True)
+            line = html.escape(str(item.get("line_start") or 0), quote=True)
+            sha = html.escape(str(item.get("source_sha256", "")), quote=True)
+            unconfirmed_html.append(
+                "<article class='item open'>"
+                f"<div class='badge'>{status} · {cid}</div>"
+                f"<p><strong>Locked claim:</strong> {prior_text} "
+                f"<span class='cite'>[{src}:L{line}]</span></p>"
+                f"<p><strong>Why not re-confirmed:</strong> {detail}</p>"
+                f"<p class='falsifier'><strong>Falsifier:</strong> {falsifier}</p>"
+                f"<div class='sha'>Locked source SHA-256: <code>{sha}</code></div>"
+                "</article>"
+            )
 
-    seal_payload = json.dumps(recheck_report.get("stale_claims", []), sort_keys=True, separators=(",", ":"))
+    seal_payload = json.dumps(rows, sort_keys=True, separators=(",", ":"))
     correction_seal = _sha256_text(seal_payload)
-    body = "".join(items_html) or "<p>All locked claims held under the new filing.</p>"
+    if contradicted_html:
+        body = "".join(contradicted_html)
+    elif unconfirmed_html:
+        body = "<p>No locked claim was shown to be contradicted by the checked filing.</p>"
+    else:
+        body = "<p>All locked claims held under the new filing.</p>"
+    if unconfirmed_html:
+        body += (
+            "<section class='unverifiable'><h2>Not re-confirmed</h2>"
+            "<p>The checked filing did not re-confirm these claims and did not establish a contradiction. "
+            "They are not retracted.</p>"
+            f"{''.join(unconfirmed_html)}</section>"
+        )
+    if frame == "decision":
+        title_html = "REVISIT DECISION"
+        header_html = "REVISIT DECISION"
+    else:
+        title_html = "Editor's Correction &amp; Update Box"
+        header_html = "Editor&rsquo;s Correction &amp; Update"
     return (
         "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
-        "<title>Editor's Correction &amp; Update Box</title>"
+        '<meta http-equiv="Content-Security-Policy" '
+        "content=\"default-src 'none'; style-src 'unsafe-inline'; img-src 'none'; script-src 'none'\">"
+        f"<title>{title_html}</title>"
         "<style>"
         "body{font-family:Georgia,serif;background:#faf8f3;color:#1b1a17;margin:2rem auto;max-width:820px;line-height:1.55;}"
         ".box{border:2px solid #1b1a17;background:#fff;padding:1.4rem 1.6rem;}"
@@ -2854,16 +2951,75 @@ def render_correction_box_html(recheck_report: dict[str, Any]) -> str:
         "ins{background:#dcfae6;text-decoration:none;padding:0 .2rem;font-weight:600;}"
         ".cite{font-family:monospace;font-size:.84rem;color:#175cd3;}"
         ".sha,.footer{font-family:monospace;font-size:.76rem;color:#475467;margin-top:.5rem;}"
+        ".unverifiable h2{font-size:1.05rem;text-transform:uppercase;letter-spacing:.04em;margin:1.4rem 0 .3rem;}"
+        ".item.open{background:#f9fafb;border-left-color:#667085;}"
+        ".item.open .badge{color:#475467;}"
         "</style></head><body><section class='box'>"
-        "<h1>Editor&rsquo;s Correction &amp; Update</h1>"
+        f"<h1>{header_html}</h1>"
         f"<div class='sub'>Draft: {html.escape(str(recheck_report.get('draft_name', '')), quote=True)} · "
-        f"Stale claims: {len(recheck_report.get('stale_claims', []))} · "
+        f"Contradicted: {len(contradicted_html)} · "
+        f"Not re-confirmed: {len(unconfirmed_html)} · "
         f"Held: {html.escape(str(recheck_report.get('held_count', 0)), quote=True)} · "
         f"Checked: {html.escape(str(recheck_report.get('checked_at_utc', '')), quote=True)}</div>"
         f"{body}"
         f"<div class='footer'>Lock seal SHA-256: <code>{html.escape(str(recheck_report.get('lock_seal_sha256', '')), quote=True)}</code> · "
         f"Correction Seal SHA-256: <code>{correction_seal}</code></div>"
         "</section></body></html>\n"
+    )
+
+
+# --- Optional arithmetic lint bridge ---
+
+
+def _arithmetic_match_tokens(text: str) -> list[str]:
+    """Tokenize the way the arithmetic linter normalizes prose (citations, emphasis, U.S., a.m.)."""
+    cleaned = re.sub(r"\[S\d+[^\]\n]{0,120}\]", " ", text).replace("*", "").replace("`", "")
+    cleaned = re.sub(r"\bU\.S\.", "US", cleaned)
+    cleaned = re.sub(r"\b([ap])\.m\.", r"\1m", cleaned)
+    return re.findall(r"\w+", cleaned)
+
+
+def _locate_excerpt_line(raw_text: str, excerpt: str) -> int:
+    """Map a whitespace-normalized linter excerpt back to its first 1-based draft line (fallback: 1)."""
+    needle = _arithmetic_match_tokens(excerpt)[:12]
+    if not needle:
+        return 1
+    tokens: list[str] = []
+    line_nos: list[int] = []
+    fenced = False
+    for line_no, line in enumerate(raw_text.splitlines(), start=1):
+        if line.strip().startswith("```"):
+            fenced = not fenced
+            continue
+        if fenced:
+            continue
+        for tok in _arithmetic_match_tokens(line):
+            tokens.append(tok)
+            line_nos.append(line_no)
+    for start in range(len(tokens) - len(needle) + 1):
+        if tokens[start : start + len(needle)] == needle:
+            return line_nos[start]
+    return 1
+
+
+def _arithmetic_finding(item: ArithmeticFinding, raw_text: str) -> Finding:
+    """Convert one ``ArithmeticFinding`` into a redline ``Finding``."""
+    details = item.to_dict()
+    # The linter reads the raw draft, so redact before anything reaches the report or HTML.
+    details["excerpt"] = redact_secrets(item.excerpt)
+    details["message"] = redact_secrets(item.message)
+    required = details.get("required_delta")
+    suggestion = "Recompute the signed delta, baseline, threshold, and revised periods before publishing."
+    if required is not None:
+        suggestion = f"Required signed delta is {required}; correct the figure or the stated consequence."
+    return Finding(
+        kind="ARITHMETIC_DRIFT",
+        severity=item.severity.lower(),
+        line_no=_locate_excerpt_line(raw_text, item.excerpt),
+        excerpt=details["excerpt"],
+        message=f"[{item.code}] {details['message']}",
+        suggestion=suggestion,
+        details=details,
     )
 
 
@@ -2885,6 +3041,7 @@ def run_redline(
     record_lessons: bool = False,
     run_id: str = "",
     escalation_threshold: int = DEFAULT_ESCALATION_THRESHOLD,
+    check_arithmetic: bool = False,
 ) -> dict[str, Any]:
     """Run Tier 1 (single-file) or Tier 2 (receipt-backed + lockfile) redline check at $0.00."""
     if killswitch is not None:
@@ -2907,16 +3064,20 @@ def run_redline(
 
     # Validate output paths upfront (before doing any work or writing files).
     forbidden_dirs = (receipts_dir,) if receipts_dir is not None else ()
+    # A single-file receipt also needs the inode-collision (hard link) check that inputs get.
+    forbidden_inputs = (resolved_draft,)
+    if receipts_dir is not None and Path(receipts_dir).is_file():
+        forbidden_inputs = (resolved_draft, Path(receipts_dir))
     seen_outputs: set[Path] = set()
     safe_lock: Path | None = None
     safe_html: Path | None = None
     if lock_path is not None:
         safe_lock = _assert_safe_output_path(
-            lock_path, forbidden_inputs=(resolved_draft,), forbidden_dirs=forbidden_dirs, seen_outputs=seen_outputs
+            lock_path, forbidden_inputs=forbidden_inputs, forbidden_dirs=forbidden_dirs, seen_outputs=seen_outputs
         )
     if html_path is not None:
         safe_html = _assert_safe_output_path(
-            html_path, forbidden_inputs=(resolved_draft,), forbidden_dirs=forbidden_dirs, seen_outputs=seen_outputs
+            html_path, forbidden_inputs=forbidden_inputs, forbidden_dirs=forbidden_dirs, seen_outputs=seen_outputs
         )
     safe_lessons: Path | None = None
     if lessons_path is not None:
@@ -2937,11 +3098,11 @@ def run_redline(
                     raise ValueError(f"Lessons path or sidecar must not reside inside receipts directory: {lp}")
         if record_lessons:
             safe_lessons = _assert_safe_output_path(
-                lessons_path, forbidden_inputs=(resolved_draft,), forbidden_dirs=forbidden_dirs, seen_outputs=seen_outputs
+                lessons_path, forbidden_inputs=forbidden_inputs, forbidden_dirs=forbidden_dirs, seen_outputs=seen_outputs
             )
             for sc in l_sidecars[1:]:
                 _assert_safe_output_path(
-                    sc, forbidden_inputs=(resolved_draft,), forbidden_dirs=forbidden_dirs, seen_outputs=seen_outputs
+                    sc, forbidden_inputs=forbidden_inputs, forbidden_dirs=forbidden_dirs, seen_outputs=seen_outputs
                 )
         else:
             safe_lessons = l_abs
@@ -3031,6 +3192,11 @@ def run_redline(
         findings.extend(phantom_findings)
         findings.extend(scope_win_findings)
         top_counter = find_top_uncited_counter_evidence(effective_text, sentences, eligible_sources)
+
+    if check_arithmetic:
+        findings.extend(
+            _arithmetic_finding(item, raw_text) for item in lint_draft_arithmetic(raw_text)
+        )
 
     ignore_set = set(ignore_lines)
     filtered: list[Finding] = []
@@ -3152,9 +3318,11 @@ def _strip_stat_method_phrases(text: str) -> str:
     return _STAT_METHOD_RE.sub(" ", text)
 
 
-def _extract_revision_targets(text: str, unit: str) -> list[tuple[Decimal, Decimal]]:
-    """Extract ``(old_val, new_val)`` pairs from both 'revised from X to Y' and 'revised to Y from X'."""
-    out: list[tuple[Decimal, Decimal]] = []
+def _extract_revision_targets_with_spans(
+    text: str, unit: str,
+) -> tuple[str, list[tuple[Decimal, Decimal, tuple[int, int], tuple[int, int]]]]:
+    """Extract ``(old_val, new_val, full_match_span, new_span)`` from revision phrases in ``norm``."""
+    out: list[tuple[Decimal, Decimal, tuple[int, int], tuple[int, int]]] = []
     norm = _strip_stat_method_phrases(_normalize_quotes(text))
     for pat in (_REVISION_FROM_TO_RE, _REVISION_TO_FROM_RE):
         for m in pat.finditer(norm):
@@ -3165,11 +3333,736 @@ def _extract_revision_targets(text: str, unit: str) -> list[tuple[Decimal, Decim
             ou, nu = old_nums[0].unit, new_nums[0].unit
             eff_ou = nu if ou == "count" and nu != "count" else ou
             eff_nu = ou if nu == "count" and ou != "count" else nu
+            new_start = m.start("new") + new_nums[0].span[0]
+            new_end = m.start("new") + new_nums[0].span[1]
             if eff_ou == unit and eff_nu == unit:
-                out.append((old_nums[0].value, new_nums[0].value))
+                out.append((old_nums[0].value, new_nums[0].value, m.span(), (new_start, new_end)))
             elif unit not in ("%", "$") and ou == "count" and nu == "count":
-                out.append((old_nums[0].value, new_nums[0].value))
-    return out
+                out.append((old_nums[0].value, new_nums[0].value, m.span(), (new_start, new_end)))
+    return norm, out
+
+
+def _extract_revision_targets(text: str, unit: str) -> list[tuple[Decimal, Decimal]]:
+    """Extract ``(old_val, new_val)`` pairs from both 'revised from X to Y' and 'revised to Y from X'."""
+    _, targets = _extract_revision_targets_with_spans(text, unit)
+    return [(old_v, new_v) for old_v, new_v, _mspan, _nspan in targets]
+
+
+# "March", "May", "August", and the abbreviations count only when capitalized (verbs, modals, adjectives).
+_PERIOD_MONTH_RE = re.compile(
+    r"(?<![A-Za-z])(?:"
+    r"(?i:january|february|april|june|july|september|october|november|december)"
+    r"|March|MARCH|May|MAY|August|AUGUST"
+    r"|Jan|JAN|Feb|FEB|Mar|MAR|Apr|APR|Jun|JUN|Jul|JUL|Aug|AUG|Sept|SEPT|Sep|SEP|Oct|OCT|Nov|NOV|Dec|DEC"
+    r")(?![A-Za-z])"
+)
+_SENTENCE_START_RE = re.compile(r"(?:^|[.!?][\"'”’)]*)\s*[\"'“‘(]*$")
+_MODAL_MAY_FOLLOWER_RE = re.compile(
+    r"\s+(?:we|i|you|he|she|it|they|the|a|an|this|that|these|those|be|not|have|also|no)\b", re.I
+)
+_PERIOD_QUARTER_RE = re.compile(r"\bQ([1-4])(?![A-Za-z0-9])|\b(first|second|third|fourth)[\s-]+quarter\b", re.I)
+_QUARTER_ORDINALS = {"first": "1", "second": "2", "third": "3", "fourth": "4"}
+# A four-digit run is a year unless it is part of a larger number, an amount, or a counted quantity
+# (including counts with up to two intervening modifiers like "2025 new full-time jobs").
+_UNIT_WORDS = r"(?:percent|jobs?|dollars?|people|units|workers|employees|books|thousand|million|billion)\b"
+_ADJ_OPT = r"(?:[A-Za-z-]+\s+)?"
+_PERIOD_YEAR_RE = re.compile(
+    r"(?<![\w$.,+])(?:FY)?((?:19|20)\d{2})(?![\w%]|[.,]\d)"
+    r"(?!\s*" + _ADJ_OPT + _ADJ_OPT + _UNIT_WORDS + r")",
+    re.I,
+)
+# A 4-digit year immediately preceded by a month, quarter (Q1..Q4 or first..fourth quarter),
+# fiscal-year tag, or temporal preposition ("in 2025", "during 2025") is always a year
+# even when followed by unit nouns ("In the first quarter 2025 nonfarm payroll jobs were corrected...").
+_MONTH_OR_Q_YEAR_RE = re.compile(
+    r"(?:\b(?:(?:january|february|march|april|may|june|july|august|september|october|november|december"
+    r"|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec|q[1-4])\.?"
+    r"|(?:first|second|third|fourth)[\s-]+quarter"
+    r"|year|in|during|throughout)(?:\s+of)?\s+|\bFY\s*)((?:19|20)\d{2})(?![\w%]|[.,]\d)",
+    re.I,
+)
+_EXCLUSIVE_POPULATIONS = (
+    ("men", "women"),
+    ("male", "female"),
+    ("urban", "rural"),
+    ("imports", "exports"),
+    ("full-time", "part-time"),
+    ("returned", "borrowed"),
+    ("household", "nonfarm"),
+    ("household", "payroll"),
+    ("household", "payrolls"),
+    ("household", "establishment"),
+    ("private", "government"),
+    ("core", "headline"),
+    ("nominal", "real"),
+    ("goods", "services"),
+    ("retail", "wholesale"),
+    ("domestic", "foreign"),
+)
+
+
+# Contrastive conjunctions introduce a separate clause with its own subject (just like a semicolon).
+_SCOPE_CLAUSE_SPLIT_RE = re.compile(r";|\b(?:but|while|whereas)\b", re.I)
+# A period or population named after one of these is the yardstick, not the subject of the clause.
+# Numeric ranges like "from 4.1%", "from .9%", "from + 0.9%", "from 2025 jobs", "from 2025 new jobs",
+# "from 2025 full-time jobs" stay non-comparative, while years like "from 2025's final estimate" or
+# "from 2025 tables" remain comparative attribution phrases.
+_SCOPE_CONNECTOR_RE = re.compile(
+    r"\b(?:compared\s+(?:with|to)\b|relative\s+to\b|versus\b|vs\b\.?"
+    r"|from\b(?!\s*(?:[+\-$]\s*)?(?!(?:19|20)\d{2}(?:['\u2019]s\b|\s+(?!"
+    + _ADJ_OPT + _ADJ_OPT + _UNIT_WORDS
+    + r")[A-Za-z]))(?:\d|\.\d))"
+    r"|following\b|after\b|since\b|against\b|than\b)",
+    re.I,
+)
+_EXPLICIT_YARDSTICK_RE = re.compile(
+    r"\b(?:compared\s+(?:with|to)\b|relative\s+to\b|versus\b|vs\b\.?|against\b|than\b)",
+    re.I,
+)
+_EXPLICIT_REV_TO_RE = re.compile(
+    r"\b(?:revised|corrected|amended|adjusted|restated)\s+(?:(?:up|down|upward|downward)\s+)?to\s+$",
+    re.I,
+)
+_FORECAST_TERM_RE = re.compile(
+    r"\b(?:forecast|forecasts|projected|projection|projections|consensus|expected|expectations)\b",
+    re.I,
+)
+_MOD_OPT = r"(?:[A-Za-z'\u2019-]+\s+)?"
+_FORECAST_PREPOSITIONAL_RE = re.compile(
+    r"\b(?:alongside|versus|vs\.?|compared\s+(?:with|to)|against|relative\s+to|unlike|beside|above|below|exceeding|beating|missing|trailing)\s+"
+    + _MOD_OPT + _MOD_OPT + _MOD_OPT
+    + r"(?:forecast|forecasts|projected|projection|projections|consensus|expected|expectations)\b",
+    re.I,
+)
+_SENTENCE_DOT_RE = (
+    r"(?<!\b[A-Za-z])"
+    r"(?<!\b(?:vs|no|dr|mr|ms|st|co))"
+    r"(?<!\b(?:mrs|inc|ltd|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec|fig|est|gov|sec|sen|rep))"
+    r"(?<!\b(?:sept|corp|dept|prof|pres))"
+    r"\.(?![A-Za-z0-9])(?=$|\s+(?:(?-i:[A-Z])|[0-9\"'\u201c\u2018(\[]))"
+)
+_HARD_CLAUSE_BREAK_RE = re.compile(
+    r";|" + _SENTENCE_DOT_RE + r"|\bbut\b|(?=\b(?:while|whereas)\b)",
+    re.I,
+)
+_SUBORDINATE_LEAD_RE = re.compile(
+    r"^\s*(?:although|though|even\s+though|even\s+if|despite|if|when|since|after|before|while|whereas)\b",
+    re.I,
+)
+_RELATIVE_COMMA_OPEN_RE = re.compile(r"^\s*(?:which|who|whom|whose|where)\b", re.I)
+_ATTRIBUTIVE_PARTICIPLE_RE = re.compile(
+    r"\b(?:the|a|an|this|that|these|those|its|their|our)\s+"
+    r"(?:revised|corrected|projected|estimated|expected|anticipated|reported|published|recorded|announced)\b",
+    re.I,
+)
+_FINITE_VERB_RE = re.compile(
+    r"\b(?:was|were|is|are|had|have|has|did|does|do|will|would|could|should|might|shall|can|must|cannot"
+    r"|(?-i:may)"
+    r"|remained|stood|rose|fell|dropped|gained|changed"
+    r"|revised|corrected|predicted|projected|estimated|expected|forecasted|anticipated"
+    r"|forecast(?=\s+(?:[+\-$]?\d|that\b|a\b|an\b|the\b|no\b|higher\b|lower\b))"
+    r"|showed|reported|posted|recorded|published|released|announced|printed|settled|held|stayed)\b",
+    re.I,
+)
+
+
+def _has_finite_verb(text: str) -> bool:
+    """True when ``text`` contains a finite verb rather than only attributive participles/nouns."""
+    return bool(_FINITE_VERB_RE.search(_ATTRIBUTIVE_PARTICIPLE_RE.sub(" ", text)))
+_ADV_OPT = r"(?:(?:[a-z]+ly|also|then|later|instead|still|now|yet|soon|already|never|not)\s+)?"
+_SHARED_SUBJECT_AND_RE = re.compile(
+    r"^\s*" + _ADV_OPT + _ADV_OPT
+    + r"(?:was|were|is|are|had|have|has|will|would|could|should|may|might|did|does|do"
+    + r"|revised|corrected|amended|adjusted|updated|restated|changed|lowered|raised|cut"
+    + r"|dropped|fell|rose|gained|jumped|slipped|remained|stood|became|turned|showed"
+    + r"|posted|reported|recorded|moved|shifted|settled|held|stayed|ended|came)\b",
+    re.I,
+)
+_NEGATED_REVISION_RE = re.compile(
+    r"(?:\bnot\b(?!\s+only\b)|\b(?:never|no\s+longer|neither|nor|cannot|can't|won't|wouldn't|couldn't"
+    r"|shouldn't|didn't|doesn't|don't|wasn't|weren't|isn't|aren't|hasn't|haven't|hadn't"
+    r"|without\s+being|fails?\s+to|refused?\s+to|declined?\s+to)\b"
+    r"|\bno\s+(?:revisions?|corrections?|changes?|adjustments?|restatements?|updates?)\b)",
+    re.I,
+)
+_HYPOTHETICAL_MODAL_RE = re.compile(
+    r"(?:\b(?:will|shall|would|could|might|should|hypothetically|theoretically|potentially)\b"
+    r"|(?-i:\bmay\b)"
+    r"|\bMay\s+" + _ADV_OPT + _ADV_OPT
+    + r"(?:be|have|not|also|yet|still|revise|correct|amend|adjust|update|restate|change|drop|fall|rise|shift|turn|become)\b"
+    r"|\b(?:expected|scheduled|slated|projected|estimated|likely|planned|set)\s+to\s+" + _ADV_OPT
+    + r"(?:be\s+)?(?:revised|corrected|amended|adjusted|updated|restated|changed)\b)",
+    re.I,
+)
+_CONDITIONAL_LEAD_RE = re.compile(
+    r"^\s*(?:if|unless|assuming|supposing|provided\s+that|in\s+the\s+event|were\s+the|had\s+the|should\s+the)\b",
+    re.I,
+)
+_CONCESSIVE_CONDITIONAL_RE = re.compile(r"^\s*(?:even\s+if|only\s+if|what\s+if|whether)\b", re.I)
+_CONDITIONAL_TRAIL_RE = re.compile(r"\b(?:if|unless|assuming|supposing)\b", re.I)
+_INTRO_PREP_COMMA_RE = re.compile(
+    r"^\s*(?:in|on|at|during|under|per|following|after|with|for|according\s+to)\b[^,;]+,(?!\d)",
+    re.I,
+)
+_TAIL_CLAUSE_STOP_RE = re.compile(
+    r",(?![\d])|;|" + _SENTENCE_DOT_RE + r"|\b(?:but|while|whereas|compared\s+(?:with|to)|relative\s+to"
+    r"|versus|vs\.?|against|than|trailing|beating|exceeding|missing|unlike|alongside|in\s+the|during\s+the|under\s+the|per\s+the)\b",
+    re.I,
+)
+_NON_SERIES_TOKENS = frozenset({
+    # Stopwords, determiners, prepositions, conjunctions, pronouns
+    "the", "and", "for", "with", "from", "into", "over", "under", "after", "before", "during", "among",
+    "between", "through", "per", "across", "about", "around", "while", "whereas", "although", "though",
+    "despite", "but", "not", "nor", "neither", "both", "all", "any", "each", "every", "some", "such",
+    "than", "versus", "this", "that", "these", "those", "its", "they", "their", "them", "our", "his", "her",
+    "who", "whom", "whose", "which", "where", "when", "since", "unless", "until", "without", "within",
+    # Months, quarters, temporal/edition modifiers
+    "january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+    "november", "december", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sept", "sep", "oct", "nov", "dec",
+    "first", "second", "third", "fourth", "quarter", "year", "annual", "monthly", "weekly", "daily",
+    "quarterly", "recent", "prior", "previous", "earlier", "preliminary", "final", "initial", "revised",
+    "latest", "current", "updated", "new", "old", "original", "former", "subsequent", "next", "last",
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+    # Generic measurement nouns, units, report/revision/agency words
+    "figure", "number", "estimate", "reading", "print", "total", "level", "value", "count", "result",
+    "data", "series", "metric", "change", "gain", "loss", "growth", "decline", "drop", "rise", "increase",
+    "decrease", "shift", "delta", "rate", "share", "ratio", "percent", "percentage", "point", "job", "dollar",
+    "day", "hour", "minute", "week", "month", "people", "unit", "worker", "employee", "table", "report",
+    "release", "update", "bulletin", "summary", "erratum", "filing", "notice", "record", "revision",
+    "correction", "adjustment", "restatement", "edition", "benchmark", "baseline", "average", "median",
+    "agency", "bureau", "department", "office", "official", "board", "audit", "audited", "verified",
+    "actual", "finalized", "statistical", "calendar", "bls", "review",
+    # Verbs, auxiliaries, discourse markers, directional words
+    "was", "were", "are", "been", "being", "had", "have", "has", "does", "did", "will", "would", "could",
+    "should", "might", "rose", "fell", "dropped", "gained", "stood", "remained", "stayed", "held", "changed",
+    "shifted", "moved", "corrected", "amended", "adjusted", "restated", "reported", "showed", "posted",
+    "recorded", "published", "printed", "released", "announced", "confirmed", "cut", "lowered", "raised",
+    "down", "upward", "downward", "higher", "lower", "instead", "back", "out", "also", "then", "later",
+    "now", "still", "yet", "only", "just", "even", "very", "more", "most", "less", "least", "meanwhile",
+    "however", "furthermore", "moreover", "therefore", "overall", "unchanged", "unrevised", "reviewed",
+    "matching", "beating", "missing", "exceeding", "trailing", "adopted", "alternative",
+    "seasonal", "model", "forecast", "projected", "projection", "consensus", "expected", "expectation",
+})
+
+
+def _strip_prepositional_forecasts(text: str, *, require_following_verb: bool = False) -> str:
+    """Mask prepositional forecast comparisons with same-length spaces.
+
+    When ``require_following_verb`` is True (used in scope checks), only inline subject modifiers
+    like ``published alongside the earlier September forecast was corrected`` are masked — trailing
+    comparative phrases like ``, vs. the September forecast of -5,000`` or ``, compared with the
+    September forecast corrected to -5,000`` stay intact so their number cannot masquerade as an actual.
+    """
+    def _repl(m: re.Match[str]) -> str:
+        if require_following_verb:
+            before = text[: m.start()].rstrip()
+            after = text[m.end():]
+            if before.endswith(","):
+                return m.group(0)
+            if not re.match(r"^\s*(?:was|were|is|are|has|have|had|rose|fell|stood|remained)\b", after, re.I):
+                return m.group(0)
+        return " " * len(m.group(0))
+
+    return _FORECAST_PREPOSITIONAL_RE.sub(_repl, text)
+
+
+def _extract_subject_subclause(src_text: str, pos: int) -> str:
+    """Return the active clause leading up to ``pos`` with subordinate clauses split and appositives stripped."""
+    chunk = _HARD_CLAUSE_BREAK_RE.split(src_text[:pos])[-1]
+    # 1) Split off an introductory subordinate clause FIRST. Scan non-digit commas left-to-right:
+    #    - If the prefix before a comma has NO finite verb yet and the comma opens a paired parenthetical
+    #      modifier (relative clause ", which ... ," or non-verbal appositive of any length without ';'),
+    #      skip over that parenthetical so its internal verb/comma never prematurely ends the clause.
+    #    - Once the prefix (excluding skipped parentheticals) has a finite verb, the comma ends the
+    #      subordinate clause and the remainder is the active main clause.
+    if _SUBORDINATE_LEAD_RE.match(chunk):
+        scan = 0
+        clean_prefix = ""
+        while True:
+            comma = _SCOPE_COMMA_RE.search(chunk, scan)
+            if comma is None:
+                break
+            clean_prefix += chunk[scan : comma.start()]
+            if _has_finite_verb(clean_prefix):
+                chunk = chunk[comma.end():]
+                break
+            close = _SCOPE_COMMA_RE.search(chunk, comma.end())
+            if close is not None:
+                inner = chunk[comma.end() : close.start()]
+                if ";" not in inner and (_RELATIVE_COMMA_OPEN_RE.match(inner) or not _has_finite_verb(inner)):
+                    clean_prefix += " "
+                    scan = close.end()
+                    continue
+            clean_prefix += chunk[comma.start() : comma.end()]
+            scan = comma.end()
+    # 2) Strip paired parenthetical modifiers (relative clauses ", which ... ," and non-verbal appositives
+    #    of any length without ';') from the active main clause in linear time.
+    search_from = 0
+    while True:
+        open_c = _SCOPE_COMMA_RE.search(chunk, search_from)
+        if open_c is None:
+            break
+        close_c = _SCOPE_COMMA_RE.search(chunk, open_c.end())
+        if close_c is None:
+            break
+        inner = chunk[open_c.end() : close_c.start()]
+        if ";" in inner or (_has_finite_verb(inner) and not _RELATIVE_COMMA_OPEN_RE.match(inner)):
+            search_from = close_c.start()
+            continue
+        chunk = chunk[: open_c.start()] + " " + chunk[close_c.end():]
+    # 3) Split on coordinating 'and' only when the left side has a finite verb AND the right side
+    #    introduces a new subject (preserving compound predicates like "was reviewed and ultimately corrected").
+    parts = re.split(r"\band\b", chunk, flags=re.I)
+    if len(parts) > 1:
+        acc = parts[0]
+        for nxt in parts[1:]:
+            if _has_finite_verb(acc) and not _SHARED_SUBJECT_AND_RE.match(nxt):
+                acc = nxt
+            else:
+                acc = acc + " and " + nxt
+        chunk = acc
+    return chunk
+
+
+def _clause_tail_after(src_text: str, pos: int) -> str:
+    """Return the remainder of the active clause after ``pos`` up to the next clause boundary."""
+    after = _HARD_CLAUSE_BREAK_RE.split(src_text[pos:])[0]
+    for m in re.finditer(r",?\s*\band\b", after, re.I):
+        rhs = after[m.end():]
+        if _has_finite_verb(rhs) and not _SHARED_SUBJECT_AND_RE.match(rhs):
+            after = after[: m.start()]
+            break
+    return after
+
+
+def _extract_claim_clause(src_text: str, pos: int) -> str:
+    """Return the active clause containing ``pos`` (both subject prefix and clause tail up to next clause)."""
+    return f"{_extract_subject_subclause(src_text, pos)}{_clause_tail_after(src_text, pos)}"
+
+
+def _conditional_tail_after(src_text: str, pos: int) -> str:
+    """Return the active clause tail after ``pos`` without bleeding into a later coordinated clause."""
+    after = _HARD_CLAUSE_BREAK_RE.split(src_text[pos:])[0]
+    for m in re.finditer(r",?\s*\band\b", after, re.I):
+        rhs = after[m.end():]
+        if _SHARED_SUBJECT_AND_RE.match(rhs):
+            continue
+        cond_m = _CONDITIONAL_TRAIL_RE.search(rhs)
+        has_comma = m.group(0).lstrip().startswith(",")
+        if has_comma or _has_finite_verb(rhs) or (cond_m is not None and len(rhs[: cond_m.start()].split()) >= 3):
+            after = after[: m.start()]
+            break
+    return after
+
+
+def _is_negated_or_hypothetical(src_text: str, pos: int) -> bool:
+    """True when the clause governing ``pos`` negates or frames a revision/figure hypothetically or in the future."""
+    hard_before = _HARD_CLAUSE_BREAK_RE.split(src_text[:pos])[-1]
+    if _CONDITIONAL_LEAD_RE.match(hard_before):
+        return True
+    # Also detect a conditional opener on a coordinated right-hand clause (", and if ...").
+    for m in re.finditer(r",?\s*\band\b", hard_before, re.I):
+        if _has_finite_verb(hard_before[: m.start()]) and _CONDITIONAL_LEAD_RE.match(hard_before[m.end():]):
+            return True
+    sub = _strip_stat_method_phrases(_extract_subject_subclause(src_text, pos))
+    if _CONCESSIVE_CONDITIONAL_RE.match(sub):
+        return True
+    if _NEGATED_REVISION_RE.search(sub) or _HYPOTHETICAL_MODAL_RE.search(sub):
+        return True
+    hard_after = _conditional_tail_after(src_text, pos)
+    if _CONDITIONAL_TRAIL_RE.search(hard_after):
+        return True
+    return False
+
+
+def _normalize_series_word(word: str) -> str:
+    w = word.casefold().strip("'-")
+    if w.endswith("'s"):
+        w = w[:-2]
+    if len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
+        w = w[:-1]
+    return w
+
+
+_DOTTED_ACRONYM_RE = re.compile(r"\b(?:[A-Za-z]\.){2,6}")
+_UPPER_CODE_RE = re.compile(r"\b[A-Z]{2}\b")
+_NON_SERIES_SHORT_CODES = frozenset({
+    "eg", "ie", "am", "pm", "vs", "no", "fy", "in", "on", "at", "to", "of", "by", "or",
+    "as", "is", "be", "so", "up", "do", "if", "an", "we", "he", "it", "my", "pp",
+})
+
+
+def _short_code_mentions(text: str) -> list[_Mention]:
+    """Return ``(code, start, end)`` for dotted acronyms ('U.S.' -> 'us') and 2-letter uppercase codes."""
+    found: dict[tuple[int, int], _Mention] = {}
+    for m in _DOTTED_ACRONYM_RE.finditer(text):
+        code = m.group(0).replace(".", "").casefold()
+        if code not in _NON_SERIES_SHORT_CODES:
+            found[m.span()] = (code, m.start(), m.end())
+    for m in _UPPER_CODE_RE.finditer(text):
+        code = m.group(0).casefold()
+        if code not in _NON_SERIES_SHORT_CODES and not any(
+            s <= m.start() and m.end() <= e for s, e in found
+        ):
+            found[m.span()] = (code, m.start(), m.end())
+    return [found[k] for k in sorted(found)]
+
+
+def _short_series_codes(text: str) -> set[str]:
+    """Extract dotted acronyms ('U.S.' -> 'us', 'U.K.' -> 'uk') and 2-letter uppercase codes."""
+    return {code for code, _s, _e in _short_code_mentions(text)}
+
+
+def _series_tokens(text: str) -> set[str]:
+    tokens = _short_series_codes(text)
+    for raw in re.findall(r"[A-Za-z][A-Za-z'-]{2,}", text):
+        w = _normalize_series_word(raw)
+        if len(w) < 3 or w in _NON_SERIES_TOKENS or w.endswith("ly"):
+            continue
+        tokens.add(w)
+    return tokens
+
+
+def _all_normalized_words(text: str) -> set[str]:
+    words = _short_series_codes(text)
+    words.update(
+        _normalize_series_word(raw)
+        for raw in re.findall(r"[A-Za-z][A-Za-z'-]{2,}", text)
+    )
+    return words
+
+
+def _strip_allcaps_header(text: str) -> str:
+    """Strip leading multi-word ALL-CAPS masthead tokens ('SEPTEMBER UPDATE July ...') after an em-dash."""
+    tokens = text.split()
+    idx = 0
+    while idx < len(tokens) and len(tokens[idx]) >= 3 and all(
+        c.isupper() or c.isdigit() or c in "#&-" for c in tokens[idx]
+    ):
+        idx += 1
+    if idx >= 2 and idx < len(tokens) and tokens[idx][0].isupper():
+        return " ".join(tokens[idx:])
+    return text
+
+
+def _same_subject_series(locked_words: set[str], src_text: str, pos: int) -> bool:
+    """False when the clause governing ``pos`` names a distinct or sub-sector series outside the locked claim."""
+    sub_before = _strip_prepositional_forecasts(
+        _strip_stat_method_phrases(_extract_subject_subclause(src_text, pos)),
+        require_following_verb=True,
+    )
+    # Strip masthead/label prefixes ("BUREAU OF LABOR STATISTICS — SEPTEMBER UPDATE ", "Erratum: ")
+    # before inspecting the clause subject tokens. Only strip multi-word ALL-CAPS mastheads after '—'.
+    had_emdash = "\u2014" in sub_before
+    for sep in ("\u2014", ":"):
+        if sep in sub_before:
+            sub_before = sub_before.rsplit(sep, 1)[-1]
+    if had_emdash:
+        sub_before = _strip_allcaps_header(sub_before)
+    intro_m = _INTRO_PREP_COMMA_RE.match(sub_before)
+    if intro_m is not None and not _has_finite_verb(intro_m.group(0)):
+        sub_before = sub_before[intro_m.end():]
+    before_tokens = _series_tokens(sub_before)
+    if before_tokens:
+        return before_tokens.issubset(locked_words)
+    tail_stop = _TAIL_CLAUSE_STOP_RE.search(src_text, pos)
+    sub_after = src_text[pos : tail_stop.start()] if tail_stop is not None else src_text[pos:]
+    after_tokens = _series_tokens(sub_after)
+    if not after_tokens:
+        return True
+    return after_tokens.issubset(locked_words)
+# A comma that is not a digit-group separator closes a comparative phrase.
+_SCOPE_COMMA_RE = re.compile(r",(?!\d)")
+# Matched against the whitespace-collapsed gap between a number and the mention that follows it.
+_SCOPE_BINDS_RE = re.compile(r"[^.;,]{0,24}\b(?:in|for|during|among) (?:the )?", re.I)
+# "in the November report" names where a figure was published, not the period it measures.
+_SCOPE_VENUE_RE = re.compile(r"(?:'s)?\s+(?:release|report|update|bulletin|summary)\b", re.I)
+_REVISES_BEFORE_RE = re.compile(r"\b(?:revise|revises|revised|revising|revisions? to) (?:the )?$", re.I)
+_REVISED_AFTER_RE = re.compile(r"[^;]{0,80}?\brevis(?:ed|ions?)\b", re.I)
+
+# (value, start, end) of one named period or population.
+_Mention = tuple[str, int, int]
+# (start, end, is_comparative, hard_clause_index) of one stretch of a passage.
+_ScopePiece = tuple[int, int, bool, int]
+
+
+def _month_mentions(text: str) -> list[_Mention]:
+    mentions: list[_Mention] = []
+    for match in _PERIOD_MONTH_RE.finditer(text):
+        if (
+            match.group(0) == "May"
+            and _SENTENCE_START_RE.search(text[: match.start()])
+            and _MODAL_MAY_FOLLOWER_RE.match(text, match.end())
+        ):
+            continue
+        mentions.append((match.group(0)[:3].casefold(), match.start(), match.end()))
+    return mentions
+
+
+def _quarter_mentions(text: str) -> list[_Mention]:
+    return [
+        (match.group(1) or _QUARTER_ORDINALS[match.group(2).casefold()], match.start(), match.end())
+        for match in _PERIOD_QUARTER_RE.finditer(text)
+    ]
+
+
+def _year_mentions(text: str) -> list[_Mention]:
+    found: dict[tuple[int, int], _Mention] = {}
+    for match in _PERIOD_YEAR_RE.finditer(text):
+        found[match.span(1)] = (match.group(1), match.start(1), match.end(1))
+    for match in _MONTH_OR_Q_YEAR_RE.finditer(text):
+        found[match.span(1)] = (match.group(1), match.start(1), match.end(1))
+    return [found[k] for k in sorted(found)]
+
+
+def _word_mentions(text: str) -> list[_Mention]:
+    """Hyphen-aware words with offsets; a double hyphen separates two words."""
+    mentions: list[_Mention] = []
+    for match in re.finditer(r"[A-Za-z-]+", text):
+        offset = match.start()
+        for part in match.group(0).split("--"):
+            word = part.strip("-")
+            if word:
+                start = offset + part.index(word)
+                mentions.append((word.casefold(), start, start + len(word)))
+            offset += len(part) + 2
+    return mentions
+
+
+def _scope_pieces(text: str) -> list[_ScopePiece]:
+    """Split at semicolons/contrastive clauses and comparative connectors, marking each comparative phrase."""
+    pieces: list[_ScopePiece] = []
+    clause_bounds = [0, *(m.start() for m in _SCOPE_CLAUSE_SPLIT_RE.finditer(text)), len(text)]
+    for clause_index, (clause_start, clause_end) in enumerate(zip(clause_bounds, clause_bounds[1:])):
+        if clause_start >= clause_end:
+            continue
+        clause = text[clause_start:clause_end]
+        cuts = [clause_start + m.start() for m in _SCOPE_CONNECTOR_RE.finditer(clause)]
+        if cuts[:1] != [clause_start]:
+            head_end = cuts[0] if cuts else clause_end
+            pieces.append((clause_start, head_end, False, clause_index))
+        for cut, next_cut in zip(cuts, [*cuts[1:], clause_end]):
+            # Only close a comparative phrase at a non-digit comma when the text after that comma
+            # carries a finite verb (so comma lists like "compared with the Canadian, Australian,
+            # and U.S. outlooks" stay comparative end-to-end).
+            closing_comma: re.Match[str] | None = None
+            for cand_comma in _SCOPE_COMMA_RE.finditer(text, cut, next_cut):
+                if _has_finite_verb(text[cand_comma.end() : next_cut]):
+                    closing_comma = cand_comma
+            if closing_comma is None:
+                pieces.append((cut, next_cut, True, clause_index))
+            else:
+                pieces.append((cut, closing_comma.start(), True, clause_index))
+                pieces.append((closing_comma.start(), next_cut, False, clause_index))
+    return pieces
+
+
+def _piece_at(pieces: list[_ScopePiece], position: int) -> int:
+    return next((i for i, piece in enumerate(pieces) if piece[0] <= position < piece[1]), 0)
+
+
+def _revision_targets_locked(
+    text: str,
+    pieces: list[_ScopePiece],
+    mentions: list[_Mention],
+    locked: set[str],
+    number_start: int,
+) -> bool:
+    """True when revision wording ties the number to a locked period ("August payrolls were revised from")."""
+    clause = pieces[_piece_at(pieces, number_start)][3]
+    clause_start = min(piece[0] for piece in pieces if piece[3] == clause)
+    others = [start for value, start, _end in mentions if value not in locked]
+    for value, start, end in mentions:
+        piece_start, piece_end, comparative, piece_clause = pieces[_piece_at(pieces, start)]
+        if value not in locked or comparative or piece_clause != clause:
+            continue
+        after = _REVISED_AFTER_RE.match(text, end, piece_end)
+        revised_after = after is not None and not any(end <= other < after.end() for other in others)
+        before = " ".join(text[piece_start:start].split()) + " "
+        if not revised_after and not _REVISES_BEFORE_RE.search(before):
+            continue
+        # No other period may sit between the revised one and the number, or lead into the number.
+        low, high = min(start, number_start), max(end, number_start)
+        if number_start < start:
+            low = clause_start
+        if not any(low <= other < high for other in others):
+            return True
+    return False
+
+
+def _governing_value(text: str, mentions: list[_Mention], span: tuple[int, int]) -> str:
+    """Which of several mentions in one stretch the number at ``span`` belongs to."""
+    number_start, number_end = span
+    following = [m for m in mentions if m[1] >= number_end]
+    if following:
+        value, start, end = following[0]
+        gap = " ".join(text[number_end:start].split()) + " "
+        if _SCOPE_BINDS_RE.fullmatch(gap) and not _SCOPE_VENUE_RE.match(text, end):
+            return value
+    preceding = [m for m in mentions if m[2] <= number_start]
+    if preceding:
+        return preceding[-1][0]
+    return (following or mentions)[0][0]
+
+
+def _locked_scope_governs(
+    text: str,
+    pieces: list[_ScopePiece],
+    mentions: list[_Mention],
+    locked: set[str],
+    span: tuple[int, int] | None,
+) -> bool:
+    """For a passage naming both a locked and another scope: does the locked one govern ``span``?
+
+    The number's own stretch decides. If that names none, the nearest earlier then later main-clause
+    stretch does. Without a number the passage's first main-clause mention is its subject. A locked scope
+    that appears only in comparative phrases never governs.
+    """
+    primary = [m for m in mentions if not pieces[_piece_at(pieces, m[1])][2]]
+    if not any(m[0] in locked for m in primary):
+        return False
+    if span is None:
+        return primary[0][0] in locked
+    own = _piece_at(pieces, span[0])
+    own_clause = pieces[own][3]
+    main = [i for i, piece in enumerate(pieces) if piece[3] == own_clause and not piece[2]]
+    same_clause_other = [i for i, piece in enumerate(pieces) if piece[3] == own_clause and piece[2] and i != own]
+    for index in [own, *(i for i in reversed(main) if i < own), *(i for i in main if i > own), *same_clause_other]:
+        inside = [m for m in mentions if pieces[index][0] <= m[1] < pieces[index][1]]
+        if inside:
+            # A comparative phrase in the same clause can narrow away to another scope ("from November"),
+            # but never promotes a yardstick ("compared with October") into the subject.
+            governs = _governing_value(text, inside, span) in locked
+            if pieces[index][2] and governs:
+                continue
+            return governs
+    return _governing_value(text, primary, span) in locked
+
+
+def _same_reporting_scope(
+    locked_text: str,
+    passage: str,
+    *,
+    fallback_locked_text: str = "",
+    matched_num_span: tuple[int, int] | None = None,
+    passage_is_normalized: bool = False,
+    is_quote_claim: bool = False,
+) -> bool:
+    """False when ``passage`` clearly reports on another period or population than the locked claim.
+
+    Months, quarters, and years are compared separately: a conflict needs both sides to name that kind of
+    period and to share none. A passage that is silent on a kind of period stays comparable. A passage
+    naming both a locked and another period or exclusive population is judged by the one governing the
+    compared number, unless revision wording ties that number to the locked period.
+
+    ``fallback_locked_text`` (e.g. the locked ``source_quote``) supplies period dimensions absent from
+    ``locked_text`` without overriding periods already named by the locked claim's own clause.
+    ``matched_num_span`` is that number's ``extract_numbers`` span in ``passage``. Without it, the first
+    main-clause number stands in.
+    """
+    locked_norm = _normalize_quotes(locked_text)
+    fallback_norm = _normalize_quotes(fallback_locked_text) if fallback_locked_text else ""
+    locked_pieces = _scope_pieces(locked_norm)
+    raw_text = passage if passage_is_normalized else _normalize_quotes(passage)
+    # Mask inline subject-modifier forecast comparisons ("published alongside the earlier September forecast
+    # was corrected") while leaving trailing comparative forecast phrases intact.
+    text = _strip_prepositional_forecasts(raw_text, require_following_verb=True)
+    pieces = _scope_pieces(text)
+    span = matched_num_span
+    if span is None:
+        span = next((n.span for n in extract_numbers(text) if not pieces[_piece_at(pieces, n.span[0])][2]), None)
+
+    for find in (_month_mentions, _quarter_mentions, _year_mentions):
+        locked_mentions = find(locked_norm)
+        primary_locked = [m for m in locked_mentions if not locked_pieces[_piece_at(locked_pieces, m[1])][2]]
+        locked = {value for value, _start, _end in (primary_locked or locked_mentions)}
+        if not locked and fallback_norm:
+            fb_pieces = _scope_pieces(fallback_norm)
+            fb_mentions = find(fallback_norm)
+            fb_primary = [m for m in fb_mentions if not fb_pieces[_piece_at(fb_pieces, m[1])][2]]
+            locked = {value for value, _start, _end in (fb_primary or fb_mentions)}
+        mentions = find(text)
+        found = {value for value, _start, _end in mentions}
+        if not locked or not found:
+            continue
+        if locked.isdisjoint(found):
+            return False
+        primary_mentions = [m for m in mentions if not pieces[_piece_at(pieces, m[1])][2]]
+        if not any(m[0] in locked for m in primary_mentions):
+            return False
+        if span is not None:
+            own_clause = pieces[_piece_at(pieces, span[0])][3]
+
+            def _in_yardstick_run(pos: int) -> bool:
+                idx = _piece_at(pieces, pos)
+                if not pieces[idx][2]:
+                    return False
+                # Walk back across contiguous comparative pieces in the same clause so nested connectors
+                # ("compared with figures from October") still see their enclosing yardstick opener.
+                while idx >= 0 and pieces[idx][3] == own_clause and pieces[idx][2]:
+                    if _EXPLICIT_YARDSTICK_RE.match(text, pieces[idx][0]):
+                        return True
+                    idx -= 1
+                return False
+
+            own_clause_locked = [
+                m for m in mentions
+                if m[0] in locked and pieces[_piece_at(pieces, m[1])][3] == own_clause
+            ]
+            if own_clause_locked and all(_in_yardstick_run(m[1]) for m in own_clause_locked):
+                return False
+        if (
+            found - locked
+            and not (span is not None and _revision_targets_locked(text, pieces, mentions, locked, span[0]))
+            and not _locked_scope_governs(text, pieces, mentions, locked, span)
+        ):
+            return False
+    locked_words = {value for value, _start, _end in _word_mentions(locked_norm)}
+    fallback_words = {value for value, _start, _end in _word_mentions(fallback_norm)} if fallback_norm else set()
+    passage_mentions = _word_mentions(text)
+    passage_words = {value for value, _start, _end in passage_mentions}
+    for first, second in _EXCLUSIVE_POPULATIONS:
+        for ours, other in ((first, second), (second, first)):
+            in_locked = ours in locked_words and other not in locked_words
+            in_fallback = (
+                ours not in locked_words
+                and other not in locked_words
+                and ours in fallback_words
+                and other not in fallback_words
+            )
+            if not (in_locked or in_fallback) or other not in passage_words:
+                continue
+            if ours not in passage_words:
+                return False
+            named = [m for m in passage_mentions if m[0] in (ours, other)]
+            if not _locked_scope_governs(text, pieces, named, {ours}, span):
+                return False
+    locked_code_mentions = _short_code_mentions(locked_norm)
+    primary_locked_codes = [m for m in locked_code_mentions if not locked_pieces[_piece_at(locked_pieces, m[1])][2]]
+    locked_codes = {value for value, _start, _end in (primary_locked_codes or locked_code_mentions)}
+    if not locked_codes and fallback_norm:
+        fb_pieces = _scope_pieces(fallback_norm)
+        fb_code_mentions = _short_code_mentions(fallback_norm)
+        fb_primary_codes = [m for m in fb_code_mentions if not fb_pieces[_piece_at(fb_pieces, m[1])][2]]
+        locked_codes = {value for value, _start, _end in (fb_primary_codes or fb_code_mentions)}
+    if locked_codes:
+        code_mentions = _short_code_mentions(text)
+        primary_code_mentions = [m for m in code_mentions if not pieces[_piece_at(pieces, m[1])][2]]
+        primary_codes = {m[0] for m in primary_code_mentions}
+        all_codes = {m[0] for m in code_mentions}
+        if is_quote_claim or span is None:
+            if primary_codes != locked_codes:
+                return False
+        else:
+            if (locked_codes - primary_codes) & all_codes:
+                return False
+            if (locked_codes - primary_codes) and (primary_codes - locked_codes):
+                return False
+            if (primary_codes - locked_codes) and not _locked_scope_governs(
+                text, pieces, code_mentions, locked_codes, span
+            ):
+                return False
+    return True
 
 
 def run_recheck(
@@ -3179,10 +4072,17 @@ def run_recheck(
     correction_html_path: Path | None = None,
     expect_seal: str = "",
     killswitch: KillSwitch | None = None,
+    frame: str = "editorial",
 ) -> dict[str, Any]:
-    """Tier 3: Fail-closed recheck of ``draft.claims.lock`` against ``new_filings_dir``."""
+    """Tier 3: Fail-closed recheck of ``draft.claims.lock`` against a filings directory or single file.
+
+    ``stale_claims`` stays the fail-closed list of every claim not positively HELD. It is split into
+    ``contradicted_claims`` (``CONTRADICTED_STATUSES``) and ``unverifiable_claims`` (everything else).
+    """
     if killswitch is not None:
         killswitch.assert_alive("redline-recheck", "start")
+    if frame not in CORRECTION_FRAMES:
+        raise ValueError(f"Unknown correction frame {frame!r}; expected one of {sorted(CORRECTION_FRAMES)}")
 
     raw_lock_p = Path(lock_path)
     if ".." in raw_lock_p.parts or raw_lock_p.is_symlink():
@@ -3193,9 +4093,12 @@ def run_recheck(
 
     safe_corr_html: Path | None = None
     if correction_html_path is not None:
+        corr_inputs = (resolved_lock,)
+        if Path(new_filings_dir).is_file():
+            corr_inputs = (resolved_lock, Path(new_filings_dir))
         safe_corr_html = _assert_safe_output_path(
             correction_html_path,
-            forbidden_inputs=(resolved_lock,),
+            forbidden_inputs=corr_inputs,
             forbidden_dirs=(new_filings_dir,),
         )
 
@@ -3228,6 +4131,17 @@ def run_recheck(
     held_count = 0
 
     claims_list = lock_data.get("claims", [])
+    claim_occ_totals: dict[tuple[int, str, str, str], int] = {}
+    for c in claims_list:
+        if str(c.get("claim_type", "")) == "numeric":
+            ck = (
+                int(c.get("line_no", 0)),
+                str(c.get("sentence_sha256", "")),
+                str(c.get("signed_value", "")),
+                str(c.get("unit", "")),
+            )
+            claim_occ_totals[ck] = claim_occ_totals.get(ck, 0) + 1
+    claim_occ_seen: dict[tuple[int, str, str, str], int] = {}
     if not claims_list:
         empty_rec = {
             "claim_id": "C000",
@@ -3259,6 +4173,7 @@ def run_recheck(
         new_src_id = ""
         new_src_sha = ""
         new_line = 0
+        locked_scope = f"{claim['sentence']}\n{claim.get('source_quote', '')}"
 
         if (old_rel and old_rel in quarantined_rels) or (old_sha and old_sha in quarantined_shas):
             status = "SOURCE_QUARANTINED"
@@ -3278,7 +4193,79 @@ def run_recheck(
                     old_unit = str(claim["unit"])
                     old_sign = int(claim["sign"])
                     q_ctx_set = _non_digit_context_tokens(query_tokens)
-                    locked_src_q_toks = _quote_tokens(str(claim.get("source_quote", "")))
+                    locked_src_q = str(claim.get("source_quote", ""))
+                    locked_src_q_toks = _quote_tokens(locked_src_q)
+
+                    occ_key = (
+                        int(claim.get("line_no", 0)),
+                        str(claim.get("sentence_sha256", "")),
+                        str(claim.get("signed_value", "")),
+                        old_unit,
+                    )
+                    occ_idx = claim_occ_seen.get(occ_key, 0)
+                    claim_occ_seen[occ_key] = occ_idx + 1
+                    locked_sent_norm = _normalize_quotes(str(claim.get("sentence") or ""))
+                    locked_nums = extract_numbers(locked_sent_norm)
+                    matching_locked = [
+                        sn.span[0] for sn in locked_nums if sn.value == old_val and sn.unit == old_unit
+                    ]
+                    if len(matching_locked) > 1 and claim_occ_totals.get(occ_key, 0) == 1:
+                        sq_norm = _normalize_quotes(locked_src_q)
+                        sq_nums = extract_numbers(sq_norm)
+                        sq_pos = next(
+                            (sn.span[0] for sn in sq_nums if sn.value == old_val and sn.unit == old_unit),
+                            len(sq_norm),
+                        )
+                        sq_is_fc = bool(
+                            _FORECAST_TERM_RE.search(
+                                _strip_prepositional_forecasts(_extract_subject_subclause(sq_norm, sq_pos))
+                            )
+                        )
+                        locked_pos = next(
+                            (
+                                pos
+                                for pos in matching_locked
+                                if bool(
+                                    _FORECAST_TERM_RE.search(
+                                        _strip_prepositional_forecasts(
+                                            _extract_subject_subclause(locked_sent_norm, pos)
+                                        )
+                                    )
+                                )
+                                == sq_is_fc
+                            ),
+                            matching_locked[0],
+                        )
+                    elif matching_locked:
+                        locked_pos = matching_locked[min(occ_idx, len(matching_locked) - 1)]
+                    else:
+                        locked_pos = locked_nums[0].span[0] if locked_nums else len(locked_sent_norm)
+                    locked_claim_clause = (
+                        _extract_claim_clause(locked_sent_norm, locked_pos) if locked_sent_norm else ""
+                    )
+                    locked_subject = (
+                        _extract_subject_subclause(locked_sent_norm, locked_pos) if locked_sent_norm else ""
+                    )
+                    locked_is_forecast = bool(
+                        _FORECAST_TERM_RE.search(_strip_prepositional_forecasts(locked_subject))
+                    )
+                    # Scope reporting period and series words to this claim's own clause first, falling back
+                    # to source_quote only for absent period dimensions or when source_quote shares scope.
+                    locked_scope_primary = locked_claim_clause or locked_sent_norm
+                    locked_scope_fallback = locked_src_q
+                    locked_scope_words = _all_normalized_words(locked_scope_primary)
+                    if locked_src_q and _same_reporting_scope(locked_scope_primary, locked_src_q):
+                        locked_scope_words |= _all_normalized_words(_normalize_quotes(locked_src_q))
+
+                    def _is_forecast_mismatch(src_text: str, pos: int) -> bool:
+                        sub = _extract_subject_subclause(src_text, pos)
+                        cand_is_forecast = bool(
+                            _FORECAST_TERM_RE.search(
+                                _strip_prepositional_forecasts(sub, require_following_verb=True)
+                            )
+                        )
+                        return cand_is_forecast != locked_is_forecast
+
                     found_verbatim_exact: tuple[VerifiedQuote, str] | None = None
                     found_exact: tuple[VerifiedQuote, str] | None = None
                     found_rev_conflict: tuple[str, str, VerifiedQuote] | None = None
@@ -3291,18 +4278,76 @@ def run_recheck(
                         shared = _non_digit_context_tokens(q_ctx_set & set(docs_tokens[idx]))
                         if len(shared) < 2:
                             continue
+                        # Another period's figure can neither confirm nor contradict this claim, so scope
+                        # is judged number by number. extract_numbers(vq.text) returns spans in vq_norm directly.
+                        vq_norm = _normalize_quotes(vq.text)
+                        passage_nums = extract_numbers(vq.text)
+                        in_scope = {
+                            span
+                            for span in ([sn.span for sn in passage_nums] or [None])
+                            if _same_reporting_scope(
+                                locked_scope_primary,
+                                vq_norm,
+                                fallback_locked_text=locked_scope_fallback,
+                                matched_num_span=span,
+                                passage_is_normalized=True,
+                            )
+                        }
+                        if not in_scope:
+                            continue
                         is_verbatim_locked = bool(
                             locked_src_q_toks and _is_contiguous_subseq(locked_src_q_toks, _quote_tokens(vq.text))
                         )
-                        rev_text = _strip_stat_method_phrases(_normalize_quotes(vq.text))
-                        has_rev_cue = bool(_ANY_REVISION_CUE_RE.search(rev_text))
+                        rev_text, rev_pairs = _extract_revision_targets_with_spans(vq.text, old_unit)
+                        vq_pieces = _scope_pieces(vq_norm)
+                        rev_pieces = _scope_pieces(rev_text)
+                        in_scope_rev_clauses = {
+                            rev_pieces[_piece_at(rev_pieces, m.start())][3]
+                            for m in _ANY_REVISION_CUE_RE.finditer(rev_text)
+                            if _same_reporting_scope(
+                                locked_scope_primary,
+                                rev_text,
+                                fallback_locked_text=locked_scope_fallback,
+                                matched_num_span=m.span(),
+                                passage_is_normalized=True,
+                            )
+                            and not _is_forecast_mismatch(rev_text, m.start())
+                            and not _is_negated_or_hypothetical(rev_text, m.start())
+                            and _same_subject_series(locked_scope_words, rev_text, m.start())
+                        }
+                        has_rev_cue = bool(in_scope_rev_clauses)
 
                         # 1) Check explicit revision ("revised from -23,000 to +21,000" / "revised up to +21,000 from -23,000").
-                        rev_pairs = _extract_revision_targets(vq.text, old_unit)
                         confirmed_as_new_target = False
                         rev_mentions_old = False
                         if rev_pairs:
-                            for rev_old, rev_new in rev_pairs:
+                            for rev_old, rev_new, match_span, rev_new_span in rev_pairs:
+                                # Reject matches whose cue and target sit across a clause boundary (while/whereas/;).
+                                if _SCOPE_CLAUSE_SPLIT_RE.search(rev_text[match_span[0]:match_span[1]]):
+                                    continue
+                                if _is_forecast_mismatch(rev_text, match_span[0]):
+                                    continue
+                                if _is_negated_or_hypothetical(rev_text, match_span[0]):
+                                    continue
+                                if not _same_subject_series(locked_scope_words, rev_text, match_span[0]):
+                                    continue
+                                cue_span = (match_span[0], min(match_span[0] + 1, match_span[1]))
+                                if not _same_reporting_scope(
+                                    locked_scope_primary,
+                                    rev_text,
+                                    fallback_locked_text=locked_scope_fallback,
+                                    matched_num_span=cue_span,
+                                    passage_is_normalized=True,
+                                ):
+                                    continue
+                                if not _same_reporting_scope(
+                                    locked_scope_primary,
+                                    rev_text,
+                                    fallback_locked_text=locked_scope_fallback,
+                                    matched_num_span=rev_new_span,
+                                    passage_is_normalized=True,
+                                ):
+                                    continue
                                 if rev_new == old_val:
                                     confirmed_as_new_target = True
                                     rev_mentions_old = True
@@ -3328,12 +4373,50 @@ def run_recheck(
                             if found_rev_conflict is not None:
                                 break
 
-                        src_nums = [sn for sn in extract_numbers(vq.text) if sn.unit == old_unit]
+                        src_nums = [
+                            sn for sn in passage_nums
+                            if sn.unit == old_unit
+                            and sn.span in in_scope
+                            and not _is_forecast_mismatch(vq_norm, sn.span[0])
+                            and not _is_negated_or_hypothetical(vq_norm, sn.span[0])
+                            and _same_subject_series(locked_scope_words, vq_norm, sn.span[0])
+                        ]
                         if not src_nums:
                             continue
-                        # 2) Fail closed on ANY revision cue + old_val + different same-unit value unless proven new target.
+                        # 2) Check explicit in-scope single-target revisions ("corrected to -5,000") first so a
+                        # forecast number in the same or another clause never masks an explicit correction target.
+                        explicit_rev_targets = [
+                            sn for sn in src_nums
+                            if sn.value != old_val
+                            and vq_pieces[_piece_at(vq_pieces, sn.span[0])][3] in in_scope_rev_clauses
+                            and _EXPLICIT_REV_TO_RE.search(vq_norm[: sn.span[0]])
+                        ]
+                        if explicit_rev_targets and not confirmed_as_new_target:
+                            cand = explicit_rev_targets[0]
+                            if old_sign != 0 and cand.sign != 0 and cand.sign != old_sign:
+                                found_rev_conflict = (
+                                    "SIGN_FLIP",
+                                    f"Sign flipped across zero: {old_val:f} -> {cand.value:f} ({old_unit}).",
+                                    vq,
+                                )
+                                break
+                            if _relative_delta(old_val, cand.value) >= Decimal("0.005"):
+                                found_rev_conflict = (
+                                    "MAGNITUDE_DRIFT",
+                                    f"Magnitude drifted: {old_val:f} -> {cand.value:f} ({old_unit}, delta {(cand.value - old_val):+f}).",
+                                    vq,
+                                )
+                                break
+
+                        # 3) Fail closed on ANY in-clause revision cue + old_val + different same-unit value
+                        # unless proven new target (never joining a revision cue in one clause with numbers in another).
                         has_old = any(sn.value == old_val for sn in src_nums)
-                        other_vals = [sn for sn in src_nums if sn.value != old_val]
+                        old_clauses = {vq_pieces[_piece_at(vq_pieces, sn.span[0])][3] for sn in src_nums if sn.value == old_val}
+                        other_vals = [
+                            sn for sn in src_nums
+                            if sn.value != old_val
+                            and vq_pieces[_piece_at(vq_pieces, sn.span[0])][3] in (old_clauses & in_scope_rev_clauses)
+                        ]
                         if has_rev_cue and has_old and other_vals and not confirmed_as_new_target:
                             cand = other_vals[0]
                             if old_sign != 0 and cand.sign != 0 and cand.sign != old_sign:
@@ -3356,12 +4439,34 @@ def run_recheck(
                             elif found_exact is None:
                                 found_exact = (vq, "Claim remains consistent with the latest filing.")
                         else:
-                            cand = min(src_nums, key=lambda sn: abs(sn.value - old_val))
+                            rev_cands = [
+                                sn for sn in src_nums
+                                if vq_pieces[_piece_at(vq_pieces, sn.span[0])][3] in in_scope_rev_clauses
+                            ]
+                            cand = min(rev_cands or src_nums, key=lambda sn: abs(sn.value - old_val))
+                            cand_clause = vq_pieces[_piece_at(vq_pieces, cand.span[0])][3]
                             # P2-1 / R4 P2-3: Unrelated sibling revision pair does not override verbatim locked row,
-                            # UNLESS a separate residual revision cue (e.g. "Correction:") remains outside the pair!
-                            residual = _REVISION_TO_FROM_RE.sub(" ", _REVISION_FROM_TO_RE.sub(" ", rev_text))
-                            is_relevant_rev = has_rev_cue and (
-                                not rev_pairs or rev_mentions_old or bool(_ANY_REVISION_CUE_RE.search(residual))
+                            # UNLESS a separate same-clause in-scope residual revision cue remains outside it.
+                            residual = _REVISION_TO_FROM_RE.sub(
+                                lambda m: " " * len(m.group(0)),
+                                _REVISION_FROM_TO_RE.sub(lambda m: " " * len(m.group(0)), rev_text),
+                            )
+                            has_residual_rev = any(
+                                rev_pieces[_piece_at(rev_pieces, m.start())][3] == cand_clause
+                                and _same_reporting_scope(
+                                    locked_scope_primary,
+                                    rev_text,
+                                    fallback_locked_text=locked_scope_fallback,
+                                    matched_num_span=m.span(),
+                                    passage_is_normalized=True,
+                                )
+                                and not _is_forecast_mismatch(rev_text, m.start())
+                                and not _is_negated_or_hypothetical(rev_text, m.start())
+                                and _same_subject_series(locked_scope_words, rev_text, m.start())
+                                for m in _ANY_REVISION_CUE_RE.finditer(residual)
+                            )
+                            is_relevant_rev = (cand_clause in in_scope_rev_clauses) and (
+                                not rev_pairs or rev_mentions_old or has_residual_rev
                             )
                             if old_sign != 0 and cand.sign != 0 and cand.sign != old_sign:
                                 if is_relevant_rev:
@@ -3411,7 +4516,13 @@ def run_recheck(
                         detail = "Claim unsupported in eligible filings and >=1 filing was quarantined by guardrail."
 
             elif claim_type == "quote":
-                q_status, _, vq, _ = _match_quote_against_sources(claim["sentence"], eligible_sources)
+                q_status, _, vq, _ = _match_quote_against_sources(
+                    claim["sentence"],
+                    eligible_sources,
+                    drift_candidate=lambda passage: _same_reporting_scope(
+                        locked_scope, passage, is_quote_claim=True
+                    ),
+                )
                 if q_status == "QUOTE_VERIFIED" and vq is not None:
                     status = "HELD"
                     detail = "Locked quote remains verbatim in the latest filing."
@@ -3447,6 +4558,8 @@ def run_recheck(
         else:
             stale_claims.append(rec)
 
+    contradicted_claims = [r for r in stale_claims if r["status"] in CONTRADICTED_STATUSES]
+    unverifiable_claims = [r for r in stale_claims if r["status"] not in CONTRADICTED_STATUSES]
     report: dict[str, Any] = {
         "ok": len(stale_claims) == 0,
         "stale": len(stale_claims) > 0,
@@ -3462,10 +4575,14 @@ def run_recheck(
         "status_counts": dict(Counter(r["status"] for r in results)),
         "claims": results,
         "stale_claims": stale_claims,
+        "contradicted_count": len(contradicted_claims),
+        "contradicted_claims": contradicted_claims,
+        "unverifiable_count": len(unverifiable_claims),
+        "unverifiable_claims": unverifiable_claims,
         "correction_html_path": "",
     }
     if safe_corr_html is not None:
-        html_doc = render_correction_box_html(report)
+        html_doc = render_correction_box_html(report, frame=frame)
         atomic_write(safe_corr_html, html_doc.encode("utf-8"))
         report["correction_html_path"] = str(safe_corr_html)
     return report

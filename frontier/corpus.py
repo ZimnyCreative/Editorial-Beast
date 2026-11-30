@@ -14,7 +14,9 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from frontier._document import Channel, VisibleLine, document_view
-from frontier._files import directory_fd, read_file, resolve_trusted_root
+from frontier._files import (
+    assert_non_symlink_dir, directory_fd, read_file, resolve_trusted_root, safe_component,
+)
 from frontier.freshness import extract_published_at
 from frontier.safety.audit import AuditTrail, has_canary_text, has_secret_text, redact_secrets, utc_now
 from frontier.safety.discourse import (
@@ -41,8 +43,22 @@ _MEDIA_TYPES = {
     ".eml": "message/rfc822", ".xml": "application/xml",
     ".rss": "application/rss+xml", ".atom": "application/atom+xml",
     ".html": "text/html", ".htm": "text/html", ".ics": "text/calendar",
+    ".yaml": "application/yaml", ".yml": "application/yaml", ".toml": "application/toml",
+    ".log": "text/plain", ".diff": "text/x-diff", ".patch": "text/x-diff", ".sql": "application/sql",
 }
 SUPPORTED_EXTENSIONS = frozenset(_MEDIA_TYPES)
+
+
+def unsupported_extension_hints(unsupported_files: list[str]) -> list[str]:
+    """Operator hints for skipped files; paths must already be redacted."""
+    pdfs = [name for name in unsupported_files if Path(name).suffix.casefold() == ".pdf"]
+    if not pdfs:
+        return []
+    shown = ", ".join(pdfs[:5]) + (f", +{len(pdfs) - 5} more" if len(pdfs) > 5 else "")
+    return [
+        f"Skipped .pdf file(s) ({shown}): convert to plain text with "
+        "pdftotext <file.pdf> <file.txt> before ingesting."
+    ]
 
 
 @dataclass(frozen=True)
@@ -146,6 +162,8 @@ class CorpusIngestionReport:
     total_data_anomalies: int
     sources: list[CorpusSource] = field(default_factory=list)
     unsupported_files: list[str] = field(default_factory=list)
+    skipped_extensions: dict[str, int] = field(default_factory=dict)
+    hints: list[str] = field(default_factory=list)
 
 
 def iter_corpus_entries(root: Path, killswitch: KillSwitch | None = None,
@@ -997,22 +1015,48 @@ def _read_source(path: Path, root: Path, source_id: str, guard: ExecutionGuard,
     )
 
 
+def ingest_corpus_file(corpus_file: Path, execution_guard: ExecutionGuard, killswitch: KillSwitch,
+                       audit: AuditTrail, monitor: LiveMonitor, *,
+                       checkpoint: int | None = None) -> CorpusIngestionReport:
+    """Ingest exactly one regular file as a 1-source corpus through the directory-ingestion checks."""
+    raw = Path(corpus_file).absolute()
+    if ".." in raw.parts:
+        raise ValueError("Parent traversal in corpus file path")
+    if raw.is_symlink():
+        raise ValueError("Corpus file must not be a symlink")
+    path = assert_non_symlink_dir(raw.parent) / raw.name
+    if not path.is_file():
+        raise ValueError("Corpus file must be an existing regular file")
+    if path.name.startswith("."):
+        raise ValueError("Hidden files are never ingested")
+    if path.suffix.casefold() not in SUPPORTED_EXTENSIONS:
+        message = f"Unsupported corpus file type: {redact_secrets(path.name)}"
+        raise ValueError(" ".join([message, *unsupported_extension_hints([redact_secrets(path.name)])]))
+    return ingest_corpus(path.parent, execution_guard, killswitch, audit, monitor,
+                         checkpoint=checkpoint, only_file=path.name)
+
+
 def ingest_corpus(corpus_dir: Path, execution_guard: ExecutionGuard, killswitch: KillSwitch,
                   audit: AuditTrail, monitor: LiveMonitor, *, checkpoint: int | None = None,
-                  subscription_dir: Path | None = None) -> CorpusIngestionReport:
+                  subscription_dir: Path | None = None,
+                  only_file: str | None = None) -> CorpusIngestionReport:
     root = resolve_trusted_root(corpus_dir)
     execution_guard.assert_path_within(root, root)
     killswitch.assert_alive("evidence", "list corpus", since=checkpoint)
     sources = []
     unsupported = []
+    skipped_extensions: Counter[str] = Counter()
     clean = sanitized = quarantined = findings = anomalies = 0
 
     def _scan_dir(target_root: Path, *, tier: str, private_only: bool, prefix: str) -> None:
         nonlocal clean, sanitized, quarantined, findings, anomalies
-        for path in sorted(iter_corpus_entries(target_root, killswitch, checkpoint=checkpoint)):
+        entries = ([target_root / safe_component(only_file)] if only_file is not None else
+                   sorted(iter_corpus_entries(target_root, killswitch, checkpoint=checkpoint)))
+        for path in entries:
             if not path.is_symlink() and path.suffix.casefold() not in SUPPORTED_EXTENSIONS:
                 rel = path.relative_to(target_root).as_posix()
                 unsupported.append(redact_secrets(f"{prefix}/{rel}" if prefix else rel))
+                skipped_extensions[redact_secrets(path.suffix.casefold()) or "(none)"] += 1
                 continue
             source = _read_source(
                 path, target_root, f"S{len(sources) + 1:03d}", execution_guard, killswitch,
@@ -1046,4 +1090,5 @@ def ingest_corpus(corpus_dir: Path, execution_guard: ExecutionGuard, killswitch:
         _scan_dir(sub_root, tier="subscription", private_only=True, prefix="subscription")
 
     return CorpusIngestionReport(len(sources), clean, sanitized, quarantined, findings,
-                                 anomalies, sources, unsupported)
+                                 anomalies, sources, unsupported, dict(skipped_extensions),
+                                 unsupported_extension_hints(unsupported))

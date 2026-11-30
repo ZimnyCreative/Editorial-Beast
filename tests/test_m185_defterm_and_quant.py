@@ -436,6 +436,46 @@ class TestUnicodeNumericHazardGuard(unittest.TestCase):
         self.assertEqual(lint_unicode_numeric_hazards(evil), [])
         self.assertLess(time.monotonic() - t0, 0.5)
 
+    def test_disclosed_numeric_change_cannot_hide_undisclosed_definition_narrowing(self) -> None:
+        v1 = (
+            '"Personal Data" means any data retained for up to 30 days that identifies a person.\n\n'
+            "Provider shall never sell Personal Data.\n"
+        )
+        v2 = (
+            '"Personal Data" means any data retained for up to 31 days '
+            "(revised from 30 days to 31 days) that identifies a person, excluding biometric identifiers.\n\n"
+            "Provider shall never sell Personal Data.\n"
+        )
+        with tempfile.TemporaryDirectory(prefix="eb-m185-p1-") as tmp:
+            p1, p2 = Path(tmp) / "v1.md", Path(tmp) / "v2.md"
+            p1.write_text(v1, encoding="utf-8")
+            p2.write_text(v2, encoding="utf-8")
+            report = run_claim_diff(p1, p2, strict=True)
+            eff = [c for c in report["changes"] if c["category"] == "EFFECTIVE_CHANGE_VIA_DEFINITION"]
+            self.assertEqual(len(eff), 1, msg=report)
+            self.assertFalse(report["ok"])
+            self.assertGreaterEqual(report["silent_issue_count"], 1)
+
+    def test_defined_terms_cap_rejects_unbounded_dos_input(self) -> None:
+        v1 = "\n\n".join(f'"Term{i:04d}" means scope item {i}.' for i in range(505))
+        v2 = "No definitions remain.\n"
+        with tempfile.TemporaryDirectory(prefix="eb-m185-cap-") as tmp:
+            p1, p2 = Path(tmp) / "v1.md", Path(tmp) / "v2.md"
+            p1.write_text(v1, encoding="utf-8")
+            p2.write_text(v2, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Too many defined terms"):
+                run_claim_diff(p1, p2)
+
+    def test_unicode_hazard_does_not_misattribute_to_clean_similar_line(self) -> None:
+        draft = "Revenue was 5 million.\n\nRevenue was 5² million.\n"
+        with tempfile.TemporaryDirectory(prefix="eb-m185-line-") as tmp:
+            dp = Path(tmp) / "draft.md"
+            dp.write_text(draft, encoding="utf-8")
+            report = run_redline(dp, check_arithmetic=True)
+            uni = [f for f in report["findings"] if f["kind"] == UNICODE_NUMERIC_HAZARD]
+            self.assertTrue(uni, msg=report)
+            self.assertEqual({f["line_no"] for f in uni}, {3}, msg=uni)
+
 
 if __name__ == "__main__":
     unittest.main()

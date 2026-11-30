@@ -198,6 +198,7 @@ _DEF_NARROWING_CUE_RE = re.compile(
 )
 _DEF_TOKEN_RUN_RE = re.compile(r"[a-z0-9.'%/-]+")
 _DEF_MULTI_SEP_RE = re.compile(r"[.'%/-]{2,}")
+_MAX_DEFINED_TERMS = 500
 
 
 @dataclass(frozen=True)
@@ -262,6 +263,10 @@ def _extract_defined_terms(clauses: list[Clause]) -> dict[str, DefinedTerm]:
                 definition_text=body,
                 clause_text=clause.text,
             )
+            if len(terms) > _MAX_DEFINED_TERMS:
+                raise ValueError(
+                    f"Too many defined terms (>{_MAX_DEFINED_TERMS}); refusing unbounded propagation."
+                )
     return terms
 
 
@@ -274,6 +279,40 @@ def _canonical_def_tokens(text: str) -> tuple[str, ...]:
             if tok:
                 tokens.append(tok)
     return tuple(tokens)
+
+
+def _definition_only_disclosed_numeric_revision(def1_text: str, def2_text: str) -> bool:
+    """Return True only when v2's definition differs from v1 strictly by disclosed numeric revision(s)."""
+    norm2 = _normalize_quotes(def2_text)
+    pairs: list[tuple[str, str]] = []
+    stripped = norm2
+    for pat in (_EXPLICIT_REVISION_FROM_RE, _EXPLICIT_REVISION_TO_FROM_RE):
+        for m in pat.finditer(norm2):
+            pairs.append((m.group("old").strip(), m.group("new").strip()))
+        stripped = pat.sub(" ", stripped)
+    if not pairs:
+        return False
+    reverted = re.sub(r"\(\s*\)", " ", stripped)
+    for old_raw, new_raw in pairs:
+        if new_raw:
+            reverted = re.sub(
+                rf"(?<![A-Za-z0-9_.]){re.escape(new_raw)}(?![A-Za-z0-9_.])",
+                old_raw,
+                reverted,
+                count=1,
+            )
+    return _canonical_def_tokens(def1_text) == _canonical_def_tokens(reverted)
+
+
+def _clause_references_term_precompiled(
+    norm_text: str,
+    term_re: re.Pattern[str],
+    longer_res: tuple[re.Pattern[str], ...],
+) -> bool:
+    probe = norm_text
+    for longer_re in longer_res:
+        probe = longer_re.sub(" ", probe)
+    return bool(term_re.search(probe))
 
 
 def _clause_references_term(text: str, term: str, longer_terms: tuple[str, ...]) -> bool:
@@ -863,6 +902,7 @@ def _run_claim_diff_ingested(
     record_lessons: bool = False,
     run_id: str = "",
     escalation_threshold: int = 2,
+    killswitch: KillSwitch | None = None,
 ) -> dict[str, Any]:
     v1_clauses = _extract_clauses(v1_text, "DIFF_BEFORE")
     if not v1_clauses:
@@ -1091,7 +1131,11 @@ def _run_claim_diff_ingested(
         if new_disclosure:
             continue
         silent_flags = sorted((v1_cats | v2_cats) & {"SILENT_WALKBACK", "MAGNITUDE_SHIFT", "DROPPED_COMMITMENT"})
-        disclosed_only = bool((v1_cats | v2_cats) & {"DISCLOSED_CORRECTION"}) and not silent_flags
+        disclosed_only = (
+            bool((v1_cats | v2_cats) & {"DISCLOSED_CORRECTION"})
+            and not silent_flags
+            and _definition_only_disclosed_numeric_revision(def1.definition_text, def2.definition_text)
+        )
         tokens_changed = _canonical_def_tokens(def1.definition_text) != _canonical_def_tokens(def2.definition_text)
         if silent_flags or (tokens_changed and not disclosed_only):
             change_reasons: list[str] = list(silent_flags)
@@ -1101,8 +1145,19 @@ def _run_claim_diff_ingested(
                 change_reasons.append("definition_altered")
             changed_defs[term] = (def1, def2, change_reasons)
 
+    term_res: dict[str, re.Pattern[str]] = {
+        t: re.compile(rf"(?<![A-Za-z0-9_]){re.escape(t)}(?![A-Za-z0-9_])") for t in tracked_terms
+    }
+    norm_c2_cache: dict[int, str] = {}
+    for _c1, c2, _score in pairs:
+        if c2 is not None and c2.index not in norm_c2_cache:
+            norm_c2_cache[c2.index] = _normalize_quotes(c2.text).replace("**", "").replace("__", "").replace("`", "")
+
     for term, (def1, def2, change_reasons) in changed_defs.items():
-        longer_terms = tuple(other for other in tracked_terms if other != term and term in other)
+        if killswitch is not None:
+            killswitch.assert_alive("diff", "defined_term_propagation")
+        term_re = term_res[term]
+        longer_res = tuple(term_res[other] for other in tracked_terms if other != term and term in other)
         for c1, c2, _score in pairs:
             if c2 is None:
                 continue
@@ -1110,7 +1165,7 @@ def _run_claim_diff_ingested(
                 continue
             if c2.has_explicit_disclosure_prefix and not c1.has_explicit_disclosure_prefix:
                 continue
-            if not _clause_references_term(c2.text, term, longer_terms):
+            if not _clause_references_term_precompiled(norm_c2_cache[c2.index], term_re, longer_res):
                 continue
             is_unchanged = _normalize_quotes(c1.text).casefold() == _normalize_quotes(c2.text).casefold()
             if not is_unchanged and c2.index in flagged_v2_cats:
@@ -1276,6 +1331,7 @@ def run_claim_diff(
         record_lessons=record_lessons,
         run_id=run_id,
         escalation_threshold=escalation_threshold,
+        killswitch=killswitch,
     )
 
 
@@ -1463,6 +1519,7 @@ def run_git_claim_diff(
             record_lessons=record_lessons,
             run_id=run_id or default_run_id,
             escalation_threshold=escalation_threshold,
+            killswitch=killswitch,
         )
     report.update(
         {"git_range": git_range, "before_rev": before_rev, "after_rev": after_rev, "rel_file": safe_rel}

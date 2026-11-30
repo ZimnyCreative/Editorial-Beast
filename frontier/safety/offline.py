@@ -44,6 +44,8 @@ _TRUTHY_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
 _STATE_LOCK = threading.Lock()
 _HOOK_INSTALLED = False
 _ALLOW_LOOPBACK = False
+_VERIFY_EVENT = "frontier.offline.verify"
+_VERIFY_SENTINEL = object()
 
 
 class OfflineNetworkBlockedError(RuntimeError):
@@ -140,6 +142,10 @@ def _is_unix_socket(sock: Any) -> bool:
 
 def _offline_audit_hook(event: str, args: tuple[Any, ...]) -> None:
     """Fail-closed ``sys.addaudithook`` callback blocking outbound sockets, DNS, and HTTP."""
+    if event == _VERIFY_EVENT:
+        if args and isinstance(args[0], list):
+            args[0].append(_VERIFY_SENTINEL)
+        return
     allow_loopback = _ALLOW_LOOPBACK
 
     if event in _SOCKET_ADDR_EVENTS:
@@ -208,6 +214,12 @@ def install_offline_audit_hook(*, allow_loopback: bool = False) -> None:
         if not _HOOK_INSTALLED:
             _ALLOW_LOOPBACK = bool(allow_loopback)
             sys.addaudithook(_offline_audit_hook)
+            probe: list[object] = []
+            sys.audit(_VERIFY_EVENT, probe)
+            if _VERIFY_SENTINEL not in probe:
+                raise OfflineNetworkBlockedError(
+                    "Failed to register irrevocable offline audit hook (declined by existing audit hook)"
+                )
             _HOOK_INSTALLED = True
         else:
             # Never weaken an already-installed strict hook.

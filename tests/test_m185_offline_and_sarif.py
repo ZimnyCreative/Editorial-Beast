@@ -840,8 +840,93 @@ class TestSarifExport(unittest.TestCase):
             rsarif = json.loads(redline_sarif.read_text(encoding="utf-8"))
             self.assertNotIn("SECRET_CANARY_CORP", json.dumps(rsarif))
             rrun = _assert_valid_sarif_structure(self, rsarif)
-            self.assertTrue(any(r["ruleId"] == "UNIVERSAL_NEGATIVE_UNVERIFIABLE" for r in rrun["results"]))
+            uni_results = [r for r in rrun["results"] if r["ruleId"] == "UNIVERSAL_NEGATIVE_UNVERIFIABLE"]
+            self.assertEqual(len(uni_results), 1, msg=f"Duplicate SARIF results for promoted advisory: {uni_results}")
             self.assertIn("coverage", rrun["properties"])
+
+    def test_recheck_sarif_reports_draft_line_no_not_receipt_line_start(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="frontier-m185-recheck-line-") as tmp:
+            td = Path(tmp)
+            r1 = td / "r1"
+            r2 = td / "r2"
+            r1.mkdir()
+            r2.mkdir()
+            (r1 / "filing.txt").write_text(
+                "Header line 1\nHeader line 2\nHeader line 3\nHeader line 4\nPayrolls rose by 120,000 jobs in July.\n",
+                encoding="utf-8",
+            )
+            (r2 / "filing.txt").write_text(
+                "Header line 1\nHeader line 2\nHeader line 3\nHeader line 4\nPayrolls fell by -40,000 jobs in July.\n",
+                encoding="utf-8",
+            )
+            draft = td / "draft.md"
+            draft.write_text("\n" * 39 + "Payrolls rose by 120,000 jobs in July [S001:L5].\n", encoding="utf-8")
+            lock_path = td / "draft.claims.lock"
+            p1 = _run_frontier("--offline", "redline", str(draft), "--receipts", str(r1), "--lock", str(lock_path), "--json")
+            self.assertEqual(p1.returncode, 0, msg=p1.stderr)
+            sarif_path = td / "recheck.sarif"
+            p2 = _run_frontier(
+                "--offline",
+                "redline",
+                "--recheck",
+                str(r2),
+                "--lock",
+                str(lock_path),
+                "--sarif",
+                str(sarif_path),
+                "--json",
+            )
+            self.assertEqual(p2.returncode, 1, msg=p2.stderr)
+            doc = json.loads(sarif_path.read_text(encoding="utf-8"))
+            run = _assert_valid_sarif_structure(self, doc)
+            self.assertGreaterEqual(len(run["results"]), 1)
+            self.assertEqual(run["results"][0]["locations"][0]["physicalLocation"]["region"]["startLine"], 40)
+
+    def test_offline_doctor_and_watchdog_and_declined_hook_fail_closed(self) -> None:
+        doc_proc = _run_frontier("--offline", "doctor", "--json")
+        self.assertEqual(doc_proc.returncode, 0, msg=doc_proc.stderr)
+        doc_payload = json.loads(doc_proc.stdout)
+        self.assertTrue(doc_payload["python"]["ok"])
+        for info in doc_payload["local_backends"].values():
+            self.assertFalse(info["reachable"])
+            self.assertIn("--offline", info.get("note", ""))
+
+        wd_code = """
+import socket
+from unittest.mock import patch
+from frontier.cli import main
+
+def _planted(*args, **kwargs):
+    socket.getaddrinfo("example.com", 443)
+
+with patch("frontier.watchdog.run_check_falsifiers", side_effect=_planted):
+    raise SystemExit(main(["--offline", "check-falsifiers", "--memory-dir", ".", "--feed-dir", ".", "--json"]))
+"""
+        wd_proc = _run_python(wd_code)
+        self.assertEqual(wd_proc.returncode, 2, msg=f"stdout={wd_proc.stdout}\nstderr={wd_proc.stderr}")
+
+        decline_code = """
+import sys
+from frontier.safety.offline import (
+    OfflineNetworkBlockedError,
+    install_offline_audit_hook,
+    is_offline_hook_installed,
+)
+
+def _decliner(event, args):
+    if event == "sys.addaudithook":
+        raise RuntimeError("declined")
+
+sys.addaudithook(_decliner)
+try:
+    install_offline_audit_hook()
+except OfflineNetworkBlockedError:
+    assert not is_offline_hook_installed(), "Hook must not report installed when registration was declined"
+    raise SystemExit(0)
+raise SystemExit(1)
+"""
+        dec_proc = _run_python(decline_code)
+        self.assertEqual(dec_proc.returncode, 0, msg=f"stdout={dec_proc.stdout}\nstderr={dec_proc.stderr}")
 
 
 if __name__ == "__main__":

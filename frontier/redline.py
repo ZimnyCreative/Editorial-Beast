@@ -45,6 +45,7 @@ from frontier.lint_arithmetic import (
     ArithmeticFinding,
     BPS_PP_RELATIVE_PCT_CONFLATION,
     POWER_ENERGY_UNIT_MISMATCH,
+    UNICODE_NUMERIC_HAZARD,
     TableScaleHeader,
     detect_table_scale_headers,
     is_suppressed_value,
@@ -2038,20 +2039,28 @@ def _power_energy_relation(a: ExtractedNumber, b: ExtractedNumber) -> tuple[str,
 
 
 def detect_quant_unit_defects(sentences: list[DraftSentence]) -> list[Finding]:
-    """Tier 1E: Deterministic bps/pp/relative-% conflation and power-vs-energy unit checks."""
+    """Tier 1E: Deterministic bps/pp/relative-% conflation, power-vs-energy unit, and Unicode numeric hazard checks."""
     findings: list[Finding] = []
     for sent in sentences:
         for item in lint_quant_units(sent.text):
             if item.code == BPS_PP_RELATIVE_PCT_CONFLATION:
+                kind = "UNIT_MISMATCH"
+                severity = "high"
                 suggestion = "State basis points (bps), percentage points (pp), and relative percent (%) distinctly."
+            elif item.code == UNICODE_NUMERIC_HAZARD:
+                kind = UNICODE_NUMERIC_HAZARD
+                severity = "medium"
+                suggestion = "Spell out scientific notation, ASCII fractions, or separate footnote markers from numeric values."
             else:
+                kind = "UNIT_MISMATCH"
+                severity = "high"
                 suggestion = "Distinguish instantaneous power (kW/MW/GW) from energy over time (kWh/MWh/GWh)."
             details = item.to_dict()
             details["code"] = item.code
             findings.append(
                 Finding(
-                    kind="UNIT_MISMATCH",
-                    severity="high",
+                    kind=kind,
+                    severity=severity,
                     line_no=sent.line_no,
                     excerpt=sent.text,
                     message=item.message,
@@ -4521,7 +4530,7 @@ def run_redline(
     if check_arithmetic:
         norm_arith_text = raw_text.replace("\r\n", "\n").replace("\r", "\n")
         for item in lint_draft_arithmetic(norm_arith_text):
-            if item.code in (BPS_PP_RELATIVE_PCT_CONFLATION, POWER_ENERGY_UNIT_MISMATCH):
+            if item.code in (BPS_PP_RELATIVE_PCT_CONFLATION, POWER_ENERGY_UNIT_MISMATCH, UNICODE_NUMERIC_HAZARD):
                 continue
             for line_no in _locate_excerpt_lines(norm_arith_text, item.excerpt):
                 findings.append(_arithmetic_finding(item, norm_arith_text, line_no=line_no))
@@ -6141,6 +6150,7 @@ def run_recheck(
             "sentence": claim["sentence"],
             "source_id": claim["source_id"],
             "source_sha256": old_sha,
+            "line_no": claim.get("line_no"),
             "line_start": claim["line_start"],
             "falsifier": claim.get("falsifier", ""),
             "detail": detail,

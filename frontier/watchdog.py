@@ -51,6 +51,7 @@ from frontier.safety.guardrails import (
     is_invisible_char,
 )
 from frontier.safety.killswitch import KillSwitch, KillSwitchTripped
+from frontier.safety.offline import OfflineNetworkBlockedError
 from frontier.safety.monitor import LiveMonitor
 from frontier.search import SearchBackend, SearchQuery, _sanitize_remote_url, create_search_backend
 
@@ -907,7 +908,7 @@ def run_check_falsifiers(
                             raw_hits = search_backend.search(SearchQuery(query=aq.clean_query, max_results=MAX_SEARCH_HITS))
                         if op_ks is not None:
                             op_ks.assert_alive("watchdog", f"after_search:{pos.run_id}")
-                    except (KillSwitchTripped, BudgetExceededError, FirewallBlocked):
+                    except (KillSwitchTripped, BudgetExceededError, FirewallBlocked, OfflineNetworkBlockedError):
                         raise
                     except (AirlockViolation, ValueError, RuntimeError) as exc:
                         err_text = redact_secrets(str(exc), extra_secrets=extra_secrets)
@@ -1124,6 +1125,8 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(f"CHECK-FALSIFIERS BUDGET_EXCEEDED: {msg}")
             return 42
+        except OfflineNetworkBlockedError:
+            raise
         except (ValueError, OSError, MemoryIntegrityError, AirlockViolation, FirewallBlocked, RuntimeError) as exc:
             msg = redact_secrets(str(exc))
             if args.json:

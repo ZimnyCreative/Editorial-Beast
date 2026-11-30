@@ -436,7 +436,17 @@ def build_redline_sarif(
     rule_levels: dict[str, str] = {}
 
     findings_list = [f for f in (report.get("findings") or ()) if isinstance(f, dict)]
-    advisories_list = [a for a in (report.get("advisories") or ()) if isinstance(a, dict)]
+    seen_finding_keys = {
+        (str(f.get("kind") or "REDLINE_FINDING"), _positive_line(f.get("line_no")) or 1, str(f.get("excerpt") or ""))
+        for f in findings_list
+    }
+    advisories_list = [
+        a
+        for a in (report.get("advisories") or ())
+        if isinstance(a, dict)
+        and (str(a.get("kind") or "REDLINE_FINDING"), _positive_line(a.get("line_no")) or 1, str(a.get("excerpt") or ""))
+        not in seen_finding_keys
+    ]
 
     for is_advisory, finding in (
         *((False, f) for f in findings_list),
@@ -534,7 +544,7 @@ def build_recheck_sarif(
         level = map_sarif_level(severity)
         rule_levels.setdefault(rule_id, level)
 
-        start_line = _positive_line(item.get("line_start")) or 1
+        start_line = _positive_line(item.get("line_no")) or _positive_line(item.get("line_start")) or 1
         claim_id = str(item.get("claim_id") or "")
         if include_excerpts:
             raw_detail = redact_secrets(str(item.get("detail") or "")).strip()

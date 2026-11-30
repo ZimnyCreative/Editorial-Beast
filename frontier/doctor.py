@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from frontier.config import dotenv_opt_in_hint
+from frontier.safety.offline import OfflineNetworkBlockedError
 
 
 def _probe_loopback(url: str, timeout: float = 0.25) -> dict:
@@ -20,6 +21,8 @@ def _probe_loopback(url: str, timeout: float = 0.25) -> dict:
     try:
         with socket.create_connection((host, port), timeout=timeout):
             return {"url": url, "reachable": True}
+    except OfflineNetworkBlockedError:
+        return {"url": url, "reachable": False, "note": "Blocked by --offline mode"}
     except OSError:
         return {"url": url, "reachable": False}
 

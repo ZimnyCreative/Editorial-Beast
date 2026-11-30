@@ -196,7 +196,8 @@ _DEF_NARROWING_CUE_RE = re.compile(
     r"shall\s+not\s+include|limited\s+to|solely|only|carve[- ]?out|narrow(?:ed|ing)?)\b",
     re.I,
 )
-_DEF_TOKEN_RE = re.compile(r"[a-z0-9]+(?:[.'%/-][a-z0-9]+)*")
+_DEF_TOKEN_RUN_RE = re.compile(r"[a-z0-9.'%/-]+")
+_DEF_MULTI_SEP_RE = re.compile(r"[.'%/-]{2,}")
 
 
 @dataclass(frozen=True)
@@ -266,7 +267,13 @@ def _extract_defined_terms(clauses: list[Clause]) -> dict[str, DefinedTerm]:
 
 def _canonical_def_tokens(text: str) -> tuple[str, ...]:
     norm = _normalize_quotes(text).replace("**", "").replace("__", "").replace("`", "")
-    return tuple(_DEF_TOKEN_RE.findall(norm.casefold()))
+    tokens: list[str] = []
+    for run in _DEF_TOKEN_RUN_RE.findall(norm.casefold()):
+        for part in _DEF_MULTI_SEP_RE.split(run):
+            tok = part.strip(".'%/-")
+            if tok:
+                tokens.append(tok)
+    return tuple(tokens)
 
 
 def _clause_references_term(text: str, term: str, longer_terms: tuple[str, ...]) -> bool:

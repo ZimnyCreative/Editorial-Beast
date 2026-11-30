@@ -84,9 +84,8 @@ _SAFE_UNIT_RE = re.compile(r"^[A-Za-z0-9 %$_./+-]{1,32}$")
 _SAFE_METRIC_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 _FALSIFIED_CLAIM_STATUSES = frozenset({"SIGN_FLIP", "MAGNITUDE_DRIFT", "QUOTE_DRIFTED", "FALSIFIED"})
 _UNVERIFIABLE_CLAIM_STATUSES = frozenset({"UNVERIFIABLE", "SOURCE_QUARANTINED", "UNDER_REVIEW"})
-_MAX_DECIMAL_INPUT_CHARS = 128
-_MAX_DECIMAL_SIG_DIGITS = 85
-_MAX_DECIMAL_EXPONENT = 42
+_MAX_DECIMAL_INPUT_CHARS = 256
+_MAX_DECIMAL_RENDERED_CHARS = 256
 
 _SAFE_ARTICLE_HREF_RE = re.compile(r"[A-Za-z0-9._-]+\.html")
 _HEX64_RE = re.compile(r"[0-9a-f]{64}")
@@ -1566,7 +1565,7 @@ def _dissent_free_text(dissent: dict) -> list[str]:
 
 
 def _parse_bounded_decimal(raw: object) -> Decimal | None:
-    """Parse a bounded finite Decimal without risking unbounded fixed-point expansion."""
+    """Parse a finite Decimal whose exact fixed-point string is O(1)-verified <= 256 chars."""
     if raw is None or isinstance(raw, bool):
         return None
     if isinstance(raw, Decimal):
@@ -1583,12 +1582,11 @@ def _parse_bounded_decimal(raw: object) -> Decimal | None:
         return None
     tup = dec.as_tuple()
     exp = tup.exponent
-    if (
-        not isinstance(exp, int)
-        or len(tup.digits) > _MAX_DECIMAL_SIG_DIGITS
-        or abs(exp) > _MAX_DECIMAL_EXPONENT
-        or abs(dec.adjusted()) > _MAX_DECIMAL_EXPONENT
-    ):
+    if not isinstance(exp, int):
+        return None
+    num_digits = len(tup.digits)
+    fixed_len = (num_digits + exp) if exp >= 0 else (max(num_digits, -exp + 1) + 1)
+    if fixed_len > _MAX_DECIMAL_RENDERED_CHARS:
         return None
     return dec
 
@@ -1901,9 +1899,10 @@ def _render_xray_status_strip(
         draft_conflict = bool(fd_draft and pkt_draft_sha and fd_draft != pkt_draft_sha)
         pred_conflict = bool(supplied_fd_pred and report_pred_sha and supplied_fd_pred != report_pred_sha)
         verdict_conflict = bool(report_fd_verdict and fd_verdict and fd_verdict != report_fd_verdict)
+        # In multi-packet publish mode (require_sidecar_binding=True), an unsealed standalone FlipDistance
+        # cannot retract/falsify a draft on its own without a verified sealed reconcile report.
         has_positive_bind = bool(
-            (fd_draft and pkt_draft_sha and fd_draft == pkt_draft_sha)
-            or (supplied_fd_pred and report_pred_sha and supplied_fd_pred == report_pred_sha)
+            supplied_fd_pred and report_pred_sha and supplied_fd_pred == report_pred_sha
         )
         if (
             not draft_conflict
@@ -1953,7 +1952,7 @@ def _render_xray_status_strip(
     if resolved is None:
         fd_verdict = str((effective_fd or {}).get("verdict") or "").strip().upper()
         if fd_verdict == "FALSIFIER_MET":
-            resolved = ("revised", "REVISED · CHANGED_MIND")
+            resolved = ("revised", "REVISED")
         elif fd_verdict in {"PRE_EMBARGO_PENDING", "DATA_INVALID"}:
             resolved = ("under-review", "UNDER_REVIEW")
     if resolved is None:
@@ -2010,6 +2009,15 @@ def _render_xray_status_strip(
         broad_block_active = bool({"*", "TYPED_PREDICATE", "WATCHDOG_TRIGGER"} & warrant_blocking)
         fe_verdict = str((effective_fd or {}).get("verdict") or "").strip().upper()
 
+        fe_obj = (report or {}).get("falsifier_evaluation")
+        typed_ev_sha = (
+            str(fe_obj.get("sha256_evidence") or "").strip().lower()
+            if isinstance(fe_obj, dict)
+            else ""
+        )
+        if not _HEX64_RE.fullmatch(typed_ev_sha):
+            typed_ev_sha = ""
+
         for row in report_claims:
             if not isinstance(row, dict):
                 continue
@@ -2019,27 +2027,53 @@ def _render_xray_status_strip(
                 row.get("recheck_status") or row.get("status") or row.get("disposition") or ""
             ).strip().upper()
 
-            # Keep line number and SHA-256 strictly bound to the SAME source record.
-            new_sha = str(row.get("new_source_sha256") or "").strip().lower()
-            row_sha = str(row.get("source_sha256") or "").strip().lower()
-            locked_sha = str(locked_meta.get("source_sha256") or "").strip().lower()
-            if _HEX64_RE.fullmatch(new_sha) and (not locked_sha or new_sha != locked_sha):
-                # Revised filing differs from original locked source: never borrow original locked line_start/source_id.
-                safe_sid = _safe_label(row.get("source_id"), _SAFE_SOURCE_ID_RE)
-                ln = _safe_line_no(row.get("line_start")) or _safe_line_no(row.get("line_no"))
-                sha_raw = new_sha
-            elif _HEX64_RE.fullmatch(row_sha):
-                safe_sid = _safe_label(row.get("source_id"), _SAFE_SOURCE_ID_RE)
-                ln = _safe_line_no(row.get("line_start")) or _safe_line_no(row.get("line_no"))
-                sha_raw = row_sha
-            elif locked_meta:
-                safe_sid = _safe_label(locked_meta.get("source_id"), _SAFE_SOURCE_ID_RE)
-                ln = _safe_line_no(locked_meta.get("line_start"))
-                sha_raw = locked_sha
+            recheck_falsified = status in _FALSIFIED_CLAIM_STATUSES or status in {"REVISED", "SPIKED"}
+            typed_falsified = bool(
+                raw_cid
+                and raw_cid in typed_affected
+                and (report_disp in {"REVISED", "SPIKED"} or fe_verdict == "FALSIFIER_MET")
+                and not recheck_falsified
+            )
+            claim_is_falsified = (
+                recheck_falsified
+                or typed_falsified
+                or (raw_cid and raw_cid in carried_reversed)
+            )
+            claim_is_blocked = (
+                (raw_cid and raw_cid in warrant_blocking)
+                or broad_block_active
+                or (raw_cid and raw_cid in typed_affected and (report_disp in {"UNDER_REVIEW", "HALTED"} or fe_verdict in {"PRE_EMBARGO_PENDING", "DATA_INVALID"}))
+                or status in _UNVERIFIABLE_CLAIM_STATUSES
+                or status not in {"HELD", "VERIFIED"}
+            )
+
+            # Keep line number and SHA-256 strictly bound to the SAME source record that produced the verdict.
+            if typed_falsified:
+                # Typed falsification must cite the typed evaluation's evidence hash (never the baseline claim hash).
+                safe_sid = ""
+                ln = None
+                sha_raw = typed_ev_sha
             else:
-                safe_sid = _safe_label(row.get("source_id"), _SAFE_SOURCE_ID_RE)
-                ln = _safe_line_no(row.get("line_start")) or _safe_line_no(row.get("line_no"))
-                sha_raw = new_sha or row_sha
+                new_sha = str(row.get("new_source_sha256") or "").strip().lower()
+                row_sha = str(row.get("source_sha256") or "").strip().lower()
+                locked_sha = str(locked_meta.get("source_sha256") or "").strip().lower()
+                if _HEX64_RE.fullmatch(new_sha) and (not locked_sha or new_sha != locked_sha):
+                    # Revised filing differs from original locked source: never borrow original locked line_start/source_id.
+                    safe_sid = _safe_label(row.get("source_id"), _SAFE_SOURCE_ID_RE)
+                    ln = _safe_line_no(row.get("line_start")) or _safe_line_no(row.get("line_no"))
+                    sha_raw = new_sha
+                elif _HEX64_RE.fullmatch(row_sha):
+                    safe_sid = _safe_label(row.get("source_id"), _SAFE_SOURCE_ID_RE)
+                    ln = _safe_line_no(row.get("line_start")) or _safe_line_no(row.get("line_no"))
+                    sha_raw = row_sha
+                elif locked_meta:
+                    safe_sid = _safe_label(locked_meta.get("source_id"), _SAFE_SOURCE_ID_RE)
+                    ln = _safe_line_no(locked_meta.get("line_start"))
+                    sha_raw = locked_sha
+                else:
+                    safe_sid = _safe_label(row.get("source_id"), _SAFE_SOURCE_ID_RE)
+                    ln = _safe_line_no(row.get("line_start")) or _safe_line_no(row.get("line_no"))
+                    sha_raw = new_sha or row_sha
 
             short_sha = sha_raw[:10] if (_HEX64_RE.fullmatch(sha_raw) and not withhold_all_free_text) else ""
             anchor_bits = [
@@ -2051,20 +2085,6 @@ def _render_xray_status_strip(
                 if bit
             ]
             anchor = " · ".join(anchor_bits)
-
-            claim_is_falsified = (
-                status in _FALSIFIED_CLAIM_STATUSES
-                or status in {"REVISED", "SPIKED"}
-                or (raw_cid and raw_cid in carried_reversed)
-                or (raw_cid and raw_cid in typed_affected and (report_disp in {"REVISED", "SPIKED"} or fe_verdict == "FALSIFIER_MET"))
-            )
-            claim_is_blocked = (
-                (raw_cid and raw_cid in warrant_blocking)
-                or broad_block_active
-                or (raw_cid and raw_cid in typed_affected and (report_disp in {"UNDER_REVIEW", "HALTED"} or fe_verdict in {"PRE_EMBARGO_PENDING", "DATA_INVALID"}))
-                or status in _UNVERIFIABLE_CLAIM_STATUSES
-                or status not in {"HELD", "VERIFIED"}
-            )
 
             if claim_is_falsified:
                 falsified_count += 1

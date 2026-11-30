@@ -1023,6 +1023,87 @@ class XRayTwoSecondVisualLegibilityTests(unittest.TestCase):
         tiny_html = render_broadsheet_html(pkt, reconcile_report=tiny_report)
         self.assertIn("FlipDistance: -0.0000000000000000000000000000001 (FALSIFIER_MET · dir: down)", tiny_html)
 
+    def test_r7_hardening_standalone_fd_blocked_in_publish_1e49_exact_and_typed_evidence_anchor(self) -> None:
+        # 1) publish_packets rejects standalone FlipDistance with only draft_sha256 (no sealed reconcile report).
+        with tempfile.TemporaryDirectory(prefix="eb-ws4-r7-") as tmp:
+            root = Path(tmp).resolve()
+            pdir = root / "out" / "run-1"
+            pdir.mkdir(parents=True)
+            dtxt = "# Title\n\nDeck.\n\nClean prose.\n"
+            ev = json.dumps({"verified_quotes": [], "counts": {"clean_sources": 0, "quarantined_sources": 0}}).encode("utf-8")
+            (pdir / "draft.md").write_text(dtxt, encoding="utf-8")
+            (pdir / "evidence_packet.json").write_bytes(ev)
+            dsha = hashlib.sha256(dtxt.encode("utf-8")).hexdigest()
+            (pdir / "receipt.json").write_text(
+                json.dumps(
+                    {
+                        "run_id": "run-1",
+                        "status": "COMPLETED",
+                        "artifact_hashes": {
+                            "draft.md": dsha,
+                            "evidence_packet.json": hashlib.sha256(ev).hexdigest(),
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            site = root / "site"
+            publish_packets(
+                root / "out",
+                site,
+                flip_distance={"verdict": "FALSIFIER_MET", "signed_margin_to_flip": "-5", "draft_sha256": dsha},
+                workspace_root=root,
+            )
+            art = (site / "articles" / "01-run-1.html").read_text(encoding="utf-8")
+            self.assertNotIn("DISPOSITION: REVISED", art)
+            self.assertNotIn("FALSIFIED", art)
+
+        # 2) Exact 1e-49 margin (from 1 + 1e-49 vs >= 1) renders verbatim, while 1e100000 is still rejected.
+        m49 = "0." + "0" * 48 + "1"
+        self.assertEqual(_format_safe_decimal_str("1e-49"), m49)
+        self.assertIsNone(_format_safe_decimal_str("1e100000"))
+        pkt = _base_packet()
+        draft_sha = pkt["artifact_hashes"]["draft.md"]
+        base_sha = "1" * 64
+        ev_sha = "9" * 64
+        rep49 = {
+            "schema_version": "frontier-reconcile-v1",
+            "disposition": "REVISED",
+            "then_vs_now": "CHANGED_MIND",
+            "draft_sha256": draft_sha,
+            "lock_seal_sha256": "a" * 64,
+            "audit_head": "b" * 64,
+            "typed_affected_claim_ids": ["C001"],
+            "claim_dispositions": [
+                {
+                    "claim_id": "C001",
+                    "disposition": "HELD",
+                    "recheck_status": "HELD",
+                    "new_source_sha256": base_sha,
+                    "sentence": "Original baseline claim.",
+                }
+            ],
+            "falsifier_evaluation": {
+                "verdict": "FALSIFIER_MET",
+                "predicate_sha256": "2" * 64,
+                "sha256_evidence": ev_sha,
+                "comparator": ">=",
+                "threshold": "1",
+                "observed_value": "1." + "0" * 48 + "1",
+                "margin": m49,
+                "delta_from_threshold": m49,
+                "evaluated_at_utc": "2026-11-30T00:00:00Z",
+                "reason_codes": [],
+                "clause_results": [],
+            },
+        }
+        rep49["reconcile_seal_sha256"] = compute_reconcile_seal(rep49)
+        html49 = render_broadsheet_html(pkt, reconcile_report=rep49)
+        self.assertIn(f"FlipDistance: -{m49} (FALSIFIER_MET · dir: down)", html49)
+        # 3) Typed falsification cites typed sha256_evidence (9999999999), NEVER baseline recheck hash (1111111111).
+        self.assertIn(f"sha256:{ev_sha[:10]}", html49)
+        self.assertNotIn(f"sha256:{base_sha[:10]}", html49)
+
     def test_legacy_csp_false_without_sidecars_omits_xray_v2_chrome(self) -> None:
         pkt = _base_packet()
         legacy = render_broadsheet_html(pkt, content_security_policy=False)

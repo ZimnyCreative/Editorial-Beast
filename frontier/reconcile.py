@@ -118,7 +118,14 @@ _WARRANT_HISTORY_FIELDS = ("open_warrant_shas", "lifted_warrant_shas")
 # The oldest digests drop off first. A forgotten copy reopens its halt, which fails closed.
 _MAX_WARRANT_HISTORY = 256
 _BLOCKER_KINDS = frozenset(
-    {"claim_unresolved", "typed_falsifier", "typed_docket", "watchdog_trigger", "arithmetic_lint"}
+    {
+        "claim_unresolved",
+        "typed_falsifier",
+        "typed_docket",
+        "watchdog_trigger",
+        "arithmetic_lint",
+        "feed_intake_error",
+    }
 )
 _WATCHDOG_QUIET_STATUSES = frozenset({"CLEAR", "WATCH"})
 _MAX_FILE_BYTES = 4 * 1024 * 1024
@@ -400,9 +407,15 @@ def _collect_files(root: Path, origin: str, assert_alive) -> tuple[list[dict[str
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                     skipped.append(f"{origin}:{rel}")
                     continue
-                file_fd = open_regular_at(dir_fd, name, os.O_RDONLY)
-                with os.fdopen(file_fd, "rb") as handle:
-                    raw = handle.read(_MAX_FILE_BYTES + 1)
+                try:
+                    file_fd = open_regular_at(dir_fd, name, os.O_RDONLY)
+                    with os.fdopen(file_fd, "rb") as handle:
+                        raw = handle.read(_MAX_FILE_BYTES + 1)
+                except (TimeoutError, OSError):
+                    if origin == "feed":
+                        skipped.append(f"{origin}:{rel}")
+                        continue
+                    raise
                 if len(raw) > _MAX_FILE_BYTES:
                     raise ValueError(f"{origin} file exceeds {_MAX_FILE_BYTES}-byte limit: {redact_secrets(rel)}")
                 total += len(raw)
@@ -1217,6 +1230,7 @@ def _prior_blocker_resolved(
     draft_checked_clean: bool,
     lock_draft_sha256: str = "",
     superseding_draft_sha256: str = "",
+    feed_intake_failed: bool = False,
 ) -> bool:
     """Whether this run positively resolved one blocker of an active warrant. Absence of a check never does."""
     kind, blocker_id = blocker["kind"], blocker["id"]
@@ -1265,6 +1279,13 @@ def _prior_blocker_resolved(
             return False
         # A different clean draft never repairs the locked one, which needs a corrected draft and a new lock.
         return defective_sha != lock_draft_sha256 or superseding_draft_sha256 == lock_draft_sha256
+    if kind == "feed_intake_error":
+        if feed_intake_failed:
+            return False
+        return all(
+            row_dispositions.get(cid) in ("HELD", "REVISED", "SPIKED")
+            for cid in blocker.get("claim_ids", ())
+        )
     return False
 
 
@@ -2268,11 +2289,20 @@ def run_reconcile(
         "prior_warrant_active": prior_warrant_active,
     })
 
+    feed_intake_error = ""
     with tempfile.TemporaryDirectory(prefix="frontier-reconcile-intake-") as tmp:
         private_root = resolve_trusted_root(Path(tmp))
         # The live feed is read exactly once. The watchdog and the recheck both see these bytes.
         assert_alive("watchdog")
-        feed_files, feed_skipped = _collect_files(resolved_feed, "feed", assert_alive)
+        try:
+            feed_files, feed_skipped = _collect_files(resolved_feed, "feed", assert_alive)
+        except (TimeoutError, OSError) as exc:
+            feed_intake_error = f"feed_intake_error: {redact_secrets(str(exc) or type(exc).__name__)}"
+            feed_files, feed_skipped = [], []
+            audit.append("reconcile", "feed_intake_failed", "reconcile", {
+                "error_type": type(exc).__name__,
+                "detail": feed_intake_error,
+            })
         # Part of the same snapshot: the source manifests are captured here, once, for both typed engines.
         needs_manifest = commitment is not None or (spec is not None and resolved_evidence is None)
         captured_manifests = (
@@ -2530,6 +2560,14 @@ def run_reconcile(
     else:
         disposition, exit_code = "HELD", EXIT_HELD
         reasons.append("ALL_CHECKS_HELD")
+    feed_intake_failed = bool(feed_intake_error) or bool(feed_skipped)
+    if feed_intake_failed:
+        if disposition == "HELD":
+            disposition, exit_code = "UNDER_REVIEW", EXIT_UNDER_REVIEW
+        reasons.append("FEED_FETCH_OR_INTAKE_ERROR")
+        if feed_intake_error:
+            reasons.append(feed_intake_error)
+        reasons += [f"FEED_SKIPPED {entry}" for entry in feed_skipped]
     reasons += [f"TYPED_INPUT_GAP {gap}" for gap in integrity_gaps]
 
     # Everything this run leaves open, whatever the top-level disposition says.
@@ -2542,6 +2580,12 @@ def run_reconcile(
         }
         for row in unresolved
     ]
+    if feed_intake_failed:
+        current_blockers.append({
+            "kind": "feed_intake_error",
+            "id": "feed_intake",
+            "claim_ids": list(locked_ids),
+        })
     current_blockers += [
         {
             "kind": kind,
@@ -2661,6 +2705,7 @@ def run_reconcile(
                     draft_checked_clean=resolved_draft is not None and not arithmetic_findings,
                     lock_draft_sha256=lock_data["draft_sha256"],
                     superseding_draft_sha256=superseding_draft_sha256,
+                    feed_intake_failed=feed_intake_failed,
                 )
                 if resolved:
                     resolved_now.append(_compact_resolved_blocker(blocker, intake_started_utc))

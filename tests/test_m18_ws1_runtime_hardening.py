@@ -1,0 +1,548 @@
+"""WS-1 runtime, CLI, slowloris/deadline, monitor port fallback, binary refusal, and exit-code tests."""
+
+from __future__ import annotations
+
+import ast
+import csv
+import errno
+import http.server
+import io
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import types
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+from frontier import __main__ as main_mod
+from frontier import cli as cli_mod
+from frontier import reconcile as reconcile_mod
+from frontier._document import (
+    CSV_FIELD_SIZE_LIMIT,
+    BinaryDocumentError,
+    check_not_binary,
+    document_view,
+    ensure_bounded_csv_limit,
+)
+from frontier.config import FrontierConfig
+from frontier.corpus import ingest_corpus, ingest_corpus_file
+from frontier.llm import LLMRequest, OpenAICompatibleBackend, _Cancellation, _urllib_transport
+from frontier.redline import run_redline
+from frontier.safety.audit import AuditTrail
+from frontier.safety.budget import BudgetController, BudgetExceededError, ModelPricing
+from frontier.safety.guardrails import ExecutionGuard
+from frontier.safety.killswitch import KillSwitch, KillSwitchTripped
+from frontier.safety.monitor import LiveMonitor, MonitorServer
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _run_cli(argv: list[str], *, env_overrides: dict[str, str | None] | None = None) -> tuple[int, str, str]:
+    out = io.StringIO()
+    err = io.StringIO()
+    saved: dict[str, str | None] = {}
+    if env_overrides:
+        for k, v in env_overrides.items():
+            saved[k] = os.environ.get(k)
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    try:
+        with redirect_stdout(out), redirect_stderr(err):
+            code = cli_mod.main(argv)
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    return code, out.getvalue(), err.getvalue()
+
+
+class PreflightAndColdStartTests(unittest.TestCase):
+    def test_entrypoint_files_are_python38_ast_compatible(self) -> None:
+        for rel in ("frontier/__main__.py", "frontier/cli.py"):
+            src = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            ast.parse(src, filename=rel, feature_version=(3, 8))
+
+    def test_preflight_guard_rejects_old_python_and_non_posix_cleanly(self) -> None:
+        py_err = main_mod._runtime_preflight_error(version_info=(3, 11, 9), os_name="posix")
+        self.assertIsNotNone(py_err)
+        self.assertIn("3.12", py_err)
+        self.assertNotIn("\n", py_err)
+
+        win_err = main_mod._runtime_preflight_error(version_info=(3, 12, 4), os_name="nt")
+        self.assertIsNotNone(win_err)
+        self.assertIn("POSIX", win_err)
+        self.assertNotIn("\n", win_err)
+
+        self.assertIsNone(main_mod._runtime_preflight_error(version_info=(3, 12, 0), os_name="posix"))
+
+        with mock.patch.object(cli_mod.sys, "version_info", (3, 10, 12)):
+            code, out, err = _run_cli(["--help"])
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        self.assertIn("Python 3.12+", err)
+        self.assertNotIn("Traceback", err)
+
+        with mock.patch.object(cli_mod.os, "name", "nt"):
+            code, out, err = _run_cli(["--help"])
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        self.assertIn("POSIX", err)
+        self.assertNotIn("Traceback", err)
+
+        # Verify __main__._run_module_main() exits 2 before importing frontier.cli.
+        err_buf = io.StringIO()
+        with (
+            mock.patch.object(main_mod.sys, "version_info", (3, 9, 18)),
+            redirect_stderr(err_buf),
+        ):
+            mcode = main_mod._run_module_main()
+        self.assertEqual(mcode, 2)
+        self.assertIn("Python 3.12+", err_buf.getvalue())
+        self.assertNotIn("Traceback", err_buf.getvalue())
+
+    def test_zero_key_cold_start_fails_fast_with_actionable_hint(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="eb-ws1-cold-") as tmp:
+            empty_home = Path(tmp) / "home"
+            empty_home.mkdir()
+            scrubbed = {
+                "HOME": str(empty_home),
+                "FRONTIER_BACKEND": None,
+                "GEMINI_API_KEY": None,
+                "GEMINI_API_KEY_FILE": None,
+                "OPENAI_API_KEY": None,
+                "FRONTIER_API_BASE": None,
+                "OPENAI_API_BASE": None,
+                "OLLAMA_API_BASE": None,
+            }
+            for argv in (
+                ["ask", "Will inflation cool this quarter?"],
+                ["run"],
+                ["ask", "Will inflation cool?", "--backend", "gemini-api"],
+                ["run", "--backend", "gemini-api"],
+            ):
+                code, out, err = _run_cli(argv, env_overrides=scrubbed)
+                self.assertEqual(code, 2, f"Expected exit 2 for {argv}, got {code}: {err}")
+                self.assertEqual(out, "")
+                lines = [ln for ln in err.strip().splitlines() if ln.strip()]
+                self.assertEqual(len(lines), 2, f"Expected crisp 2-line hint, got: {lines}")
+                self.assertIn("python3 -m frontier proof", err)
+                self.assertIn("python3 -m frontier gauntlet", err)
+                self.assertIn("--backend replay", err)
+                self.assertNotIn("Traceback", err)
+
+
+class HelpAndLazyDispatchTests(unittest.TestCase):
+    def test_streamlined_help_vs_help_all_and_subcommand_help(self) -> None:
+        code, out, err = _run_cli(["--help"])
+        self.assertEqual((code, err), (0, ""))
+        for core in ("proof", "redteam", "verify", "gauntlet", "redline", "diff", "reconcile", "recall", "--help-all"):
+            self.assertIn(core, out)
+        # Plumbing commands stay tucked in --help-all, not the default Screen-1 help.
+        self.assertNotIn("verify-dissent", out)
+        self.assertNotIn("desk-run", out)
+
+        code_h, out_h, err_h = _run_cli(["-h"])
+        self.assertEqual((code_h, err_h, out_h), (0, "", out))
+
+        code_all, out_all, err_all = _run_cli(["--help-all"])
+        self.assertEqual((code_all, err_all), (0, ""))
+        for cmd in ("proof", "verify", "redteam", "desk-run", "verify-dissent", "release-variant", "lessons", "trap-run"):
+            self.assertIn(cmd, out_all)
+
+        code_sub, out_sub, err_sub = _run_cli(["redline", "--help"])
+        self.assertEqual((code_sub, err_sub), (0, ""))
+        self.assertIn("--recheck", out_sub)
+
+    def test_lazy_dispatch_hooks_for_proof_verify_redteam(self) -> None:
+        # Missing modules fail cleanly with exit 2 and zero traceback.
+        for cmd, mod_name in (
+            ("proof", "frontier.proof"),
+            ("verify", "frontier.tamper_verify"),
+            ("redteam", "frontier.redteam"),
+        ):
+            with mock.patch.dict(sys.modules, {mod_name: None}):
+                code, out, err = _run_cli([cmd, "--json"])
+            self.assertEqual(code, 2)
+            self.assertEqual(out, "")
+            self.assertIn(mod_name, err)
+            self.assertNotIn("Traceback", err)
+
+        # Injected modules receive exact remaining argv and control exit code.
+        for cmd, mod_name, fn_name, extra in (
+            ("proof", "frontier.proof", "run_proof_cli", ["--json"]),
+            ("verify", "frontier.tamper_verify", "run_verify_cli", ["/tmp/pkt", "--tamper-test", "--json"]),
+            ("redteam", "frontier.redteam", "run_redteam_cli", ["--pack", "/tmp/p", "--json"]),
+        ):
+            seen: list[list[str]] = []
+            stub = types.ModuleType(mod_name)
+
+            def _entry(sub_argv: list[str], _seen=seen) -> int:
+                _seen.append(list(sub_argv))
+                return 0
+
+            setattr(stub, fn_name, _entry)
+            with mock.patch.dict(sys.modules, {mod_name: stub}):
+                code, _, err = _run_cli([cmd, *extra])
+            self.assertEqual((code, err), (0, ""))
+            self.assertEqual(seen, [extra])
+
+
+class SlowlorisSubprocessAndMonitorTests(unittest.TestCase):
+    def test_preconnect_expired_deadline_fails_before_socket(self) -> None:
+        cancel = _Cancellation(deadline=time.monotonic() - 0.1)
+        with self.assertRaises(TimeoutError):
+            cancel.connect(("127.0.0.1", 1), 5.0, None)
+
+    def test_urllib_transport_enforces_monotonic_deadline_against_slowloris(self) -> None:
+        stop_event = threading.Event()
+
+        class SlowlorisHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                if length:
+                    self.rfile.read(length)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", "1000")
+                self.end_headers()
+                try:
+                    for _ in range(100):
+                        if stop_event.is_set():
+                            break
+                        self.wfile.write(b"x")
+                        self.wfile.flush()
+                        time.sleep(0.05)
+                except OSError:
+                    pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), SlowlorisHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/slow"
+            cancel = _Cancellation()
+            t0 = time.monotonic()
+            with self.assertRaises(TimeoutError):
+                _urllib_transport(url, b"{}", {"Content-Type": "application/json"}, 0.25, cancel)
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 1.5, f"Slowloris exceeded monotonic deadline: {elapsed:.2f}s")
+        finally:
+            stop_event.set()
+            server.shutdown()
+            server.server_close()
+
+    def test_openai_compatible_backend_enforces_slowloris_deadline(self) -> None:
+        stop_event = threading.Event()
+
+        class SlowChatHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                if length:
+                    self.rfile.read(length)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", "500")
+                self.end_headers()
+                try:
+                    for _ in range(100):
+                        if stop_event.is_set():
+                            break
+                        self.wfile.write(b"{")
+                        self.wfile.flush()
+                        time.sleep(0.05)
+                except OSError:
+                    pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), SlowChatHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory(prefix="eb-ws1-oai-") as tmp:
+                root = Path(tmp)
+                cfg = FrontierConfig(
+                    workspace_root=root,
+                    backend="openai-compatible",
+                    api_base=f"http://127.0.0.1:{server.server_port}/v1/chat/completions",
+                    step_timeout_sec=0.3,
+                )
+                ks = KillSwitch(cfg.state_dir, root)
+                budget = BudgetController(
+                    cfg.state_dir, "slow-test", 1.0, 10.0, 10000, 5, ModelPricing(0, 0, 0, 0),
+                )
+                backend = OpenAICompatibleBackend(cfg, ks, budget, None)
+                t0 = time.monotonic()
+                with self.assertRaises(TimeoutError):
+                    backend.generate(LLMRequest(stage="inquiry", system_prompt="sys", user_prompt="usr"))
+                self.assertLess(time.monotonic() - t0, 1.5)
+        finally:
+            stop_event.set()
+            server.shutdown()
+            server.server_close()
+
+    def test_kill_process_group_terminates_child_and_grandchild(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="eb-ws1-pg-") as tmp:
+            pid_file = Path(tmp) / "grandchild.pid"
+            script = (
+                "import os, subprocess, sys, time; "
+                "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+                f"open({str(pid_file)!r}, 'w').write(str(p.pid)); "
+                "time.sleep(60)"
+            )
+            proc = subprocess.Popen(
+                [sys.executable, "-c", script],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            deadline = time.monotonic() + 5.0
+            while not pid_file.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(pid_file.exists(), "Grandchild PID file not created")
+            grandchild_pid = int(pid_file.read_text(encoding="utf-8").strip())
+
+            cli_mod._kill_process_group(proc)
+            self.assertIsNotNone(proc.poll())
+            # Grandchild must also be gone (os.kill(pid, 0) raises ProcessLookupError).
+            gone = False
+            for _ in range(40):
+                try:
+                    os.kill(grandchild_pid, 0)
+                except ProcessLookupError:
+                    gone = True
+                    break
+                time.sleep(0.02)
+            self.assertTrue(gone, f"Orphan grandchild PID {grandchild_pid} survived _kill_process_group")
+
+    def test_monitor_server_falls_back_to_ephemeral_port_on_eaddrinuse(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="eb-ws1-mon-") as tmp:
+            root = Path(tmp)
+            state_dir = root / "state"
+            ks = KillSwitch(state_dir, root)
+            mon = LiveMonitor(state_dir, "mon-fallback", ks)
+            blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                blocker.bind(("127.0.0.1", 0))
+                blocker.listen(1)
+                occupied_port = blocker.getsockname()[1]
+
+                with self.assertRaises(OSError) as err_ctx:
+                    MonitorServer(mon, occupied_port, fallback_to_ephemeral=False)
+                self.assertEqual(err_ctx.exception.errno, errno.EADDRINUSE)
+
+                with MonitorServer(mon, occupied_port) as srv:
+                    self.assertTrue(srv.fallback_used)
+                    self.assertEqual(srv.requested_port, occupied_port)
+                    self.assertNotEqual(srv.port, occupied_port)
+                    self.assertGreater(srv.port, 0)
+                    self.assertEqual(srv.url, f"http://127.0.0.1:{srv.port}")
+            finally:
+                blocker.close()
+
+
+class CsvBinaryReconcileAndExitCodeTests(unittest.TestCase):
+    def test_csv_field_size_limit_bounded_and_enforced(self) -> None:
+        self.assertEqual(ensure_bounded_csv_limit(), CSV_FIELD_SIZE_LIMIT)
+        self.assertEqual(csv.field_size_limit(), CSV_FIELD_SIZE_LIMIT)
+        huge_cell = "a" * (CSV_FIELD_SIZE_LIMIT + 1024)
+        raw_csv = f"col1,col2\n1,{huge_cell}\n"
+        with self.assertRaises(csv.Error):
+            document_view(".csv", raw_csv.encode("utf-8"), raw_csv)
+
+    def test_binary_magic_byte_refusal_with_conversion_hints(self) -> None:
+        samples = (
+            ("report.pdf", b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n", "pdftotext"),
+            ("disguised.txt", b"%PDF-1.4\nfake text ext\n", "pdftotext"),
+            ("sheet.xlsx", b"PK\x03\x04\x14\x00\x00\x00", "uvx markitdown"),
+            ("disguised.md", b"PK\x03\x04\x14\x00\x00\x00", "uvx docling"),
+            ("blob.txt", b"Header\x00\x01binary payload", "uvx markitdown"),
+        )
+        for name, raw, expected_tool in samples:
+            with self.subTest(name=name):
+                with self.assertRaises(BinaryDocumentError) as ctx:
+                    check_not_binary(raw, name)
+                msg = str(ctx.exception)
+                self.assertIn(expected_tool, msg)
+                self.assertNotIn("\n", msg)
+                with self.assertRaises(BinaryDocumentError):
+                    document_view(Path(name).suffix, raw, raw.decode("utf-8", errors="replace"))
+
+        with tempfile.TemporaryDirectory(prefix="eb-ws1-bin-") as tmp:
+            root = Path(tmp)
+            pdf = root / "filing.pdf"
+            pdf.write_bytes(b"%PDF-1.7\n1 0 obj\n")
+            disguised = root / "memo.md"
+            disguised.write_bytes(b"PK\x03\x04\x14\x00\x00\x00docx")
+
+            # CLI redline refuses binary inputs cleanly with exit 2 and zero traceback.
+            for target in (pdf, disguised):
+                code, out, err = _run_cli(["redline", str(target), "--state-dir", str(root / "state")])
+                self.assertEqual(code, 2)
+                self.assertEqual(out, "")
+                self.assertNotIn("Traceback", err)
+                self.assertTrue(
+                    any(tool in err for tool in ("pdftotext", "uvx docling", "uvx markitdown")),
+                    f"Missing conversion hint in: {err}",
+                )
+
+            # Corpus directory ingestion quarantines disguised binary and surfaces hint.
+            corpus_dir = root / "corpus"
+            corpus_dir.mkdir()
+            (corpus_dir / "bad.txt").write_bytes(b"%PDF-1.7\nfake")
+            (corpus_dir / "deck.docx").write_bytes(b"PK\x03\x04\x14\x00")
+            state_dir = root / "state"
+            ks = KillSwitch(state_dir, root)
+            audit = AuditTrail(root / "traces" / "bin.jsonl", "bin-test")
+            mon = LiveMonitor(state_dir, "bin-test", ks)
+            guard = ExecutionGuard(40)
+
+            with self.assertRaises(BinaryDocumentError):
+                ingest_corpus_file(corpus_dir / "bad.txt", guard, ks, audit, mon)
+
+            report = ingest_corpus(corpus_dir, guard, ks, audit, mon)
+            self.assertEqual(report.quarantined_sources, 1)
+            self.assertTrue(any("pdftotext" in h for h in report.hints))
+            self.assertTrue(any("uvx markitdown" in h for h in report.hints))
+
+    def test_reconcile_feed_timeout_exits_4_under_review_with_warrant_never_0(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="eb-ws1-rec-") as tmp:
+            root = Path(tmp)
+            receipts = root / "receipts"
+            receipts.mkdir()
+            (receipts / "01_filing.txt").write_text(
+                "Published: 2026-10-01T12:00:00Z\n"
+                "The agency reported 420 inspected sites across 14 districts in October.\n",
+                encoding="utf-8",
+            )
+            draft = root / "draft.md"
+            draft.write_text(
+                "The agency reported 420 inspected sites across 14 districts in October [S001].\n",
+                encoding="utf-8",
+            )
+            lock_path = root / "draft.claims.lock"
+            state_dir = root / "state"
+            run_redline(draft, receipts_dir=receipts, lock_path=lock_path, killswitch=KillSwitch(state_dir, root))
+
+            feed = root / "feed"
+            feed.mkdir()
+            (feed / "01_filing.txt").write_text(
+                "Published: 2026-10-01T12:00:00Z\n"
+                "The agency reported 420 inspected sites across 14 districts in October.\n",
+                encoding="utf-8",
+            )
+            warrant_out = root / "warrant.json"
+
+            # Case 1: Whole-feed intake TimeoutError fails closed at exit 4 + UNDER_REVIEW + warrant.json.
+            with mock.patch.object(reconcile_mod, "_collect_files", side_effect=TimeoutError("feed fetch timed out")):
+                code, out, err = _run_cli([
+                    "reconcile",
+                    "--lock", str(lock_path),
+                    "--feed-dir", str(feed),
+                    "--warrant-out", str(warrant_out),
+                    "--state-dir", str(state_dir),
+                    "--json",
+                ])
+            self.assertEqual(code, 4, f"Expected exit 4, got {code}: {err}")
+            payload = json.loads(out)
+            self.assertEqual(payload["disposition"], "UNDER_REVIEW")
+            self.assertEqual(payload["exit_code"], 4)
+            self.assertTrue(warrant_out.is_file())
+            warrant = json.loads(warrant_out.read_text(encoding="utf-8"))
+            self.assertEqual(warrant["status"], "ACTIVE")
+
+            # Case 2: Recovery on clean feed lifts the warrant and exits 0.
+            code_ok, out_ok, _ = _run_cli([
+                "reconcile",
+                "--lock", str(lock_path),
+                "--feed-dir", str(feed),
+                "--warrant-out", str(warrant_out),
+                "--state-dir", str(state_dir),
+                "--json",
+            ])
+            self.assertEqual(code_ok, 0)
+            ok_payload = json.loads(out_ok)
+            self.assertEqual(ok_payload["disposition"], "HELD")
+            self.assertTrue(ok_payload["warrant_lifted"])
+
+            # Case 3: Single feed file raising TimeoutError during read still exits 4 + warrant (never 0).
+            (feed / "02_slow_supplement.txt").write_text("Published: 2026-10-02T00:00:00Z\nSupplement.\n", encoding="utf-8")
+            real_open = reconcile_mod.open_regular_at
+
+            def _flaky_open(parent_fd, name, flags, *args, **kwargs):
+                if name == "02_slow_supplement.txt":
+                    raise TimeoutError("supplement fetch timed out")
+                return real_open(parent_fd, name, flags, *args, **kwargs)
+
+            with mock.patch.object(reconcile_mod, "open_regular_at", side_effect=_flaky_open):
+                code_part, out_part, _ = _run_cli([
+                    "reconcile",
+                    "--lock", str(lock_path),
+                    "--feed-dir", str(feed),
+                    "--warrant-out", str(warrant_out),
+                    "--state-dir", str(state_dir),
+                    "--json",
+                ])
+            self.assertEqual(code_part, 4)
+            part_payload = json.loads(out_part)
+            self.assertEqual(part_payload["disposition"], "UNDER_REVIEW")
+            self.assertEqual(part_payload["warrant"]["status"], "ACTIVE")
+
+    def test_exit_code_disambiguation_70_vs_2_vs_1_and_preserved_codes(self) -> None:
+        # 70: unexpected internal exception (clean 1-line redacted stderr, zero traceback).
+        with mock.patch.object(cli_mod, "run_doctor", side_effect=ZeroDivisionError("boom internal")):
+            code, out, err = _run_cli(["doctor"])
+        self.assertEqual(code, 70)
+        self.assertEqual(out, "")
+        self.assertIn("internal error (ZeroDivisionError)", err)
+        self.assertNotIn("Traceback", err)
+
+        with mock.patch.object(cli_mod, "run_doctor", side_effect=KeyError("missing_internal_key")):
+            code, _, err = _run_cli(["doctor"])
+        self.assertEqual(code, 70)
+        self.assertNotIn("Traceback", err)
+
+        # 2: CLI usage error.
+        code, _, err = _run_cli(["--definitely-not-a-flag"])
+        self.assertEqual(code, 2)
+        self.assertNotIn("Traceback", err)
+
+        # 1: domain / operational ValueError.
+        with mock.patch.object(cli_mod, "run_doctor", side_effect=ValueError("bad domain state")):
+            code, _, err = _run_cli(["doctor"])
+        self.assertEqual(code, 1)
+        self.assertIn("bad domain state", err)
+
+        # 42: BudgetExceededError preserved.
+        budget_err = BudgetExceededError("run_cost", 1.0, 1.5, 1.0, "doctor")
+        with mock.patch.object(cli_mod, "run_doctor", side_effect=budget_err):
+            code, _, err = _run_cli(["doctor"])
+        self.assertEqual(code, 42)
+        self.assertIn("run_cost", err)
+
+        # 130: KillSwitchTripped preserved.
+        ks_err = KillSwitchTripped("operator stop", "cli", "2026-11-30T00:00:00Z", "doctor", "check")
+        with mock.patch.object(cli_mod, "run_doctor", side_effect=ks_err):
+            code, _, err = _run_cli(["doctor"])
+        self.assertEqual(code, 130)
+        self.assertIn("operator stop", err)
+
+
+if __name__ == "__main__":
+    unittest.main()

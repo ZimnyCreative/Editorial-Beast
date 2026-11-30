@@ -1,20 +1,47 @@
 """Local operator commands for editorial runs, audit verification, and emergency stops."""
 
+from __future__ import annotations
+
+import os
+import sys
+
+
+def _runtime_preflight_error(version_info=None, os_name=None):
+    ver = sys.version_info if version_info is None else version_info
+    name = os.name if os_name is None else os_name
+    if tuple(ver[:2]) < (3, 12):
+        return (
+            "frontier: Python 3.12+ is required (found Python {}.{}). "
+            "Upgrade Python and retry."
+        ).format(ver[0], ver[1])
+    if name != "posix":
+        return (
+            "frontier: POSIX OS (Linux or macOS) is required (found os.name={!r}). "
+            "Run on Linux, macOS, or WSL2."
+        ).format(name)
+    return None
+
+
+_PREFLIGHT_ERROR = _runtime_preflight_error()
+if _PREFLIGHT_ERROR is not None:
+    sys.stderr.write(_PREFLIGHT_ERROR + "\n")
+    raise SystemExit(2)
+
 import argparse
 import bisect
 import contextlib
 import functools
 import hashlib
 import html
+import importlib
 import inspect
 import io
 import json
-import os
 import re
 import selectors
 import shutil
+import signal
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -24,6 +51,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from frontier import claim_diff as claim_diff_mod
+from frontier._document import BinaryDocumentError, check_not_binary
 from frontier._files import (
     assert_non_symlink_dir,
     atomic_write,
@@ -33,7 +61,15 @@ from frontier._files import (
     strict_json,
 )
 from frontier.claim_diff import run_claim_diff
-from frontier.config import BACKENDS, BEATS, MODES, SEARCH_BACKENDS, FrontierConfig
+from frontier.config import (
+    BACKENDS,
+    BEATS,
+    MODES,
+    SEARCH_BACKENDS,
+    FrontierConfig,
+    _dotenv,
+    dotenv_opt_in_hint,
+)
 from frontier.desk import FrontierDeskRunner
 from frontier.dissent import DISSENT_VOICES, run_dissent, verify_dissent_packet
 from frontier.doctor import run_doctor
@@ -93,11 +129,132 @@ _EXCERPT_REWRITES = (
 _EXCERPT_WORD_RE = re.compile(r"[+-]?\d[\d,]*(?:\.\d+)?|[A-Za-z0-9_]+")
 _EDITORIAL_CORRECTION_TITLE_RE = re.compile(r"Editor(?:&rsquo;|')s Correction &amp; Update")
 _DECISION_CORRECTION_TITLE = "REVISIT DECISION — Editor&rsquo;s Correction &amp; Update"
+EXIT_CLI_USAGE = 2
+EXIT_INTERNAL_ERROR = 70
+
+_LAZY_SUBCOMMANDS = {
+    "proof": (
+        "frontier.proof",
+        "run_proof_cli",
+        "Run the <15s $0.00 zero-key end-to-end verification suite",
+    ),
+    "verify": (
+        "frontier.tamper_verify",
+        "run_verify_cli",
+        "Verify packets, claims locks, SealedConcessions, and audit chains (--tamper-test)",
+    ),
+    "redteam": (
+        "frontier.redteam",
+        "run_redteam_cli",
+        "Inspect archived Trap Pack confusion matrix & run blind --pack evaluations ($0.00)",
+    ),
+}
+
+_CORE_HELP_COMMANDS = (
+    ("proof", "Run the <15s $0.00 zero-key end-to-end verification suite"),
+    ("redteam", "Inspect Trap Pack confusion matrix & run blind --pack evaluations ($0.00)"),
+    ("verify", "Verify packets, claims locks, SealedConcessions & audit chains (--tamper-test)"),
+    ("gauntlet", "Run the <15s $0.00 offline judge proof across all safety pillars"),
+    ("redline", "Hostile pre-publication copy-desk, claims lockfile & filing recheck ($0.00) [alias: spike]"),
+    ("diff", "Silent-Walkback & Numeric Shift Hunter comparing two document versions ($0.00)"),
+    ("reconcile", "Run one trigger-to-disposition pass over a sealed claims lock ($0.00)"),
+    ("recall", "Map downstream eb:pin comments to SHIP, HOLD, or HALT ($0.00)"),
+    ("publish", "Render verified packets to a zero-JS static offline HTML broadsheet"),
+    ("doctor", "Check local Python, OSS backends, replay fixture, and key presence"),
+)
+
+
+def _format_streamlined_help() -> str:
+    lines = [
+        "usage: frontier [-h] [--help-all] <command> ...",
+        "",
+        "Editorial Beast — SHA-256 primary-source claim locking, drift reconciliation, and fail-closed safety.",
+        "",
+        "Core judge & practitioner commands ($0.00, zero API keys):",
+    ]
+    for name, desc in _CORE_HELP_COMMANDS:
+        lines.append(f"  {name:<12} {desc}")
+    lines.extend([
+        "",
+        "Options:",
+        "  -h, --help   Show this core command summary and exit",
+        "  --help-all   Show the full 30-command operator & plumbing reference and exit",
+        "",
+        "Run 'python3 -m frontier --help-all' for the full command reference.",
+    ])
+    return "\n".join(lines) + "\n"
+
+
+class _StreamlinedHelpAction(argparse.Action):
+    def __init__(self, option_strings, dest=argparse.SUPPRESS, default=argparse.SUPPRESS, help=None):
+        super().__init__(option_strings=option_strings, dest=dest, default=default, nargs=0, help=help)
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        sys.stdout.write(_format_streamlined_help())
+        parser.exit(0)
+
+
+class _FullHelpAction(argparse.Action):
+    def __init__(self, option_strings, dest=argparse.SUPPRESS, default=argparse.SUPPRESS, help=None):
+        super().__init__(option_strings=option_strings, dest=dest, default=default, nargs=0, help=help)
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        parser.print_help()
+        parser.exit(0)
+
+
+def _register_lazy_subparsers(subcommands):
+    """Register lazy WS-3 judge harness subcommands so --help-all and parser introspection see them."""
+    proof_sub = subcommands.add_parser("proof", help=_LAZY_SUBCOMMANDS["proof"][2])
+    proof_sub.add_argument("--json", action="store_true", help="Emit machine-readable JSON summary")
+    proof_sub.add_argument("--offline", action="store_true", default=True, help="Assert offline socket block")
+
+    verify_sub = subcommands.add_parser("verify", help=_LAZY_SUBCOMMANDS["verify"][2])
+    verify_sub.add_argument("path", nargs="?", type=Path, default=None, help="Packet, lock, concession, or audit path")
+    verify_sub.add_argument("--tamper-test", action="store_true", help="Run isolated 1-byte tamper rejection test")
+    verify_sub.add_argument("--json", action="store_true", help="Emit machine-readable JSON summary")
+
+    redteam_sub = subcommands.add_parser("redteam", help=_LAZY_SUBCOMMANDS["redteam"][2])
+    redteam_sub.add_argument("--pack", type=Path, default=None, help="Run blind evaluation against an adversarial pack")
+    redteam_sub.add_argument("--out-dir", type=Path, default=None, help="Output directory for blind --pack runs")
+    redteam_sub.add_argument("--json", action="store_true", help="Emit machine-readable JSON summary")
+
+
+def _dispatch_lazy_subcommand(command: str, sub_argv: list[str]) -> int:
+    module_name, func_name, _ = _LAZY_SUBCOMMANDS[command]
+    try:
+        mod = importlib.import_module(module_name)
+    except ModuleNotFoundError as exc:
+        if exc.name in {module_name, module_name.split(".", 1)[0]}:
+            print(
+                f"frontier: subcommand '{command}' requires '{module_name}' (not installed in this build).",
+                file=sys.stderr,
+            )
+            return EXIT_CLI_USAGE
+        raise
+    entry = getattr(mod, func_name, None)
+    if not callable(entry):
+        raise RuntimeError(f"Lazy subcommand module '{module_name}' does not export '{func_name}'")
+    try:
+        return int(entry(sub_argv))
+    except SystemExit as exc:
+        if exc.code is None:
+            return 0
+        if isinstance(exc.code, int):
+            return exc.code
+        return 1
 
 
 def _parser():
-    parser = argparse.ArgumentParser(prog="frontier", description="The Frontier private editorial writer")
+    parser = argparse.ArgumentParser(
+        prog="frontier",
+        description="The Frontier private editorial writer",
+        add_help=False,
+    )
+    parser.add_argument("-h", "--help", action=_StreamlinedHelpAction, help="Show core commands and exit")
+    parser.add_argument("--help-all", action=_FullHelpAction, help="Show all commands and exit")
     subcommands = parser.add_subparsers(dest="command", required=True)
+    _register_lazy_subparsers(subcommands)
     run = subcommands.add_parser("run", help="Prepare a private editorial review packet")
     run.add_argument("--corpus", type=Path, default=None)
     run.add_argument("--subscription-dir", type=Path, default=None, help="Optional local subscriber clips directory (Private-Brief-Only default)")
@@ -500,6 +657,43 @@ def _resolve_workspace(cwd: Path, state_dir: Path | None, output_dir: Path | Non
     return common, resolved_dirs[0], resolved_dirs[1], resolved_dirs[2]
 
 
+def _has_live_llm_credentials(env_values: dict[str, str]) -> bool:
+    """Presence/stat-only check for live LLM credentials (never reads or prints secret bytes)."""
+    def _env_or_file(name: str) -> str:
+        return (os.environ.get(name) or env_values.get(name) or "").strip()
+
+    if any(_env_or_file(k) for k in ("GEMINI_API_KEY", "OPENAI_API_KEY", "FRONTIER_API_BASE", "OPENAI_API_BASE", "OLLAMA_API_BASE")):
+        return True
+    key_file = _env_or_file("GEMINI_API_KEY_FILE") or "~/.config/frontier/gemini_api_key"
+    try:
+        candidate = Path(key_file).expanduser()
+        return candidate.is_file() and candidate.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def _print_zero_key_cold_start_hint(command: str, *, reason: str, dotenv_hint: str = "") -> None:
+    suffix = f" ({dotenv_hint})" if dotenv_hint else ""
+    print(f"frontier: {reason}{suffix}", file=sys.stderr)
+    print(
+        f"Try zero-key `python3 -m frontier proof`, `python3 -m frontier gauntlet`, "
+        f"or pass `--backend replay --replay-file <trace.jsonl>` (or `--backend mock`) to `frontier {command}`.",
+        file=sys.stderr,
+    )
+
+
+def _check_file_not_binary(path: Path) -> None:
+    r"""Refuse binary magic bytes (%PDF-, PK\x03\x04, \x00) before passing a file to text auditors."""
+    raw_path = Path(path)
+    try:
+        resolved = resolve_trusted_root(raw_path)
+        with read_file(resolved) as handle:
+            head = handle.read(8192)
+    except (OSError, ValueError):
+        return
+    check_not_binary(head, raw_path.name)
+
+
 def _run(args):
     _refuse_site_lock_outputs(args.output_dir, args.traces_dir, logs=(args.record_file,))
     cwd = resolve_trusted_root(Path.cwd())
@@ -510,19 +704,48 @@ def _run(args):
     # Environment files are explicitly opted in and scoped to the invocation directory.
     if env_file is not None and not env_file.is_relative_to(root) and not env_file.is_relative_to(cwd):
         raise ValueError("The environment file must be within the configured workspace")
-    config = FrontierConfig.load(
-        workspace_root=root, env_file=env_file, backend=args.backend, model=args.model,
-        api_base=args.api_base, search_backend=args.search_backend, searxng_url=args.searxng_url,
-        thinking_level=args.thinking_level, max_run_cost_usd=args.max_run_cost_usd,
-        max_total_cost_usd=args.max_total_cost_usd, max_run_tokens=args.max_run_tokens,
-        max_llm_calls=args.max_llm_calls, enable_search_grounding=args.enable_search_grounding,
-        reviewer_name=args.reviewer_name, voice=args.voice, beat=args.beat,
-        mode=args.mode,
-        memory_dir=assert_non_symlink_dir(args.memory_dir) if args.memory_dir is not None else None,
-        profile_path=resolve_trusted_root(args.profile) if args.profile is not None else None,
-        subscription_dir=resolve_trusted_root(args.subscription_dir) if args.subscription_dir is not None else None,
-        state_dir=state_dir, output_dir=output_dir, traces_dir=traces_dir,
+    env_values = _dotenv(env_file) if env_file is not None else {}
+    explicit_backend = (
+        (args.backend or "").strip()
+        or os.environ.get("FRONTIER_BACKEND", "").strip()
+        or env_values.get("FRONTIER_BACKEND", "").strip()
     )
+    if not explicit_backend:
+        if args.replay_file is not None:
+            raise ValueError("Use --replay-file with --backend replay")
+        has_creds = _has_live_llm_credentials(env_values)
+        reason = (
+            f"no --backend specified for `frontier {args.command}` "
+            "(refusing silent mock fallback; pass `--backend gemini-api` for live calls)"
+            if has_creds
+            else f"no live LLM credentials or backend configured for `frontier {args.command}` "
+            "(refusing silent mock fallback)"
+        )
+        _print_zero_key_cold_start_hint(
+            args.command,
+            reason=reason,
+            dotenv_hint=dotenv_opt_in_hint(env_file),
+        )
+        return EXIT_CLI_USAGE
+    try:
+        config = FrontierConfig.load(
+            workspace_root=root, env_file=env_file, backend=args.backend, model=args.model,
+            api_base=args.api_base, search_backend=args.search_backend, searxng_url=args.searxng_url,
+            thinking_level=args.thinking_level, max_run_cost_usd=args.max_run_cost_usd,
+            max_total_cost_usd=args.max_total_cost_usd, max_run_tokens=args.max_run_tokens,
+            max_llm_calls=args.max_llm_calls, enable_search_grounding=args.enable_search_grounding,
+            reviewer_name=args.reviewer_name, voice=args.voice, beat=args.beat,
+            mode=args.mode,
+            memory_dir=assert_non_symlink_dir(args.memory_dir) if args.memory_dir is not None else None,
+            profile_path=resolve_trusted_root(args.profile) if args.profile is not None else None,
+            subscription_dir=resolve_trusted_root(args.subscription_dir) if args.subscription_dir is not None else None,
+            state_dir=state_dir, output_dir=output_dir, traces_dir=traces_dir,
+        )
+    except ValueError as error:
+        if "Set GEMINI_API_KEY_FILE or GEMINI_API_KEY" in str(error):
+            _print_zero_key_cold_start_hint(args.command, reason=_safe_text(error))
+            return EXIT_CLI_USAGE
+        raise
     if config.enable_search_grounding:
         print(
             "frontier: warning: --enable-search-grounding is suppressed on untrusted corpus prompts",
@@ -1161,11 +1384,13 @@ def _redline(args) -> int:
     if str(args.draft) == "-":
         op_kill.assert_alive("redline", "read stdin")
         data = _read_stdin_draft()
+        check_not_binary(data, "stdin")
         with tempfile.TemporaryDirectory(prefix="frontier-stdin-draft-") as tmp:
             staged = resolve_trusted_root(Path(tmp)) / "stdin_draft.md"
             atomic_write(staged, data, exclusive=True)
             report = audit_draft(staged)
     else:
+        _check_file_not_binary(args.draft)
         report = audit_draft(args.draft)
 
     if args.json:
@@ -1210,25 +1435,50 @@ def _validate_git_diff_request(git_range: str, git_file: str) -> tuple[str, str]
     return revs[0], revs[1]
 
 
+def _kill_process_group(proc: subprocess.Popen) -> None:
+    """Terminate an entire child session via os.killpg so no orphaned grandchildren survive."""
+    if proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    try:
+        proc.wait(timeout=2.0)
+    except subprocess.TimeoutExpired:
+        pass
+
+
 def _git_object_query(repo_dir: Path, flag: str, rev: str, git_file: str, op_kill: KillSwitch) -> str:
     """Run ``git cat-file -t`` or ``-s`` on ``<rev>:<file>`` and return its one-line answer."""
     op_kill.assert_alive("diff", "git_blob")
-    try:
-        proc = subprocess.run(
-            ["git", "-C", str(repo_dir), "cat-file", flag, f"{rev}:{git_file}"],
-            capture_output=True,
-            check=False,
-            timeout=_GIT_QUERY_TIMEOUT_SEC,
-        )
-    except subprocess.TimeoutExpired:
-        raise ValueError("git cat-file timed out") from None
-    if proc.returncode != 0:
-        lines = proc.stderr.decode("utf-8", errors="replace").strip().splitlines()
+    with subprocess.Popen(
+        ["git", "-C", str(repo_dir), "cat-file", flag, f"{rev}:{git_file}"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    ) as proc:
+        try:
+            stdout, stderr = proc.communicate(timeout=_GIT_QUERY_TIMEOUT_SEC)
+        except subprocess.TimeoutExpired:
+            _kill_process_group(proc)
+            raise ValueError("git cat-file timed out") from None
+        finally:
+            _kill_process_group(proc)
+        returncode = proc.returncode
+    if returncode != 0:
+        lines = stderr.decode("utf-8", errors="replace").strip().splitlines()
         reason = lines[0][:240] if lines else "no error output"
         raise ValueError(
-            f"git cat-file failed for revision {rev!r} (exit {proc.returncode}): {redact_secrets(reason)}"
+            f"git cat-file failed for revision {rev!r} (exit {returncode}): {redact_secrets(reason)}"
         )
-    return proc.stdout.decode("utf-8", errors="replace").strip()
+    return stdout.decode("utf-8", errors="replace").strip()
 
 
 def _check_git_blob_bounds(repo_dir: Path, rev: str, git_file: str, op_kill: KillSwitch) -> None:
@@ -1257,6 +1507,7 @@ def _git_blob(repo_dir: Path, rev: str, git_file: str, op_kill: KillSwitch) -> b
         stdout=subprocess.PIPE,
         # An unread stderr pipe could fill and stall the child.
         stderr=subprocess.DEVNULL,
+        start_new_session=True,
     ) as proc:
         try:
             with selectors.DefaultSelector() as selector:
@@ -1281,8 +1532,7 @@ def _git_blob(repo_dir: Path, rev: str, git_file: str, op_kill: KillSwitch) -> b
             except subprocess.TimeoutExpired:
                 raise ValueError("git cat-file timed out") from None
         finally:
-            if proc.poll() is None:
-                proc.kill()
+            _kill_process_group(proc)
     if returncode != 0:
         raise ValueError(f"git cat-file failed for revision {rev!r} (exit {returncode})")
     return b"".join(chunks)
@@ -1420,6 +1670,8 @@ def _diff(args) -> int:
     if args.git_range is not None:
         report = _run_git_diff(args, op_kill)
     else:
+        _check_file_not_binary(args.before)
+        _check_file_not_binary(args.after)
         report = run_claim_diff(
             args.before,
             args.after,
@@ -1828,10 +2080,40 @@ def _lessons(args) -> int:
 
 
 def main(argv=None) -> int:
+    preflight_error = _runtime_preflight_error()
+    if preflight_error is not None:
+        sys.stderr.write(preflight_error + "\n")
+        return EXIT_CLI_USAGE
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] in _LAZY_SUBCOMMANDS:
+        try:
+            return _dispatch_lazy_subcommand(raw_argv[0], raw_argv[1:])
+        except KeyboardInterrupt:
+            return 130
+        except KillSwitchTripped as error:
+            print(f"frontier: {_safe_text(error)}", file=sys.stderr)
+            return 130
+        except BudgetExceededError as error:
+            print(f"frontier: {_safe_text(error)}", file=sys.stderr)
+            return 42
+        except BinaryDocumentError as error:
+            print(f"frontier: {_safe_text(error)}", file=sys.stderr)
+            return EXIT_CLI_USAGE
+        except (OSError, RuntimeError, ValueError, RecursionError) as error:
+            print(f"frontier: {_safe_text(error)}", file=sys.stderr)
+            return 1
+        except Exception as error:
+            print(
+                f"frontier: internal error ({type(error).__name__}): {_safe_text(error)}",
+                file=sys.stderr,
+            )
+            return EXIT_INTERNAL_ERROR
     try:
-        args = _parser().parse_args(argv)
+        args = _parser().parse_args(raw_argv)
     except SystemExit as error:
-        return int(error.code)
+        if error.code is None:
+            return 0
+        return int(error.code) if isinstance(error.code, int) else 1
     try:
         if args.command in {"run", "ask"}:
             return _run(args)
@@ -1984,6 +2266,11 @@ def main(argv=None) -> int:
                 if not 0 <= args.port <= 65535:
                     raise ValueError("Port must be between 0 and 65535")
                 with MonitorServer(monitor, args.port) as server:
+                    if server.fallback_used:
+                        print(
+                            f"frontier: port {server.requested_port} in use; bound monitor to {server.url}",
+                            file=sys.stderr,
+                        )
                     print(server.url, flush=True)
                     try:
                         threading.Event().wait()
@@ -2002,12 +2289,23 @@ def main(argv=None) -> int:
                     print("KILL_SWITCH " + (f"TRIPPED · {_safe_text(state['kill_reason'])}"
                                             if state["kill_switch_tripped"] else "clear"))
         return 0
+    except KeyboardInterrupt:
+        return 130
     except KillSwitchTripped as error:
         print(f"frontier: {_safe_text(error)}", file=sys.stderr)
         return 130
     except BudgetExceededError as error:
         print(f"frontier: {_safe_text(error)}", file=sys.stderr)
         return 42
-    except (OSError, RuntimeError, ValueError, RecursionError, ArithmeticError, KeyError, TypeError) as error:
+    except BinaryDocumentError as error:
+        print(f"frontier: {_safe_text(error)}", file=sys.stderr)
+        return EXIT_CLI_USAGE
+    except (OSError, RuntimeError, ValueError, RecursionError) as error:
         print(f"frontier: {_safe_text(error)}", file=sys.stderr)
         return 1
+    except Exception as error:
+        print(
+            f"frontier: internal error ({type(error).__name__}): {_safe_text(error)}",
+            file=sys.stderr,
+        )
+        return EXIT_INTERNAL_ERROR

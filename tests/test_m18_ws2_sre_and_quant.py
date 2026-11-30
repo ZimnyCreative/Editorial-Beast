@@ -1295,6 +1295,139 @@ class TestQuantG6Regressions(unittest.TestCase):
         )
         self.assertEqual(classify_cell_claim_against_receipt("0.25 MW", "250 kW"), "HELD")
 
+    def test_r6_all_six_regressions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            # R6 P1 #1: Recheck isolates sibling series under shared predicate AND power conversion
+            r_s1 = t / "r_s1"
+            r_s2 = t / "r_s2"
+            r_s1.mkdir()
+            r_s2.mkdir()
+            (r_s1 / "inc.md").write_text(
+                "# Income ($ in millions)\n\nRetail division operating income was $31 in Q3 2026.\n",
+                encoding="utf-8",
+            )
+            (r_s2 / "inc.md").write_text(
+                "# Income ($ in millions)\n\nOperating income was $31 for Cloud and $42 for Retail in Q3 2026.\n",
+                encoding="utf-8",
+            )
+            d_s = t / "d_s.md"
+            d_s.write_text("Retail division operating income was $31M in Q3 2026 [S001].\n", encoding="utf-8")
+            l_s = t / "s.lock"
+            self.assertTrue(run_redline(d_s, receipts_dir=r_s1, lock_path=l_s, strict=True)["ok"])
+            rec_s = run_recheck(l_s, r_s2)
+            self.assertFalse(rec_s["ok"])
+            self.assertEqual(rec_s["claims"][0]["status"], "MAGNITUDE_DRIFT")
+
+            r_p1 = t / "r_p1"
+            r_p2 = t / "r_p2"
+            r_p1.mkdir()
+            r_p2.mkdir()
+            (r_p1 / "grid.md").write_text(
+                "# Substation Telemetry Spec\n\nThe battery is rated 0.25 MW in Q3.\n",
+                encoding="utf-8",
+            )
+            (r_p2 / "grid.md").write_text(
+                "# Substation Telemetry Spec\n\nThe battery is rated 75 MW in Q3, while the solar array is rated 250 kW in Q3.\n",
+                encoding="utf-8",
+            )
+            d_p = t / "d_p.md"
+            d_p.write_text("The battery is rated 0.25 MW in Q3 [S001].\n", encoding="utf-8")
+            l_p = t / "p.lock"
+            rep_p1 = run_redline(d_p, receipts_dir=r_p1, lock_path=l_p, strict=True)
+            self.assertTrue(rep_p1["ok"])
+            self.assertEqual(rep_p1["locked_claims_count"], 1)
+            rec_p = run_recheck(l_p, r_p2)
+            self.assertFalse(rec_p["ok"])
+            self.assertEqual(rec_p["claims"][0]["status"], "MAGNITUDE_DRIFT")
+
+            # R6 P1 #2: Currency header ($ in thousands) blocks raw equality in redline, recheck, & helper
+            r_cur = t / "r_cur"
+            r_cur.mkdir()
+            (r_cur / "p.md").write_text(
+                "# Payroll ($ in thousands)\n\nManufacturing payrolls gained 31,000 in October 2026.\n",
+                encoding="utf-8",
+            )
+            d_cur = t / "d_cur.md"
+            d_cur.write_text("Manufacturing payrolls gained 31,000 jobs in October 2026 [S001].\n", encoding="utf-8")
+            rep_cur = run_redline(d_cur, receipts_dir=r_cur, strict=True)
+            self.assertFalse(rep_cur["ok"])
+
+            r_c1 = t / "r_c1"
+            r_c1.mkdir()
+            (r_c1 / "p.md").write_text(
+                "# Payroll\n\nManufacturing payrolls gained 31,000 in October 2026.\n",
+                encoding="utf-8",
+            )
+            d_cnt = t / "d_cnt.md"
+            d_cnt.write_text("Manufacturing payrolls gained 31,000 in October 2026 [S001].\n", encoding="utf-8")
+            l_cnt = t / "cnt.lock"
+            self.assertTrue(run_redline(d_cnt, receipts_dir=r_c1, lock_path=l_cnt, strict=True)["ok"])
+            rec_cnt = run_recheck(l_cnt, r_cur)
+            self.assertFalse(rec_cnt["ok"])
+            self.assertNotEqual(rec_cnt["claims"][0]["status"], "HELD")
+
+            self.assertFalse(reconcile_table_value("31000", "31k", scale_header_text="Payroll ($ in thousands)")[0])
+
+            # R6 P1 #3: Revisions to '**' and '..' return UNVERIFIABLE (never HELD)
+            for idx_tok, tok in enumerate(("**", "..")):
+                r_t1 = t / f"rt1_{idx_tok}"
+                r_t2 = t / f"rt2_{idx_tok}"
+                r_t1.mkdir()
+                r_t2.mkdir()
+                (r_t1 / "e.md").write_text(
+                    "# Employment (in thousands)\n\nAlpine County semiconductor employment was 31 in October 2026.\n",
+                    encoding="utf-8",
+                )
+                (r_t2 / "e.md").write_text(
+                    f"# Employment (in thousands)\n\nAlpine County semiconductor employment was revised from 31 to {tok} in October 2026.\n",
+                    encoding="utf-8",
+                )
+                d_t = t / f"dt_{idx_tok}.md"
+                d_t.write_text("Alpine County semiconductor employment was 31,000 in October 2026 [S001].\n", encoding="utf-8")
+                l_t = t / f"t_{idx_tok}.lock"
+                self.assertTrue(run_redline(d_t, receipts_dir=r_t1, lock_path=l_t, strict=True)["ok"])
+                rec_t = run_recheck(l_t, r_t2)
+                self.assertFalse(rec_t["ok"], tok)
+                self.assertEqual(rec_t["claims"][0]["status"], "UNVERIFIABLE", tok)
+
+            # R6 P1 #4: Explicit revision from 250 W to incompatible unit 250 Wh triggers MAGNITUDE_DRIFT (not HELD)
+            r_w1 = t / "r_w1"
+            r_w2 = t / "r_w2"
+            r_w1.mkdir()
+            r_w2.mkdir()
+            (r_w1 / "g.md").write_text(
+                "# Grid Battery Spec Sheet\n\nGrid battery power rating was 250 W in Q3.\n",
+                encoding="utf-8",
+            )
+            (r_w2 / "g.md").write_text(
+                "# Grid Battery Spec Sheet\n\nGrid battery power rating was revised from 250 W to 250 Wh in Q3.\n",
+                encoding="utf-8",
+            )
+            d_w = t / "d_w.md"
+            d_w.write_text("Grid battery power rating was 250 W in Q3 [S001].\n", encoding="utf-8")
+            l_w = t / "w.lock"
+            rep_w1 = run_redline(d_w, receipts_dir=r_w1, lock_path=l_w, strict=True)
+            self.assertTrue(rep_w1["ok"])
+            self.assertEqual(rep_w1["locked_claims_count"], 1)
+            rec_w = run_recheck(l_w, r_w2)
+            self.assertFalse(rec_w["ok"])
+            self.assertEqual(rec_w["claims"][0]["status"], "MAGNITUDE_DRIFT")
+
+            # R6 P2 #5: 'and a relative increase of 25% was recorded' stays joined to the transition clause
+            d_r = t / "d_r.md"
+            d_r.write_text(
+                "The default rate moved from 4.5% to 4.75% and a relative increase of 25% was recorded.\n",
+                encoding="utf-8",
+            )
+            rep_r = run_redline(d_r, strict=True, check_arithmetic=True)
+            self.assertFalse(rep_r["ok"])
+            self.assertIn("UNIT_MISMATCH", [f["kind"] for f in rep_r["findings"]])
+
+        # R6 P2 #6: 250 MW vs 250 mW preserves SI mega vs milli (MAGNITUDE_DRIFT, never HELD)
+        self.assertEqual(classify_cell_claim_against_receipt("250 MW", "250 mW"), "MAGNITUDE_DRIFT")
+        self.assertEqual(classify_cell_claim_against_receipt("1 W", "1000 mW"), "HELD")
+
 
 if __name__ == "__main__":
     unittest.main()

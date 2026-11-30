@@ -872,6 +872,8 @@ _MAGNITUDE_SUFFIX_FACTORS: dict[str, Decimal] = {
 }
 
 _POWER_UNIT_FACTORS: dict[str, tuple[str, Decimal]] = {
+    "milliwatt": ("mW", Decimal("0.001")),
+    "milliwatts": ("mW", Decimal("0.001")),
     "w": ("W", Decimal("1")),
     "watt": ("W", Decimal("1")),
     "watts": ("W", Decimal("1")),
@@ -890,6 +892,10 @@ _POWER_UNIT_FACTORS: dict[str, tuple[str, Decimal]] = {
 }
 
 _ENERGY_UNIT_FACTORS: dict[str, tuple[str, Decimal]] = {
+    "milliwatt-hour": ("mWh", Decimal("0.001")),
+    "milliwatt-hours": ("mWh", Decimal("0.001")),
+    "milliwatt hour": ("mWh", Decimal("0.001")),
+    "milliwatt hours": ("mWh", Decimal("0.001")),
     "wh": ("Wh", Decimal("1")),
     "watt-hour": ("Wh", Decimal("1")),
     "watt-hours": ("Wh", Decimal("1")),
@@ -939,7 +945,10 @@ _RATE_SHARED_SUBJ_AND_RE = re.compile(
     r"gained|gaining|added|adding|hiked|hiking|fell|falling|dropped|dropping|declined|declining|"
     r"decreased|decreasing|cut|cutting|slipped|slipping|lost|losing|shed|shedding|up|down|"
     r"was|were|is|are|marked|marking|represented|representing|equaled|equaling|"
-    r"(?:a|an)\s+[+\-−]?\d|by\b|[+\-−]\d)",
+    r"(?:a|an)\s+[+\-−]?\d|"
+    r"(?:a|an)\s+(?:relative\s+)?(?:rise|increase|gain|jump|hike|uptick|expansion|widening|"
+    r"drop|decline|decrease|fall|cut|reduction|slip|contraction|narrowing)\s+(?:of|by)\s+[+\-−]?\d|"
+    r"by\b|[+\-−]\d)",
     re.I,
 )
 _POWER_AFTER_BOUNDARY_RE = re.compile(
@@ -1099,7 +1108,12 @@ def is_suppressed_value(value: object) -> bool:
 
 def normalize_power_energy_unit(unit: str) -> tuple[str, str, Decimal] | None:
     """Return ``(dimension, canonical_unit, base_factor)`` for power (``W``) or energy (``Wh``) units."""
-    key = " ".join(unit.strip().split()).casefold()
+    stripped = " ".join(unit.strip().split())
+    if stripped == "mW":
+        return ("power", "mW", Decimal("0.001"))
+    if stripped == "mWh":
+        return ("energy", "mWh", Decimal("0.001"))
+    key = stripped.casefold()
     if key in _ENERGY_UNIT_FACTORS:
         canon, factor = _ENERGY_UNIT_FACTORS[key]
         return ("energy", canon, factor)
@@ -1340,11 +1354,11 @@ def reconcile_table_value(
     prose_dec, prose_unit = parse_accounting_decimal(prose_value, field="prose_value")
     headers = detect_table_scale_headers(scale_header_text) if scale_header_text else []
     cell_has_explicit_suffix = _cell_has_explicit_magnitude_suffix(cell.raw, cell.unit)
+    eff_cell_unit = "$" if (headers and headers[-1].currency == "$" and cell.unit == "count") else cell.unit
 
     if headers and not cell_has_explicit_suffix and cell.unit in ("count", "$"):
         governing = headers[-1]
-        eff_cell_currency = cell.unit == "$" or governing.currency == "$"
-        unit_ok = prose_unit in ("count", "$") and ((prose_unit == "$") == eff_cell_currency)
+        unit_ok = prose_unit in ("count", "$") and ((prose_unit == "$") == (eff_cell_unit == "$"))
         if not unit_ok:
             return False, cell.value, "UNIT_MISMATCH"
         with _exact_decimal_context(prose_dec, cell.value, governing.multiplier):
@@ -1353,9 +1367,9 @@ def reconcile_table_value(
             return True, scaled_default, "HELD"
     else:
         units_match = (
-            prose_unit == cell.unit
-            or (prose_unit == "count" and cell.unit not in ("$", "%"))
-            or (cell.unit == "count" and prose_unit not in ("$", "%"))
+            prose_unit == eff_cell_unit
+            or (prose_unit == "count" and eff_cell_unit not in ("$", "%"))
+            or (eff_cell_unit == "count" and prose_unit not in ("$", "%"))
         )
         if not units_match:
             return False, cell.value, "UNIT_MISMATCH"

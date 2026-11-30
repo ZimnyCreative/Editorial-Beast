@@ -1,0 +1,30 @@
+{
+  "schema_version": "m17s3.sealed_concession.v1",
+  "concession_id": "sre-checkout-api-nov2026-slo-concession",
+  "predicate_sha256": "3fe9902be102a43d185aefb27d49b15b48207dcf2bc80faad7489ac9eb04b383",
+  "comparison_rules": {
+    "logic": "OR",
+    "tie_policy": "inclusive_triggers",
+    "clauses": {
+      "checkout_api_p99_latency_ms": {
+        "comparator": ">=",
+        "threshold": "250",
+        "baseline_value": "142",
+        "tie_triggers": true,
+        "unit": "ms"
+      },
+      "checkout_api_error_budget_remaining_pct": {
+        "comparator": "<=",
+        "threshold": "40",
+        "baseline_value": "84.2",
+        "tie_triggers": true,
+        "unit": "%"
+      }
+    }
+  },
+  "text_falsified": "RETRACTION & RELEASE HALT. Production telemetry tripped our pre-registered checkout-api SLO breach falsifier (rolling 24-hour p99 latency >= 250 ms or 30-day error budget remaining <= 40%). We retract the November 28 post-failover stability assessment without qualification, freeze non-essential deploys on checkout-api, and halt downstream customer renewal claims pinned to this lock.",
+  "text_survives": "SLO ASSESSMENT HOLDS, NOT PROVEN. Neither pre-registered checkout-api tripwire fired in the latest telemetry snapshot. The November 28 post-failover stability assessment remains standing; survival under one observation window is not proof of permanent stability and continuous alerting remains active.",
+  "text_halt": "HOLD, NO JUDGMENT. Telemetry for checkout-api could not be verified (pre-window, missing, or failed integrity checks). We neither publish a retraction nor certify stability until valid primary telemetry arrives.",
+  "pre_committed_at_utc": "2026-11-28T14:00:00Z",
+  "commitment_sha256": "93348918af55fce1b11a830c22bf7ecc9a606ab30a4d5d86222843fd5af59378"
+}

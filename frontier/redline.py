@@ -41,7 +41,17 @@ from frontier.corpus import (
     ingest_corpus,
     ingest_corpus_file,
 )
-from frontier.lint_arithmetic import ArithmeticFinding, lint_draft_arithmetic
+from frontier.lint_arithmetic import (
+    ArithmeticFinding,
+    BPS_PP_RELATIVE_PCT_CONFLATION,
+    POWER_ENERGY_UNIT_MISMATCH,
+    TableScaleHeader,
+    detect_table_scale_headers,
+    is_suppressed_value,
+    lint_draft_arithmetic,
+    lint_quant_units,
+    normalize_power_energy_unit,
+)
 from frontier.learning import (
     DEFAULT_ESCALATION_THRESHOLD,
     REDLINE_KIND_TO_DEFECT,
@@ -215,8 +225,11 @@ _PART_WHOLE_CUE_RE = re.compile(
 
 # Numeric extraction: strict left boundary, no quadratic sign-space backtracking, scoped case-insensitive units.
 _UNIT_ALT = (
-    r"(?:%|(?:(?i:percent|percentage\s+points?|pp|k|thousand|million|billion|"
-    r"days?|hours?|minutes?|weeks?|months?|years?|copies|books|items|readers|accounts|sites|trips|delays|jobs|ms)|M|B|m)\b)"
+    r"(?:%|(?:kWh|MWh|GWh|TWh|mWh|Wh|kW|MW|GW|TW|mW|W|"
+    r"(?i:kilowatt[-\s]+hours?|megawatt[-\s]+hours?|gigawatt[-\s]+hours?|terawatt[-\s]+hours?|milliwatt[-\s]+hours?|watt[-\s]+hours?|"
+    r"kilowatts?|megawatts?|gigawatts?|terawatts?|milliwatts?|watts?|"
+    r"basis\s+points?|bps|percentage\s+points?|pp|percent|k|thousand|million|billion|trillion|"
+    r"days?|hours?|minutes?|weeks?|months?|years?|copies|books|items|readers|accounts|sites|trips|delays|jobs|ms)|M|B|T|m)\b)"
 )
 _NUMBER_RE = re.compile(
     r"(?<![A-Za-z0-9.])(?:(?P<sign>[+−-])\s*)?(?P<currency>\$)?"
@@ -227,18 +240,30 @@ _NUMBER_RE = re.compile(
 # Revision transitions inside new filings ("revised from -23,000 jobs to +21,000 jobs" or "revised up to +21,000 from -23,000").
 _REV_UNIT_SUFFIX = r"(?:\s*" + _UNIT_ALT + r")?"
 _REV_NUM_EXPR = r"(?:[+−-]\s*)?\$?" + _DEC_CORE + _REV_UNIT_SUFFIX
+_REV_QUALIFIER = (
+    r"(?:(?:approximately|approx\.?|about|roughly|nearly|around|almost|over|under|"
+    r"at\s+least|at\s+most|more\s+than|less\s+than)\s+)?"
+)
+_REV_VERB_EXPR = (
+    r"(?:revised|updated|corrected|adjusted|changed|restated|amended|"
+    r"revises|updates|corrects|adjusts|changes|restates|amends)"
+)
 _REVISION_FROM_TO_RE = re.compile(
-    r"\b(?:revised|updated|corrected|adjusted|changed|restated)\b[^.;!?\n]{0,48}?\bfrom\s+"
-    r"(?P<old>" + _REV_NUM_EXPR + r")\s+"
+    r"\b" + _REV_VERB_EXPR + r"\b[^.;!?\n]{0,48}?\bfrom\s+"
+    + _REV_QUALIFIER
+    + r"(?P<old>" + _REV_NUM_EXPR + r")\s+"
     r"to\s+"
-    r"(?P<new>" + _REV_NUM_EXPR + r")",
+    + _REV_QUALIFIER
+    + r"(?P<new>" + _REV_NUM_EXPR + r")",
     re.I,
 )
 _REVISION_TO_FROM_RE = re.compile(
-    r"\b(?:revised|updated|corrected|adjusted|changed|restated)\b[^.;!?\n]{0,48}?\bto\s+"
-    r"(?P<new>" + _REV_NUM_EXPR + r")\s+"
+    r"\b" + _REV_VERB_EXPR + r"\b[^.;!?\n]{0,48}?\bto\s+"
+    + _REV_QUALIFIER
+    + r"(?P<new>" + _REV_NUM_EXPR + r")\s+"
     r"from\s+"
-    r"(?P<old>" + _REV_NUM_EXPR + r")",
+    + _REV_QUALIFIER
+    + r"(?P<old>" + _REV_NUM_EXPR + r")",
     re.I,
 )
 _PREVIOUSLY_CUE_RE = re.compile(r"\b(?:previously|earlier|originally|formerly)\b", re.I)
@@ -247,8 +272,9 @@ _STAT_METHOD_RE = re.compile(
     re.I,
 )
 _ANY_REVISION_CUE_RE = re.compile(
-    r"\b(?:revis(?:e|es|ed|ion|ions)|correct(?:s|ed|ion|ions)|restat(?:es|ed|ement|ements)|"
-    r"updat(?:e|es|ed)|adjusted|previously|earlier|originally|formerly|instead\s+of)\b",
+    r"\b(?:revis(?:e|es|ed|ing|ion|ions)|correct(?:s|ed|ing|ion|ions)|restat(?:es|ed|ing|ement|ements)|"
+    r"updat(?:e|es|ed|ing)|adjust(?:s|ed|ing|ment|ments)|chang(?:e|es|ed|ing)|amend(?:s|ed|ing|ment|ments)|"
+    r"previously|earlier|originally|formerly|instead\s+of)\b",
     re.I,
 )
 _STRUCTURED_SOURCE_EXTS = frozenset({".csv", ".tsv", ".json", ".jsonl", ".xml", ".rss", ".atom", ".eml", ".ics"})
@@ -456,14 +482,84 @@ def extract_numbers(text: str) -> list[ExtractedNumber]:
         if dec is None:
             continue
         suffix_orig = (m.group("suffix") or "").strip()
-        suffix_low = suffix_orig.casefold()
+        suffix_low = " ".join(suffix_orig.split()).casefold()
         currency = m.group("currency") or ""
         sign_str = m.group("sign") or ""
         has_grouping = "," in raw_num or "_" in raw_num
 
-        # Only skip ungrouped bare 4-digit calendar years (never skip comma-grouped "2,000").
+        # Detect accounting parenthetical negatives such as (1,250.00), ($42.5M), ( 42.5 ), or | (350) | in O(1).
+        n_len = len(norm)
+        left_i = m.start() - 1
+        while left_i >= 0 and m.start() - left_i <= 4 and norm[left_i] in (" ", "\t"):
+            left_i -= 1
+        has_open_paren = left_i >= 0 and norm[left_i] == "("
+        right_i = m.end()
+        while right_i < n_len and right_i - m.end() <= 4 and norm[right_i] in (" ", "\t"):
+            right_i += 1
+        has_close_paren = right_i < n_len and norm[right_i] == ")"
+        is_phone_area_code = has_open_paren and has_close_paren and bool(
+            re.match(r"^\)[ \t]{0,4}\d{3}[-.\s]\d{4}\b", norm[right_i : min(n_len, right_i + 20)])
+        )
+        in_table_cell_parens = False
+        if has_open_paren and has_close_paren:
+            p = left_i - 1
+            while p >= 0 and norm[p] in (" ", "\t"):
+                p -= 1
+            q = right_i + 1
+            while q < n_len and norm[q] in (" ", "\t"):
+                q += 1
+            in_table_cell_parens = (
+                (p < 0 or norm[p] in ("|", ",", "\t", ":", "\n"))
+                and (q >= n_len or norm[q] in ("|", ",", "\t", "\n"))
+            )
+        has_decimal = "." in raw_num
+
+        scale = Decimal(1)
+        unit = "$" if currency == "$" else "count"
+        pe_unit = normalize_power_energy_unit(suffix_orig) if suffix_orig else None
+        if suffix_low in ("%", "percent"):
+            unit = "%"
+        elif suffix_low in ("bps", "basis point", "basis points"):
+            unit = "bps"
+        elif suffix_low in ("pp", "percentage point", "percentage points"):
+            unit = "pp"
+        elif suffix_low in ("k", "thousand"):
+            scale = Decimal("1000")
+        elif suffix_orig == "M" or suffix_low == "million":
+            scale = Decimal("1000000")
+        elif suffix_orig == "B" or suffix_low == "billion":
+            scale = Decimal("1000000000")
+        elif suffix_orig == "T" or suffix_low == "trillion":
+            scale = Decimal("1000000000000")
+        elif suffix_orig == "m":
+            if currency == "$":
+                scale = Decimal("1000000")
+            else:
+                unit = "m"
+        elif pe_unit is not None:
+            unit = pe_unit[1]
+        elif suffix_low:
+            unit = suffix_low.rstrip("s") if suffix_low != "ms" else "ms"
+
+        is_accounting_neg = (
+            has_open_paren
+            and has_close_paren
+            and not sign_str
+            and not is_phone_area_code
+            and unit in ("$", "count")
+            and (
+                currency == "$"
+                or has_grouping
+                or scale > 1
+                or has_decimal
+                or in_table_cell_parens
+            )
+        )
+
+        # Only skip ungrouped bare 4-digit calendar years (never skip comma-grouped "2,000" or accounting negatives).
         if (
-            not suffix_low
+            not is_accounting_neg
+            and not suffix_low
             and not currency
             and not sign_str
             and not has_grouping
@@ -475,26 +571,6 @@ def extract_numbers(text: str) -> list[ExtractedNumber]:
             if not re.search(r"(?:from|to|->|→|\btotal\b|\bcount\b)\s*$", before):
                 continue
 
-        scale = Decimal(1)
-        unit = "$" if currency == "$" else "count"
-        if suffix_low in ("%", "percent"):
-            unit = "%"
-        elif suffix_low in ("pp", "percentage point", "percentage points"):
-            unit = "pp"
-        elif suffix_low in ("k", "thousand"):
-            scale = Decimal("1000")
-        elif suffix_orig == "M" or suffix_low == "million":
-            scale = Decimal("1000000")
-        elif suffix_orig == "B" or suffix_low == "billion":
-            scale = Decimal("1000000000")
-        elif suffix_orig == "m":
-            if currency == "$":
-                scale = Decimal("1000000")
-            else:
-                unit = "m"
-        elif suffix_low:
-            unit = suffix_low.rstrip("s") if suffix_low != "ms" else "ms"
-
         try:
             val = dec * scale
         except (InvalidOperation, ArithmeticError):
@@ -502,7 +578,13 @@ def extract_numbers(text: str) -> list[ExtractedNumber]:
         if not val.is_finite():
             continue
 
-        if sign_str == "-":
+        span = (m.start(), m.end())
+        raw_out = m.group(0).strip()
+        if is_accounting_neg:
+            val = -abs(val)
+            span = (left_i, right_i + 1)
+            raw_out = norm[span[0] : span[1]].strip()
+        elif sign_str == "-":
             val = -abs(val)
         elif sign_str == "+":
             val = abs(val)
@@ -515,7 +597,7 @@ def extract_numbers(text: str) -> list[ExtractedNumber]:
                 val = -abs(val)
 
         sign = -1 if val < 0 else (1 if val > 0 else 0)
-        out.append(ExtractedNumber(raw=m.group(0).strip(), value=val, unit=unit, sign=sign, span=(m.start(), m.end())))
+        out.append(ExtractedNumber(raw=raw_out, value=val, unit=unit, sign=sign, span=span))
     return out
 
 
@@ -612,7 +694,7 @@ def _line_for_offset(starts: list[int], line_nos: list[int], offset: int) -> int
 
 _SENT_SPLIT_BOUNDARY_RE = re.compile(
     r'(?<!\bJan\.)(?<!\bFeb\.)(?<!\bMar\.)(?<!\bApr\.)(?<!\bAug\.)(?<!\bSep\.)(?<!\bOct\.)(?<!\bNov\.)(?<!\bDec\.)(?<!\bSept\.)'
-    r'(?<!\bU\.S\.)(?<!\bU\.K\.)'
+    r'(?<!\bU\.S\.)(?<!\bU\.K\.)(?<!\b(?i:approx)\.)(?<!\b(?i:e\.g)\.)(?<!\b(?i:i\.e)\.)(?<!\b(?i:vs)\.)(?<!\b(?i:no)\.)'
     r'(?<=[.!?])(?:["”’\)\]]+)?(?:\s*\[S\d{3,}(?::L\d+)?(?:\s*,\s*S\d{3,}(?::L\d+)?)*\])*(\s+)(?=[A-Z0-9$"“\(])'
 )
 
@@ -1122,11 +1204,47 @@ def _best_window_similarity(q_tokens: list[str], s_tokens: list[str]) -> float:
     return best
 
 
+_ABBREV_SPLIT_END_RE = re.compile(r"\b(?:approx|e\.g|i\.e|vs|no)\.$", re.I)
+
+
 def _all_source_quotes(sources: list[CorpusSource]) -> list[tuple[CorpusSource, VerifiedQuote]]:
+    from dataclasses import replace as _dc_replace
+
     rows: list[tuple[CorpusSource, VerifiedQuote]] = []
     for src in sources:
+        is_structured = Path(src.rel_path).suffix.casefold() in _STRUCTURED_SOURCE_EXTS
         for q in src.quotes:
-            if q.quotable and q.text.strip():
+            if not (q.quotable and q.text.strip()):
+                continue
+            can_merge = False
+            if (
+                rows
+                and rows[-1][0].source_id == src.source_id
+                and rows[-1][1].line_end in (q.line_start, q.line_start - 1)
+                and _ABBREV_SPLIT_END_RE.search(rows[-1][1].text.rstrip())
+            ):
+                prev_text = rows[-1][1].text.rstrip()
+                next_text = q.text.lstrip()
+                merged_space = f"{prev_text} {next_text}"
+                if merged_space in src.clean_text:
+                    can_merge = True
+                elif (
+                    not is_structured
+                    and rows[-1][1].line_end + 1 == q.line_start
+                    and f"{prev_text}\n{next_text}" in src.clean_text
+                ):
+                    can_merge = True
+            if can_merge:
+                prev_src, prev_q = rows[-1]
+                rows[-1] = (
+                    prev_src,
+                    _dc_replace(
+                        prev_q,
+                        text=f"{prev_q.text.rstrip()} {q.text.lstrip()}",
+                        line_end=q.line_end,
+                    ),
+                )
+            else:
                 rows.append((src, q))
     return rows
 
@@ -1444,6 +1562,396 @@ def _portable_output_path(path: Path, anchor: Path | None = None) -> str:
     return resolved.name
 
 
+_EXPLICIT_MAG_SUFFIX_RE = re.compile(
+    r"(?:(?i:(?<![A-Za-z])(?:thousand|million|billion|trillion))|(?<=[\d\s])[kKMBT])$"
+)
+_INLINE_SUPPRESSION_RE = re.compile(
+    r"(?:"
+    r"(?P<tok_paren>(?i:\((?:NA|N/A|N\.A\.|D|S)\)))"
+    r"|(?P<tok_na>(?i:(?<![A-Za-z0-9/])(?:N/A|N\.A\.)(?![A-Za-z0-9/]))|(?<![A-Za-z0-9/])NA(?![A-Za-z0-9/]))"
+    r"|(?:^|[|,:=\t])[ \t]{0,4}(?P<tok_cell>---|--|—|–|−|-|\*\*|\*|\.\.\.|\.\.)[ \t]{0,4}(?:$|[|,;\t.])"
+    r"|(?:\b(?:to|with|as|was|were|is|are|at|of)[ \t]+)(?P<tok_prose>---|--|—|–|−|-|\*\*|\*|\.\.\.|\.\.)"
+    r"(?:[ \t]+(?:(?i:jobs?|workers?|employees?|dollars?|units?|people|persons?|bps|pp|percent|ms)|%|kWh|MWh|GWh|TWh|mWh|Wh|kW|MW|GW|TW|mW|W))?"
+    r"(?:$|[|,;\t.]|[ \t]+(?:in|for|on|during|across|from|per|as|while|whereas|and|but|by)\b)"
+    r")"
+)
+
+
+_PRIOR_REPORTED_AS_RE = re.compile(
+    r"\b(?:previously|formerly|earlier|originally|initially)\s+"
+    r"(?:reported|listed|shown|recorded|estimated|published|stated)\s+as\s*$",
+    re.I,
+)
+_DIRECT_REV_TO_END_RE = re.compile(
+    r"\b(?:corrected|revised|amended|restated|updated|changed|adjusted)\s+"
+    r"(?:upward\s+|downward\s+|up\s+|down\s+)?to\s+"
+    r"(?:(?:approximately|approx\.?|about|roughly|nearly|around|almost|over|under|"
+    r"at\s+least|at\s+most|more\s+than|less\s+than)\s+)?$",
+    re.I,
+)
+
+
+def _find_suppression_matches(text: str) -> list[tuple[str, int]]:
+    """Return all ``(token, start_offset)`` statistical suppression / missing-value hits in ``text``."""
+    stripped = text.strip()
+    if is_suppressed_value(stripped):
+        return [(stripped, len(text) - len(text.lstrip()))]
+    hits: list[tuple[str, int]] = []
+    for m in _INLINE_SUPPRESSION_RE.finditer(text):
+        for g in ("tok_paren", "tok_na", "tok_cell", "tok_prose"):
+            tok = m.group(g)
+            if tok is not None and is_suppressed_value(tok):
+                hits.append((tok, m.start(g)))
+                break
+    return hits
+
+
+def _find_suppression_token(text: str) -> str | None:
+    """Return the first statistical suppression / missing-value token in ``text``, or ``None``."""
+    hits = _find_suppression_matches(text)
+    return hits[0][0] if hits else None
+
+
+def _has_explicit_magnitude_suffix(num: ExtractedNumber) -> bool:
+    raw = num.raw.strip().rstrip(")").strip()
+    if _EXPLICIT_MAG_SUFFIX_RE.search(raw):
+        return True
+    if num.unit == "$" and re.search(r"(?<=[\d\s])m$", raw):
+        return True
+    return False
+
+
+_TABLE_SECTION_BOUNDARY_RE = re.compile(
+    r"^\s*(?:#{1,6}\s+|(?:table|schedule|exhibit)\s+[A-Za-z0-9]|(?:---+|\*\*\*+|___+)\s*$)",
+    re.I,
+)
+_SETEXT_UNDERLINE_RE = re.compile(r"^\s*(?:={2,}|-{2,})\s*$")
+
+
+def _detect_table_boundaries(text: str) -> list[int]:
+    """Return 1-based line numbers where a new section or table starts (ATX, Setext, Table/Schedule, HR)."""
+    lines = text.splitlines()
+    boundaries: list[int] = []
+    for idx, line in enumerate(lines):
+        line_no = idx + 1
+        if _SETEXT_UNDERLINE_RE.match(line) and idx > 0 and lines[idx - 1].strip():
+            # Setext heading underline: the new section starts at the heading title line above it.
+            if not boundaries or boundaries[-1] != line_no - 1:
+                boundaries.append(line_no - 1)
+        elif _TABLE_SECTION_BOUNDARY_RE.match(line):
+            if not boundaries or boundaries[-1] != line_no:
+                boundaries.append(line_no)
+    return boundaries
+
+
+def _governing_scale_header(
+    headers: list[TableScaleHeader],
+    line_no: int,
+    boundaries: list[int] | None = None,
+) -> TableScaleHeader | None:
+    """Return the most recent table scale header governing ``line_no`` within the same table/section."""
+    governing: TableScaleHeader | None = None
+    for hdr in headers:
+        if hdr.line_no <= line_no and (governing is None or hdr.line_no >= governing.line_no):
+            governing = hdr
+    if governing is None:
+        return None
+    if boundaries:
+        for b_line in boundaries:
+            if governing.line_no < b_line <= line_no:
+                return None
+    return governing
+
+
+def _is_bare_parenthesized_in_text(sn: ExtractedNumber, text: str) -> bool:
+    """True in O(1) when unsigned ``sn`` is wrapped in parentheses ``( 42 )`` inside ``text``."""
+    if not text or sn.raw.lstrip().startswith(("+", "-", "(")):
+        return False
+    start, end = sn.span
+    if start <= 0 or end >= len(text):
+        return False
+    left_i = start - 1
+    while left_i >= 0 and start - left_i <= 4 and text[left_i] in (" ", "\t"):
+        left_i -= 1
+    right_i = end
+    n_len = len(text)
+    while right_i < n_len and right_i - end <= 4 and text[right_i] in (" ", "\t"):
+        right_i += 1
+    if not (left_i >= 0 and text[left_i] == "(" and right_i < n_len and text[right_i] == ")"):
+        return False
+    if re.match(r"^\)[ \t]{0,4}\d{3}[-.\s]\d{4}\b", text[right_i : min(n_len, right_i + 20)]):
+        return False
+    return True
+
+
+def _apply_governing_table_scale(
+    sn: ExtractedNumber,
+    target_unit: str,
+    header: TableScaleHeader | None,
+    *,
+    source_text: str = "",
+) -> ExtractedNumber | None:
+    """Apply a single governing table scale header to an eligible unscaled table cell."""
+    if header is None or _has_explicit_magnitude_suffix(sn):
+        return None
+    if sn.unit not in ("count", "$") or target_unit not in ("count", "job", "$"):
+        return None
+    eff_src_currency = sn.unit == "$" or header.currency == "$"
+    if (target_unit == "$") != eff_src_currency:
+        return None
+    base_val = sn.value
+    if base_val > 0 and source_text and _is_bare_parenthesized_in_text(sn, source_text):
+        base_val = -base_val
+    scaled = base_val * header.multiplier
+    return ExtractedNumber(
+        raw=sn.raw,
+        value=scaled,
+        unit=target_unit,
+        sign=-1 if scaled < 0 else (1 if scaled > 0 else 0),
+        span=sn.span,
+    )
+
+
+def _scaled_value_for_headers(
+    sn: ExtractedNumber,
+    target_unit: str,
+    target_value: Decimal,
+    headers: list[TableScaleHeader],
+    *,
+    line_no: int | None = None,
+) -> Decimal | None:
+    """Return exact scaled table value matching ``target_value`` under the governing header, or ``None``."""
+    if not headers:
+        return None
+    hdrs = [_governing_scale_header(headers, line_no)] if line_no is not None else headers
+    for hdr in hdrs:
+        scaled_num = _apply_governing_table_scale(sn, target_unit, hdr)
+        if scaled_num is not None and scaled_num.value == target_value:
+            return scaled_num.value
+    return None
+
+
+_LOCAL_SEG_SEP_RE = re.compile(r"(?:,|;|\b(?:and|while|whereas|but|versus|vs\.?)\b)", re.I)
+
+
+def _local_number_segment(text: str, span: tuple[int, int], all_spans: list[tuple[int, int]]) -> str:
+    """Return the local item/clause slice owning ``span`` without bleeding into sibling numbered items."""
+    clause = _extract_claim_clause(text, span[0])
+    if len(all_spans) < 2:
+        return clause
+    s, e = span
+    prev_end = max((pe for ps, pe in all_spans if pe <= s), default=0)
+    next_start = min((ns for ns, ne in all_spans if ns >= e), default=len(text))
+    left_chunk = text[prev_end:s]
+    if prev_end > 0:
+        sep = _LOCAL_SEG_SEP_RE.search(left_chunk)
+        if sep is not None:
+            left_chunk = left_chunk[sep.end():]
+    right_chunk = text[e:next_start]
+    if next_start < len(text):
+        sep = _LOCAL_SEG_SEP_RE.search(right_chunk)
+        if sep is not None:
+            right_chunk = right_chunk[: sep.start()]
+    return f"{left_chunk} {right_chunk}".strip()
+
+
+def _source_num_matches_draft_subject(
+    sent_subject_words: set[str],
+    sent_series_tokens: set[str],
+    vq_norm: str,
+    sn: ExtractedNumber,
+    all_src_spans: list[tuple[int, int]],
+) -> bool:
+    """True when ``sn`` in a multi-item/multi-clause passage belongs to the draft claim's subject series."""
+    sn_clause = _extract_claim_clause(vq_norm, sn.span[0])
+    is_multi = len(all_src_spans) >= 2 or sn_clause.strip(" .") != vq_norm.strip(" .")
+    if not is_multi:
+        return True
+    seg = _local_number_segment(vq_norm, sn.span, all_src_spans)
+    seg_series = _series_tokens(seg)
+    seg_words = _all_normalized_words(seg)
+    if not seg_series:
+        return True
+    if seg_series.issubset(sent_subject_words):
+        return True
+    if sent_series_tokens and sent_series_tokens.issubset(seg_words):
+        return True
+    return False
+
+
+def _check_superseded_in_passage(
+    num: ExtractedNumber,
+    vq_norm_q: str,
+    exact_hits: list[ExtractedNumber],
+    all_src_nums: list[ExtractedNumber],
+    governing_hdr: TableScaleHeader | None,
+    sent_subject_words: set[str],
+    num_is_pe: bool,
+    sent_clause: str = "",
+    require_same_clause_as_exact: bool = True,
+) -> tuple[str | None, str | ExtractedNumber | None]:
+    """Detect when ``num`` is superseded by an in-scope same-subject explicit revision in ``vq_norm_q``."""
+    if (require_same_clause_as_exact and not exact_hits) or not _ANY_REVISION_CUE_RE.search(vq_norm_q):
+        return None, None
+    vq_q_pieces = _scope_pieces(vq_norm_q)
+    ex_clauses = (
+        {vq_q_pieces[_piece_at(vq_q_pieces, ex.span[0])][3] for ex in exact_hits}
+        if require_same_clause_as_exact
+        else {p[3] for p in vq_q_pieces}
+    )
+    draft_is_fc = bool(
+        sent_clause and _FORECAST_TERM_RE.search(_strip_prepositional_forecasts(sent_clause))
+    )
+
+    def _fc_mismatch(text: str, pos: int) -> bool:
+        if not sent_clause:
+            return False
+        sub = _extract_subject_subclause(text, pos)
+        cand_fc = bool(_FORECAST_TERM_RE.search(_strip_prepositional_forecasts(sub, require_following_verb=True)))
+        return cand_fc != draft_is_fc
+
+    for s_tok, s_pos in _find_suppression_matches(vq_norm_q):
+        s_piece = vq_q_pieces[_piece_at(vq_q_pieces, s_pos)]
+        if s_piece[3] not in ex_clauses:
+            continue
+        if _is_negated_or_hypothetical(vq_norm_q, s_pos) or _fc_mismatch(vq_norm_q, s_pos):
+            continue
+        if not _same_subject_series(sent_subject_words, vq_norm_q, s_pos):
+            continue
+        if sent_clause and not _same_reporting_scope(
+            sent_clause, vq_norm_q, matched_num_span=(s_pos, s_pos + len(s_tok)), passage_is_normalized=True
+        ):
+            continue
+        before_s = vq_norm_q[s_piece[0] : s_pos]
+        if _PRIOR_REPORTED_AS_RE.search(before_s):
+            continue
+        if _EXPLICIT_REV_TO_RE.search(before_s) or (
+            require_same_clause_as_exact and re.search(r"\b(?:to|with|as)\s*$", before_s, re.I)
+        ):
+            return "SUPPRESSED", s_tok
+
+    rev_q_text = _strip_stat_method_phrases(vq_norm_q)
+    rev_q_pieces = _scope_pieces(rev_q_text)
+    for pat in (_REVISION_FROM_TO_RE, _REVISION_TO_FROM_RE):
+        for rm in pat.finditer(rev_q_text):
+            if _SCOPE_CLAUSE_SPLIT_RE.search(rev_q_text[rm.start() : rm.end()]):
+                continue
+            if rev_q_pieces[_piece_at(rev_q_pieces, rm.start())][3] not in ex_clauses:
+                continue
+            if _is_negated_or_hypothetical(rev_q_text, rm.start()) or _fc_mismatch(rev_q_text, rm.start()):
+                continue
+            if not _same_subject_series(sent_subject_words, rev_q_text, rm.start()):
+                continue
+            if sent_clause and not _same_reporting_scope(
+                sent_clause, rev_q_text, matched_num_span=rm.span(), passage_is_normalized=True
+            ):
+                continue
+            old_ns = extract_numbers(rm.group("old"))
+            new_ns = extract_numbers(rm.group("new"))
+            if not old_ns or not new_ns:
+                continue
+            on, nn = old_ns[0], new_ns[0]
+            if governing_hdr is not None:
+                on = _apply_governing_table_scale(on, num.unit, governing_hdr, source_text=rm.group("old")) or on
+                nn = _apply_governing_table_scale(nn, num.unit, governing_hdr, source_text=rm.group("new")) or nn
+            on_cmp = _convert_power_energy_to_unit(on, num.unit) if (num_is_pe and on.unit != num.unit) else on
+            nn_cmp = _convert_power_energy_to_unit(nn, num.unit) if (num_is_pe and nn.unit != num.unit) else nn
+            on_unit_ok = on_cmp is not None and (
+                on_cmp.unit == num.unit or (on_cmp.unit == "count" and nn_cmp is not None and nn_cmp.unit == num.unit)
+            )
+            if not on_unit_ok or on_cmp is None or on_cmp.value != num.value:
+                continue
+            if nn_cmp is None or not _units_compatible(nn_cmp.unit, num.unit):
+                return "UNIT_INCOMPAT", nn
+            if nn_cmp.value != num.value:
+                return "SAME_UNIT_DRIFT", nn_cmp
+
+    for cand_sn in all_src_nums:
+        if vq_q_pieces[_piece_at(vq_q_pieces, cand_sn.span[0])][3] not in ex_clauses:
+            continue
+        if _is_negated_or_hypothetical(vq_norm_q, cand_sn.span[0]) or _fc_mismatch(vq_norm_q, cand_sn.span[0]):
+            continue
+        if not _same_subject_series(sent_subject_words, vq_norm_q, cand_sn.span[0]):
+            continue
+        if sent_clause and not _same_reporting_scope(
+            sent_clause, vq_norm_q, matched_num_span=cand_sn.span, passage_is_normalized=True
+        ):
+            continue
+        if not _DIRECT_REV_TO_END_RE.search(vq_norm_q[: cand_sn.span[0]]):
+            continue
+        eff_u = (
+            "$"
+            if (governing_hdr is not None and governing_hdr.currency == "$" and cand_sn.unit == "count")
+            else cand_sn.unit
+        )
+        c_scaled = _apply_governing_table_scale(cand_sn, num.unit, governing_hdr, source_text=vq_norm_q)
+        c_pe = _convert_power_energy_to_unit(cand_sn, num.unit) if (num_is_pe and cand_sn.unit != num.unit) else None
+        cand_cmp = c_scaled or c_pe or (cand_sn if _units_compatible(eff_u, num.unit) else None)
+        if cand_cmp is None:
+            return "UNIT_INCOMPAT", cand_sn
+        if cand_cmp.value != num.value:
+            return "SAME_UNIT_DRIFT", cand_cmp
+    return None, None
+
+
+def _convert_power_energy_to_unit(sn: ExtractedNumber, target_unit: str) -> ExtractedNumber | None:
+    """Convert same-dimension power/energy ``sn`` to ``target_unit`` via exact ``Decimal``."""
+    pa = normalize_power_energy_unit(target_unit)
+    pb = normalize_power_energy_unit(sn.unit)
+    if pa is None or pb is None or pa[0] != pb[0]:
+        return None
+    converted = (sn.value * pb[2]) / pa[2]
+    return ExtractedNumber(
+        raw=sn.raw,
+        value=converted,
+        unit=target_unit,
+        sign=-1 if converted < 0 else (1 if converted > 0 else 0),
+        span=sn.span,
+    )
+
+
+def _power_energy_relation(a: ExtractedNumber, b: ExtractedNumber) -> tuple[str, Decimal, Decimal] | None:
+    """Compare two power/energy numbers; returns ``(relation, a_base, b_base)`` or ``None``."""
+    pa = normalize_power_energy_unit(a.unit)
+    pb = normalize_power_energy_unit(b.unit)
+    if pa is None or pb is None:
+        return None
+    a_dim, _, a_fac = pa
+    b_dim, _, b_fac = pb
+    a_base = a.value * a_fac
+    b_base = b.value * b_fac
+    if a_dim != b_dim:
+        return ("DIMENSION_MISMATCH", a_base, b_base)
+    if a_base == b_base:
+        return ("MATCH", a_base, b_base)
+    return ("SAME_DIM_DRIFT", a_base, b_base)
+
+
+def detect_quant_unit_defects(sentences: list[DraftSentence]) -> list[Finding]:
+    """Tier 1E: Deterministic bps/pp/relative-% conflation and power-vs-energy unit checks."""
+    findings: list[Finding] = []
+    for sent in sentences:
+        for item in lint_quant_units(sent.text):
+            if item.code == BPS_PP_RELATIVE_PCT_CONFLATION:
+                suggestion = "State basis points (bps), percentage points (pp), and relative percent (%) distinctly."
+            else:
+                suggestion = "Distinguish instantaneous power (kW/MW/GW) from energy over time (kWh/MWh/GWh)."
+            details = item.to_dict()
+            details["code"] = item.code
+            findings.append(
+                Finding(
+                    kind="UNIT_MISMATCH",
+                    severity="high",
+                    line_no=sent.line_no,
+                    excerpt=sent.text,
+                    message=item.message,
+                    suggestion=suggestion,
+                    details=details,
+                )
+            )
+    return findings
+
+
 def _check_numeric_alignment(
     sentences: list[DraftSentence],
     sources: list[CorpusSource],
@@ -1460,6 +1968,12 @@ def _check_numeric_alignment(
                 vals.add((sn.unit, abs(sn.value)))
         self_nums_by_source[s.source_id] = vals
     external_sources = [s for s in sources if s.source_id not in self_source_ids]
+    source_scale_headers: dict[str, list[TableScaleHeader]] = {
+        s.source_id: detect_table_scale_headers(s.clean_text or "") for s in external_sources
+    }
+    source_table_boundaries: dict[str, list[int]] = {
+        s.source_id: _detect_table_boundaries(s.clean_text or "") for s in external_sources
+    }
     quote_pool = _all_source_quotes(external_sources)
     docs_tokens = [_bm25_tokens(q.text) for _, q in quote_pool]
     docs_filtered_nums = [_filter_alignment_numbers(q.text, extract_numbers(q.text)) for _, q in quote_pool]
@@ -1539,38 +2053,234 @@ def _check_numeric_alignment(
                 )
                 cited_exact: list[tuple[float, CorpusSource, VerifiedQuote, ExtractedNumber, set[str]]] = []
                 cited_qualifying: list[tuple[float, CorpusSource, VerifiedQuote, list[ExtractedNumber], set[str]]] = []
+                cited_pe_mismatch: list[tuple[float, CorpusSource, VerifiedQuote, ExtractedNumber, set[str]]] = []
+                cited_currency_mismatch: list[tuple[float, CorpusSource, VerifiedQuote, ExtractedNumber, str, set[str]]] = []
+                cited_suppressed: list[tuple[float, CorpusSource, VerifiedQuote, str, set[str]]] = []
+                num_is_pe = normalize_power_energy_unit(num.unit) is not None
+                sent_clause = _extract_claim_clause(norm_sent, num.span[0]) or norm_sent
+                sent_subject_words = _all_normalized_words(sent_clause)
+                sent_series_tokens = _series_tokens(sent_clause)
                 for idx, (src, vq) in enumerate(quote_pool):
                     if vq.source_id not in external_cited_ids:
                         continue
-                    src_nums = [sn for sn in docs_filtered_nums[idx] if _units_compatible(sn.unit, num.unit)]
+                    vq_norm_q = _normalize_quotes(vq.text)
                     all_src_nums = docs_filtered_nums[idx]
+                    all_src_spans = [s_num.span for s_num in all_src_nums]
                     shared = _non_digit_context_tokens(set(q_tokens) & set(docs_tokens[idx]))
+                    sup_matches = _find_suppression_matches(vq_norm_q) if num.value == 0 and len(shared) >= 2 else []
+                    subject_sup = [
+                        tok for tok, pos in sup_matches if _same_subject_series(sent_subject_words, vq_norm_q, pos)
+                    ]
+                    governing_hdr = _governing_scale_header(
+                        source_scale_headers.get(src.source_id, []),
+                        vq.line_start,
+                        source_table_boundaries.get(src.source_id, []),
+                    )
+                    src_nums: list[ExtractedNumber] = []
+                    for sn in all_src_nums:
+                        if num.value == 0 and not _same_subject_series(sent_subject_words, vq_norm_q, sn.span[0]):
+                            continue
+                        is_scale_eligible = (
+                            governing_hdr is not None
+                            and not _has_explicit_magnitude_suffix(sn)
+                            and sn.unit in ("count", "$")
+                            and num.unit in ("count", "job", "$")
+                            and ((num.unit == "$") == (sn.unit == "$" or governing_hdr.currency == "$"))
+                        )
+                        if (
+                            governing_hdr is not None or num_is_pe or _has_explicit_magnitude_suffix(sn)
+                        ) and not _source_num_matches_draft_subject(
+                            sent_subject_words, sent_series_tokens, vq_norm_q, sn, all_src_spans
+                        ):
+                            continue
+                        scaled_sn = (
+                            _apply_governing_table_scale(sn, num.unit, governing_hdr, source_text=vq_norm_q)
+                            if (is_scale_eligible and len(shared) >= 2)
+                            else None
+                        )
+                        eff_sn_unit = (
+                            "$"
+                            if (governing_hdr is not None and governing_hdr.currency == "$" and sn.unit == "count")
+                            else sn.unit
+                        )
+                        if scaled_sn is not None:
+                            src_nums.append(scaled_sn)
+                        elif not is_scale_eligible and _units_compatible(eff_sn_unit, num.unit):
+                            src_nums.append(sn)
+                        elif (
+                            governing_hdr is not None
+                            and governing_hdr.currency == "$"
+                            and sn.unit == "count"
+                            and num.unit in ("count", "job")
+                            and len(shared) >= 2
+                            and _source_num_matches_draft_subject(
+                                sent_subject_words, sent_series_tokens, vq_norm_q, sn, all_src_spans
+                            )
+                        ):
+                            cited_currency_mismatch.append((scores[idx], src, vq, sn, governing_hdr.raw, shared))
                     exact_hits = [
                         sn for sn in src_nums
-                        if sn.value == num.value or (local_neg_desc and num.sign >= 0 and sn.sign < 0 and abs(sn.value) == abs(num.value))
+                        if sn.value == num.value
+                        or (local_neg_desc and num.sign >= 0 and sn.sign < 0 and abs(sn.value) == abs(num.value))
                     ]
-                    if not exact_hits and len(shared) >= 2:
+                    if num_is_pe:
                         for sn in all_src_nums:
-                            if num.unit == "%" and sn.unit == "count" and sn.value == num.value:
-                                exact_hits.append(sn)
-                            elif (
-                                _units_compatible(num.unit, "count")
-                                and sn.unit == "count"
-                                and abs(num.value) >= Decimal(1000)
-                                and sn.value * Decimal(1000) == num.value
-                                and "in thousands" in (src.clean_text or "").casefold()
+                            if sn.unit == num.unit:
+                                continue
+                            if num.value == 0 and not _same_subject_series(sent_subject_words, vq_norm_q, sn.span[0]):
+                                continue
+                            if not _source_num_matches_draft_subject(
+                                sent_subject_words, sent_series_tokens, vq_norm_q, sn, all_src_spans
                             ):
+                                continue
+                            rel = _power_energy_relation(num, sn)
+                            if rel is None:
+                                continue
+                            if rel[0] == "MATCH":
+                                conv = _convert_power_energy_to_unit(sn, num.unit)
+                                if conv is not None:
+                                    exact_hits.append(conv)
+                            elif rel[0] == "SAME_DIM_DRIFT":
+                                conv = _convert_power_energy_to_unit(sn, num.unit)
+                                if conv is not None:
+                                    src_nums.append(conv)
+                            elif rel[0] == "DIMENSION_MISMATCH" and len(shared) >= 2:
+                                cited_pe_mismatch.append((scores[idx], src, vq, sn, shared))
+                    if not exact_hits and len(shared) >= 2 and num.unit == "%":
+                        for sn in all_src_nums:
+                            if num.value == 0 and not _same_subject_series(sent_subject_words, vq_norm_q, sn.span[0]):
+                                continue
+                            if governing_hdr is not None and governing_hdr.currency == "$":
+                                continue
+                            if sn.unit == "count" and sn.value == num.value:
                                 exact_hits.append(sn)
+                    draft_has_rev_cue = bool(_ANY_REVISION_CUE_RE.search(norm_sent))
+                    has_rev_in_vq = (not draft_has_rev_cue) and bool(_ANY_REVISION_CUE_RE.search(vq_norm_q))
+                    if has_rev_in_vq and exact_hits:
+                        had_exact_before = True
+                        exact_hits = [
+                            ex
+                            for ex in exact_hits
+                            if not _is_negated_or_hypothetical(vq_norm_q, ex.span[0])
+                            and _same_reporting_scope(
+                                sent_clause, vq_norm_q, matched_num_span=ex.span, passage_is_normalized=True
+                            )
+                        ]
+                        if had_exact_before and not exact_hits:
+                            src_nums = [
+                                sn_keep
+                                for sn_keep in src_nums
+                                if not _is_negated_or_hypothetical(vq_norm_q, sn_keep.span[0])
+                                and _same_reporting_scope(
+                                    sent_clause, vq_norm_q, matched_num_span=sn_keep.span, passage_is_normalized=True
+                                )
+                            ]
+                    if exact_hits and len(shared) >= 2 and has_rev_in_vq:
+                        sup_kind, sup_payload = _check_superseded_in_passage(
+                            num,
+                            vq_norm_q,
+                            exact_hits,
+                            all_src_nums,
+                            governing_hdr,
+                            sent_subject_words,
+                            num_is_pe,
+                            sent_clause=sent_clause,
+                            require_same_clause_as_exact=True,
+                        )
+                        if sup_kind == "SUPPRESSED" and isinstance(sup_payload, str):
+                            exact_hits = []
+                            src_nums = []
+                            cited_suppressed.append((scores[idx], src, vq, sup_payload, shared))
+                        elif sup_kind == "UNIT_INCOMPAT" and isinstance(sup_payload, ExtractedNumber):
+                            exact_hits = []
+                            src_nums = []
+                            cited_pe_mismatch.append((scores[idx], src, vq, sup_payload, shared))
+                        elif sup_kind == "SAME_UNIT_DRIFT" and isinstance(sup_payload, ExtractedNumber):
+                            exact_hits = []
+                            src_nums = [sup_payload]
+                    if not exact_hits and num.value == 0 and len(shared) >= 2 and sup_matches:
+                        chosen_tok = subject_sup[0] if subject_sup else sup_matches[0][0]
+                        cited_suppressed.append((scores[idx], src, vq, chosen_tok, shared))
                     if exact_hits and (len(shared) >= 1 or scores[idx] > 0.0):
                         cited_exact.append((scores[idx], src, vq, exact_hits[0], shared))
                     elif src_nums and scores[idx] > 0.0 and len(shared) >= 2:
                         cited_qualifying.append((scores[idx], src, vq, src_nums, shared))
 
+                if cited_exact and not _ANY_REVISION_CUE_RE.search(norm_sent):
+                    cited_exact.sort(key=lambda item: (item[0], len(item[4])), reverse=True)
+                    best_ex_src_id = cited_exact[0][1].source_id
+                    for idx_o, (src_o, vq_o) in enumerate(quote_pool):
+                        if src_o.source_id != best_ex_src_id:
+                            continue
+                        shared_o = _non_digit_context_tokens(set(q_tokens) & set(docs_tokens[idx_o]))
+                        if len(shared_o) < 2:
+                            continue
+                        vq_o_norm = _normalize_quotes(vq_o.text)
+                        if not _ANY_REVISION_CUE_RE.search(vq_o_norm):
+                            continue
+                        hdr_o = _governing_scale_header(
+                            source_scale_headers.get(src_o.source_id, []),
+                            vq_o.line_start,
+                            source_table_boundaries.get(src_o.source_id, []),
+                        )
+                        ov_kind, ov_payload = _check_superseded_in_passage(
+                            num,
+                            vq_o_norm,
+                            [],
+                            docs_filtered_nums[idx_o],
+                            hdr_o,
+                            sent_subject_words,
+                            num_is_pe,
+                            sent_clause=sent_clause,
+                            require_same_clause_as_exact=False,
+                        )
+                        if ov_kind == "SAME_UNIT_DRIFT" and isinstance(ov_payload, ExtractedNumber):
+                            cited_exact = []
+                            cited_qualifying.insert(0, (scores[idx_o] + 100.0, src_o, vq_o, [ov_payload], shared_o))
+                            break
+                        if ov_kind == "UNIT_INCOMPAT" and isinstance(ov_payload, ExtractedNumber):
+                            cited_exact = []
+                            cited_qualifying = []
+                            cited_pe_mismatch.insert(0, (scores[idx_o] + 100.0, src_o, vq_o, ov_payload, shared_o))
+                            break
+                        if ov_kind == "SUPPRESSED" and isinstance(ov_payload, str):
+                            cited_exact = []
+                            cited_qualifying = []
+                            cited_suppressed.insert(0, (scores[idx_o] + 100.0, src_o, vq_o, ov_payload, shared_o))
+                            break
+
+                if cited_exact and cited_qualifying:
+                    cited_exact.sort(key=lambda item: (item[0], len(item[4])), reverse=True)
+                    cited_qualifying.sort(key=lambda item: (item[0], len(item[4])), reverse=True)
+                    best_ex_score, best_ex_src, best_ex_vq, best_ex_sn, _ = cited_exact[0]
+                    top_q_score, top_q_src, top_q_vq, top_q_nums, _ = cited_qualifying[0]
+                    ex_hdr = _governing_scale_header(
+                        source_scale_headers.get(best_ex_src.source_id, []),
+                        best_ex_vq.line_start,
+                        source_table_boundaries.get(best_ex_src.source_id, []),
+                    )
+                    q_hdr = _governing_scale_header(
+                        source_scale_headers.get(top_q_src.source_id, []),
+                        top_q_vq.line_start,
+                        source_table_boundaries.get(top_q_src.source_id, []),
+                    )
+                    if (
+                        (ex_hdr is not None or q_hdr is not None)
+                        and top_q_score > best_ex_score
+                        and not _same_subject_series(
+                            sent_subject_words, _normalize_quotes(best_ex_vq.text), best_ex_sn.span[0]
+                        )
+                        and _same_subject_series(
+                            sent_subject_words, _normalize_quotes(top_q_vq.text), top_q_nums[0].span[0]
+                        )
+                    ):
+                        cited_exact = []
+
                 if cited_exact:
                     cited_exact.sort(key=lambda item: (item[0], len(item[4])), reverse=True)
                     _, _, best_vq, best_sn, best_shared = cited_exact[0]
-                    locked_val = best_sn.value if local_neg_desc and best_sn.sign < 0 else num.value
-                    locked_sign = best_sn.sign if local_neg_desc and best_sn.sign < 0 else num.sign
+                    locked_val = -abs(num.value) if local_neg_desc and best_sn.sign < 0 else num.value
+                    locked_sign = -1 if locked_val < 0 else (1 if locked_val > 0 else 0)
                     locked_claims.append(
                         {
                             "line_no": sent.line_no,
@@ -1590,6 +2300,123 @@ def _check_numeric_alignment(
                         }
                     )
                     sent_verified.append(num)
+                elif cited_pe_mismatch:
+                    cited_pe_mismatch.sort(key=lambda item: (item[0], len(item[4])), reverse=True)
+                    _, _, top_vq, top_sn, _ = cited_pe_mismatch[0]
+                    d_pe_c = normalize_power_energy_unit(num.unit)
+                    s_pe_c = normalize_power_energy_unit(top_sn.unit)
+                    if d_pe_c is not None and s_pe_c is not None:
+                        d_dim, s_dim = d_pe_c[0], s_pe_c[0]
+                        c_msg = (
+                            f"Power-vs-energy unit mismatch: draft states '{num.raw}' ({d_dim}) "
+                            f"against [{top_vq.source_id}:L{top_vq.line_start}] '{top_sn.raw}' ({s_dim})."
+                        )
+                        c_sugg = (
+                            f"Match the source's physical dimension ({s_dim}, {top_sn.unit}) "
+                            f'from [{top_vq.source_id}:L{top_vq.line_start}].'
+                        )
+                        c_det: dict[str, Any] = {
+                            "code": POWER_ENERGY_UNIT_MISMATCH,
+                            "draft_raw": num.raw,
+                            "draft_unit": num.unit,
+                            "draft_dimension": d_dim,
+                            "source_raw": top_sn.raw,
+                            "source_unit": top_sn.unit,
+                            "source_dimension": s_dim,
+                            "source_id": top_vq.source_id,
+                            "source_sha256": top_vq.source_sha256,
+                            "line_start": top_vq.line_start,
+                        }
+                    else:
+                        c_msg = (
+                            f"Unit mismatch: draft states '{num.raw}' ({num.unit}) "
+                            f"against [{top_vq.source_id}:L{top_vq.line_start}] '{top_sn.raw}' ({top_sn.unit})."
+                        )
+                        c_sugg = (
+                            f"Match the source's unit ({top_sn.unit}) "
+                            f'from [{top_vq.source_id}:L{top_vq.line_start}].'
+                        )
+                        c_det = {
+                            "draft_raw": num.raw,
+                            "draft_unit": num.unit,
+                            "source_raw": top_sn.raw,
+                            "source_unit": top_sn.unit,
+                            "source_id": top_vq.source_id,
+                            "source_sha256": top_vq.source_sha256,
+                            "line_start": top_vq.line_start,
+                        }
+                    findings.append(
+                        Finding(
+                            kind="UNIT_MISMATCH",
+                            severity="high",
+                            line_no=sent.line_no,
+                            excerpt=sent.text,
+                            message=c_msg,
+                            suggestion=c_sugg,
+                            details=c_det,
+                        )
+                    )
+                elif cited_currency_mismatch:
+                    cited_currency_mismatch.sort(key=lambda item: (item[0], len(item[5])), reverse=True)
+                    _, _, top_vq, top_sn, hdr_raw, _ = cited_currency_mismatch[0]
+                    findings.append(
+                        Finding(
+                            kind="UNIT_MISMATCH",
+                            severity="high",
+                            line_no=sent.line_no,
+                            excerpt=sent.text,
+                            message=(
+                                f"Table currency unit mismatch: draft states '{num.raw}' ({num.unit}), "
+                                f"but [{top_vq.source_id}:L{top_vq.line_start}] '{top_sn.raw}' sits under "
+                                f"currency scale header {hdr_raw} ($)."
+                            ),
+                            suggestion=(
+                                f"Match the currency unit ($) governed by {hdr_raw} "
+                                f'from [{top_vq.source_id}:L{top_vq.line_start}].'
+                            ),
+                            details={
+                                "draft_raw": num.raw,
+                                "draft_unit": num.unit,
+                                "source_raw": top_sn.raw,
+                                "source_unit": "$",
+                                "scale_header": hdr_raw,
+                                "source_id": top_vq.source_id,
+                                "source_sha256": top_vq.source_sha256,
+                                "line_start": top_vq.line_start,
+                            },
+                        )
+                    )
+                elif cited_suppressed:
+                    cited_suppressed.sort(key=lambda item: (item[0], len(item[4])), reverse=True)
+                    _, _, top_vq, sup_tok, _ = cited_suppressed[0]
+                    sup_msg = (
+                        f"Draft states '{num.raw}' (0), but [{top_vq.source_id}:L{top_vq.line_start}] "
+                        f"reports suppressed/missing token '{sup_tok}' (UNVERIFIABLE — never coerce to 0)."
+                        if num.value == 0
+                        else f"Draft states '{num.raw}', but [{top_vq.source_id}:L{top_vq.line_start}] "
+                        f"revised/replaced the figure with suppressed/missing token '{sup_tok}' (UNVERIFIABLE)."
+                    )
+                    findings.append(
+                        Finding(
+                            kind="SUPPRESSED_VALUE_AS_ZERO",
+                            severity="high",
+                            line_no=sent.line_no,
+                            excerpt=sent.text,
+                            message=sup_msg,
+                            suggestion=(
+                                f"Report the metric as suppressed/unavailable ({sup_tok}) rather than {num.raw} "
+                                f'per [{top_vq.source_id}:L{top_vq.line_start}].'
+                            ),
+                            details={
+                                "classification": "UNVERIFIABLE",
+                                "suppression_token": sup_tok,
+                                "draft_raw": num.raw,
+                                "source_id": top_vq.source_id,
+                                "source_sha256": top_vq.source_sha256,
+                                "line_start": top_vq.line_start,
+                            },
+                        )
+                    )
                 else:
                     unmatched_nums.append((num, cited_qualifying))
 
@@ -1649,11 +2476,18 @@ def _check_numeric_alignment(
             prev_verified_nums = same_para_prev_verified + verified_operand_pool
             continue
 
+        norm_sent_uncited = _normalize_quotes(sent.text)
         for num in nums:
+            sent_clause_uncited = _extract_claim_clause(norm_sent_uncited, num.span[0]) or norm_sent_uncited
+            sent_subject_words_uncited = _all_normalized_words(sent_clause_uncited)
+            sent_series_tokens_uncited = _series_tokens(sent_clause_uncited)
             # Uncited sentence: preserve strict top-BM25-quote-only check so lower-ranked coincidences cannot mask conflicts.
             if not ranked_indices or scores[ranked_indices[0]] <= 0.0:
                 continue
             qualifying: list[tuple[float, CorpusSource, VerifiedQuote, list[ExtractedNumber], set[str]]] = []
+            pe_mismatches: list[tuple[float, CorpusSource, VerifiedQuote, ExtractedNumber, set[str]]] = []
+            suppressed_hits: list[tuple[float, CorpusSource, VerifiedQuote, str, set[str]]] = []
+            num_is_pe = normalize_power_energy_unit(num.unit) is not None
             for idx in ranked_indices:
                 if scores[idx] <= 0.0:
                     continue
@@ -1661,10 +2495,241 @@ def _check_numeric_alignment(
                 shared = _non_digit_context_tokens(set(q_tokens) & set(docs_tokens[idx]))
                 if len(shared) < 2:
                     continue
-                src_nums = [sn for sn in docs_filtered_nums[idx] if sn.unit == num.unit]
+                vq_norm_q = _normalize_quotes(vq.text)
+                all_src_spans_u = [s_num.span for s_num in docs_filtered_nums[idx]]
+                sup_matches = _find_suppression_matches(vq_norm_q) if num.value == 0 else []
+                subject_sup = [
+                    tok for tok, pos in sup_matches if _same_subject_series(sent_subject_words_uncited, vq_norm_q, pos)
+                ]
+                governing_hdr = _governing_scale_header(
+                    source_scale_headers.get(src.source_id, []),
+                    vq.line_start,
+                    source_table_boundaries.get(src.source_id, []),
+                )
+                src_nums: list[ExtractedNumber] = []
+                for sn in docs_filtered_nums[idx]:
+                    if num.value == 0 and not _same_subject_series(sent_subject_words_uncited, vq_norm_q, sn.span[0]):
+                        continue
+                    if (
+                        governing_hdr is not None or num_is_pe or _has_explicit_magnitude_suffix(sn)
+                    ) and not _source_num_matches_draft_subject(
+                        sent_subject_words_uncited, sent_series_tokens_uncited, vq_norm_q, sn, all_src_spans_u
+                    ):
+                        continue
+                    is_scale_eligible = (
+                        governing_hdr is not None
+                        and not _has_explicit_magnitude_suffix(sn)
+                        and sn.unit in ("count", "$")
+                        and num.unit in ("count", "job", "$")
+                        and ((num.unit == "$") == (sn.unit == "$" or governing_hdr.currency == "$"))
+                    )
+                    scaled_sn = (
+                        _apply_governing_table_scale(sn, num.unit, governing_hdr, source_text=vq_norm_q)
+                        if is_scale_eligible
+                        else None
+                    )
+                    eff_sn_unit = (
+                        "$"
+                        if (governing_hdr is not None and governing_hdr.currency == "$" and sn.unit == "count")
+                        else sn.unit
+                    )
+                    if scaled_sn is not None:
+                        src_nums.append(scaled_sn)
+                    elif not is_scale_eligible and eff_sn_unit == num.unit:
+                        src_nums.append(sn)
+                if num_is_pe:
+                    for sn in docs_filtered_nums[idx]:
+                        if sn.unit == num.unit:
+                            continue
+                        if num.value == 0 and not _same_subject_series(sent_subject_words_uncited, vq_norm_q, sn.span[0]):
+                            continue
+                        if not _source_num_matches_draft_subject(
+                            sent_subject_words_uncited, sent_series_tokens_uncited, vq_norm_q, sn, all_src_spans_u
+                        ):
+                            continue
+                        rel = _power_energy_relation(num, sn)
+                        if rel is None:
+                            continue
+                        if rel[0] in ("MATCH", "SAME_DIM_DRIFT"):
+                            conv = _convert_power_energy_to_unit(sn, num.unit)
+                            if conv is not None:
+                                src_nums.append(conv)
+                        elif rel[0] == "DIMENSION_MISMATCH":
+                            pe_mismatches.append((scores[idx], src, vq, sn, shared))
+                has_rev_u = (not _ANY_REVISION_CUE_RE.search(norm_sent_uncited)) and bool(
+                    _ANY_REVISION_CUE_RE.search(vq_norm_q)
+                )
+                exact_u = [sn for sn in src_nums if sn.value == num.value]
+                if has_rev_u and exact_u:
+                    exact_u = [
+                        ex_u
+                        for ex_u in exact_u
+                        if not _is_negated_or_hypothetical(vq_norm_q, ex_u.span[0])
+                        and _same_reporting_scope(
+                            sent_clause_uncited, vq_norm_q, matched_num_span=ex_u.span, passage_is_normalized=True
+                        )
+                    ]
+                    if not exact_u:
+                        src_nums = [
+                            sn_u
+                            for sn_u in src_nums
+                            if not _is_negated_or_hypothetical(vq_norm_q, sn_u.span[0])
+                            and _same_reporting_scope(
+                                sent_clause_uncited, vq_norm_q, matched_num_span=sn_u.span, passage_is_normalized=True
+                            )
+                        ]
+                if exact_u and has_rev_u:
+                    sup_kind_u, sup_payload_u = _check_superseded_in_passage(
+                        num,
+                        vq_norm_q,
+                        exact_u,
+                        docs_filtered_nums[idx],
+                        governing_hdr,
+                        sent_subject_words_uncited,
+                        num_is_pe,
+                        sent_clause=sent_clause_uncited,
+                        require_same_clause_as_exact=True,
+                    )
+                    if sup_kind_u == "SUPPRESSED" and isinstance(sup_payload_u, str):
+                        src_nums = []
+                        suppressed_hits.append((scores[idx], src, vq, sup_payload_u, shared))
+                    elif sup_kind_u == "UNIT_INCOMPAT" and isinstance(sup_payload_u, ExtractedNumber):
+                        src_nums = []
+                        pe_mismatches.append((scores[idx], src, vq, sup_payload_u, shared))
+                    elif sup_kind_u == "SAME_UNIT_DRIFT" and isinstance(sup_payload_u, ExtractedNumber):
+                        src_nums = [sup_payload_u]
                 if src_nums:
                     qualifying.append((scores[idx], src, vq, src_nums, shared))
+                elif num.value == 0 and sup_matches:
+                    chosen_tok = subject_sup[0] if subject_sup else sup_matches[0][0]
+                    suppressed_hits.append((scores[idx], src, vq, chosen_tok, shared))
+            if (
+                qualifying
+                and any(sn.value == num.value for sn in qualifying[0][3])
+                and not _ANY_REVISION_CUE_RE.search(norm_sent_uncited)
+            ):
+                top_src_id = qualifying[0][1].source_id
+                for idx_uo in ranked_indices:
+                    if scores[idx_uo] <= 0.0:
+                        continue
+                    src_uo, vq_uo = quote_pool[idx_uo]
+                    if src_uo.source_id != top_src_id:
+                        continue
+                    shared_uo = _non_digit_context_tokens(set(q_tokens) & set(docs_tokens[idx_uo]))
+                    if len(shared_uo) < 2:
+                        continue
+                    vq_uo_norm = _normalize_quotes(vq_uo.text)
+                    if not _ANY_REVISION_CUE_RE.search(vq_uo_norm):
+                        continue
+                    hdr_uo = _governing_scale_header(
+                        source_scale_headers.get(src_uo.source_id, []),
+                        vq_uo.line_start,
+                        source_table_boundaries.get(src_uo.source_id, []),
+                    )
+                    ov_u_kind, ov_u_payload = _check_superseded_in_passage(
+                        num,
+                        vq_uo_norm,
+                        [],
+                        docs_filtered_nums[idx_uo],
+                        hdr_uo,
+                        sent_subject_words_uncited,
+                        num_is_pe,
+                        sent_clause=sent_clause_uncited,
+                        require_same_clause_as_exact=False,
+                    )
+                    if ov_u_kind == "SAME_UNIT_DRIFT" and isinstance(ov_u_payload, ExtractedNumber):
+                        qualifying.insert(0, (scores[idx_uo] + 100.0, src_uo, vq_uo, [ov_u_payload], shared_uo))
+                        break
+                    if ov_u_kind == "UNIT_INCOMPAT" and isinstance(ov_u_payload, ExtractedNumber):
+                        qualifying = []
+                        pe_mismatches.insert(0, (scores[idx_uo] + 100.0, src_uo, vq_uo, ov_u_payload, shared_uo))
+                        break
+                    if ov_u_kind == "SUPPRESSED" and isinstance(ov_u_payload, str):
+                        qualifying = []
+                        suppressed_hits.insert(0, (scores[idx_uo] + 100.0, src_uo, vq_uo, ov_u_payload, shared_uo))
+                        break
             if not qualifying:
+                if pe_mismatches:
+                    _, _, top_vq, top_sn, _ = pe_mismatches[0]
+                    d_pe = normalize_power_energy_unit(num.unit)
+                    s_pe = normalize_power_energy_unit(top_sn.unit)
+                    if d_pe is not None and s_pe is not None:
+                        d_dim, s_dim = d_pe[0], s_pe[0]
+                        msg = (
+                            f"Power-vs-energy unit mismatch: draft states '{num.raw}' ({d_dim}) "
+                            f"against [{top_vq.source_id}:L{top_vq.line_start}] '{top_sn.raw}' ({s_dim})."
+                        )
+                        sugg = (
+                            f"Match the source's physical dimension ({s_dim}, {top_sn.unit}) "
+                            f'from [{top_vq.source_id}:L{top_vq.line_start}].'
+                        )
+                        det: dict[str, Any] = {
+                            "code": POWER_ENERGY_UNIT_MISMATCH,
+                            "draft_raw": num.raw,
+                            "draft_unit": num.unit,
+                            "draft_dimension": d_dim,
+                            "source_raw": top_sn.raw,
+                            "source_unit": top_sn.unit,
+                            "source_dimension": s_dim,
+                            "source_id": top_vq.source_id,
+                            "source_sha256": top_vq.source_sha256,
+                            "line_start": top_vq.line_start,
+                        }
+                    else:
+                        msg = (
+                            f"Unit mismatch: draft states '{num.raw}' ({num.unit}) "
+                            f"against [{top_vq.source_id}:L{top_vq.line_start}] '{top_sn.raw}' ({top_sn.unit})."
+                        )
+                        sugg = (
+                            f"Match the source's unit ({top_sn.unit}) "
+                            f'from [{top_vq.source_id}:L{top_vq.line_start}].'
+                        )
+                        det = {
+                            "draft_raw": num.raw,
+                            "draft_unit": num.unit,
+                            "source_raw": top_sn.raw,
+                            "source_unit": top_sn.unit,
+                            "source_id": top_vq.source_id,
+                            "source_sha256": top_vq.source_sha256,
+                            "line_start": top_vq.line_start,
+                        }
+                    findings.append(
+                        Finding(
+                            kind="UNIT_MISMATCH",
+                            severity="high",
+                            line_no=sent.line_no,
+                            excerpt=sent.text,
+                            message=msg,
+                            suggestion=sugg,
+                            details=det,
+                        )
+                    )
+                elif suppressed_hits:
+                    _, _, top_vq, sup_tok, _ = suppressed_hits[0]
+                    findings.append(
+                        Finding(
+                            kind="SUPPRESSED_VALUE_AS_ZERO",
+                            severity="high",
+                            line_no=sent.line_no,
+                            excerpt=sent.text,
+                            message=(
+                                f"Draft states '{num.raw}' (0), but [{top_vq.source_id}:L{top_vq.line_start}] "
+                                f"reports suppressed/missing token '{sup_tok}' (UNVERIFIABLE — never coerce to 0)."
+                            ),
+                            suggestion=(
+                                f"Report the metric as suppressed/unavailable ({sup_tok}) rather than 0 "
+                                f'per [{top_vq.source_id}:L{top_vq.line_start}].'
+                            ),
+                            details={
+                                "classification": "UNVERIFIABLE",
+                                "suppression_token": sup_tok,
+                                "draft_raw": num.raw,
+                                "source_id": top_vq.source_id,
+                                "source_sha256": top_vq.source_sha256,
+                                "line_start": top_vq.line_start,
+                            },
+                        )
+                    )
                 continue
 
             top_score, top_src, top_vq, top_nums, top_shared = qualifying[0]
@@ -3201,6 +4266,7 @@ def run_redline(
     sentences = _split_draft_sentences(effective_text)
     findings: list[Finding] = []
     findings.extend(detect_math_inversions(sentences))
+    findings.extend(detect_quant_unit_defects(sentences))
     findings.extend(detect_scope_hinges(sentences))
     findings.extend(detect_meta_narration(effective_text))
     findings.extend(detect_prose_craft_tells(sentences))
@@ -3257,6 +4323,8 @@ def run_redline(
     if check_arithmetic:
         norm_arith_text = raw_text.replace("\r\n", "\n").replace("\r", "\n")
         for item in lint_draft_arithmetic(norm_arith_text):
+            if item.code in (BPS_PP_RELATIVE_PCT_CONFLATION, POWER_ENERGY_UNIT_MISMATCH):
+                continue
             for line_no in _locate_excerpt_lines(norm_arith_text, item.excerpt):
                 findings.append(_arithmetic_finding(item, norm_arith_text, line_no=line_no))
 
@@ -3381,7 +4449,10 @@ def _strip_stat_method_phrases(text: str) -> str:
 
 
 def _extract_revision_targets_with_spans(
-    text: str, unit: str,
+    text: str,
+    unit: str,
+    *,
+    governing_hdr: TableScaleHeader | None = None,
 ) -> tuple[str, list[tuple[Decimal, Decimal, tuple[int, int], tuple[int, int]]]]:
     """Extract ``(old_val, new_val, full_match_span, new_span)`` from revision phrases in ``norm``."""
     out: list[tuple[Decimal, Decimal, tuple[int, int], tuple[int, int]]] = []
@@ -3392,15 +4463,31 @@ def _extract_revision_targets_with_spans(
             new_nums = extract_numbers(m.group("new"))
             if not old_nums or not new_nums:
                 continue
-            ou, nu = old_nums[0].unit, new_nums[0].unit
+            old_n = old_nums[0]
+            new_n = new_nums[0]
+            if governing_hdr is not None:
+                scaled_old = _apply_governing_table_scale(old_n, unit, governing_hdr, source_text=m.group("old"))
+                scaled_new = _apply_governing_table_scale(new_n, unit, governing_hdr, source_text=m.group("new"))
+                if scaled_old is not None:
+                    old_n = scaled_old
+                if scaled_new is not None:
+                    new_n = scaled_new
+            if normalize_power_energy_unit(unit) is not None:
+                conv_old = _convert_power_energy_to_unit(old_n, unit)
+                conv_new = _convert_power_energy_to_unit(new_n, unit)
+                if conv_old is not None:
+                    old_n = conv_old
+                if conv_new is not None:
+                    new_n = conv_new
+            ou, nu = old_n.unit, new_n.unit
             eff_ou = nu if ou == "count" and nu != "count" else ou
             eff_nu = ou if nu == "count" and ou != "count" else nu
             new_start = m.start("new") + new_nums[0].span[0]
             new_end = m.start("new") + new_nums[0].span[1]
             if eff_ou == unit and eff_nu == unit:
-                out.append((old_nums[0].value, new_nums[0].value, m.span(), (new_start, new_end)))
+                out.append((old_n.value, new_n.value, m.span(), (new_start, new_end)))
             elif unit not in ("%", "$") and ou == "count" and nu == "count":
-                out.append((old_nums[0].value, new_nums[0].value, m.span(), (new_start, new_end)))
+                out.append((old_n.value, new_n.value, m.span(), (new_start, new_end)))
     return norm, out
 
 
@@ -4185,6 +5272,12 @@ def run_recheck(
     quarantined_shas = {s.sha256 for s in quarantined_sources}
     old_sources_by_id = {s["source_id"]: s for s in lock_data.get("sources", []) if isinstance(s, dict)}
 
+    recheck_scale_headers: dict[str, list[TableScaleHeader]] = {
+        s.source_id: detect_table_scale_headers(s.clean_text or "") for s in eligible_sources
+    }
+    recheck_table_boundaries: dict[str, list[int]] = {
+        s.source_id: _detect_table_boundaries(s.clean_text or "") for s in eligible_sources
+    }
     quote_pool = _all_source_quotes(eligible_sources)
     docs_tokens = [_bm25_tokens(q.text) for _, q in quote_pool]
 
@@ -4332,11 +5425,13 @@ def run_recheck(
                     found_exact: tuple[VerifiedQuote, str] | None = None
                     found_rev_conflict: tuple[str, str, VerifiedQuote] | None = None
                     found_conflict: tuple[str, str, VerifiedQuote] | None = None
+                    found_suppressed: tuple[VerifiedQuote, str] | None = None
+                    old_pe = normalize_power_energy_unit(old_unit)
 
                     for idx in ranked:
                         if scores[idx] <= 0.0:
                             continue
-                        _, vq = quote_pool[idx]
+                        src, vq = quote_pool[idx]
                         shared = _non_digit_context_tokens(q_ctx_set & set(docs_tokens[idx]))
                         if len(shared) < 2:
                             continue
@@ -4360,7 +5455,14 @@ def run_recheck(
                         is_verbatim_locked = bool(
                             locked_src_q_toks and _is_contiguous_subseq(locked_src_q_toks, _quote_tokens(vq.text))
                         )
-                        rev_text, rev_pairs = _extract_revision_targets_with_spans(vq.text, old_unit)
+                        governing_hdr = _governing_scale_header(
+                            recheck_scale_headers.get(src.source_id, []),
+                            vq.line_start,
+                            recheck_table_boundaries.get(src.source_id, []),
+                        )
+                        rev_text, rev_pairs = _extract_revision_targets_with_spans(
+                            vq.text, old_unit, governing_hdr=governing_hdr
+                        )
                         vq_pieces = _scope_pieces(vq_norm)
                         rev_pieces = _scope_pieces(rev_text)
                         in_scope_rev_clauses = {
@@ -4435,15 +5537,158 @@ def run_recheck(
                             if found_rev_conflict is not None:
                                 break
 
-                        src_nums = [
+                        if has_rev_cue and not confirmed_as_new_target:
+                            for sup_tok, sup_pos in _find_suppression_matches(vq_norm):
+                                sup_piece = vq_pieces[_piece_at(vq_pieces, sup_pos)]
+                                if sup_piece[3] not in in_scope_rev_clauses:
+                                    continue
+                                if not _same_subject_series(locked_scope_words, vq_norm, sup_pos):
+                                    continue
+                                if not _same_reporting_scope(
+                                    locked_scope_primary,
+                                    vq_norm,
+                                    fallback_locked_text=locked_scope_fallback,
+                                    matched_num_span=(sup_pos, sup_pos + len(sup_tok)),
+                                    passage_is_normalized=True,
+                                ):
+                                    continue
+                                before_sup = vq_norm[sup_piece[0] : sup_pos]
+                                if _PRIOR_REPORTED_AS_RE.search(before_sup):
+                                    continue
+                                if _EXPLICIT_REV_TO_RE.search(before_sup) or re.search(
+                                    r"\b(?:to|with|as)\s*$", before_sup, re.I
+                                ):
+                                    found_rev_conflict = (
+                                        "UNVERIFIABLE",
+                                        f"Revision replaced figure with statistical suppression/missing token '{sup_tok}'; "
+                                        "classified as UNVERIFIABLE and never coerced to 0.",
+                                        vq,
+                                    )
+                                    break
+                            if found_rev_conflict is not None:
+                                break
+                            for pat in (_REVISION_FROM_TO_RE, _REVISION_TO_FROM_RE):
+                                for m in pat.finditer(rev_text):
+                                    if _SCOPE_CLAUSE_SPLIT_RE.search(rev_text[m.start() : m.end()]):
+                                        continue
+                                    if _is_forecast_mismatch(rev_text, m.start()) or _is_negated_or_hypothetical(
+                                        rev_text, m.start()
+                                    ):
+                                        continue
+                                    if not _same_subject_series(locked_scope_words, rev_text, m.start()):
+                                        continue
+                                    old_ns = extract_numbers(m.group("old"))
+                                    new_ns = extract_numbers(m.group("new"))
+                                    if not old_ns or not new_ns:
+                                        continue
+                                    on, nn = old_ns[0], new_ns[0]
+                                    if governing_hdr is not None:
+                                        on = (
+                                            _apply_governing_table_scale(
+                                                on, old_unit, governing_hdr, source_text=m.group("old")
+                                            )
+                                            or on
+                                        )
+                                        nn = (
+                                            _apply_governing_table_scale(
+                                                nn, old_unit, governing_hdr, source_text=m.group("new")
+                                            )
+                                            or nn
+                                        )
+                                    on_cmp = (
+                                        _convert_power_energy_to_unit(on, old_unit)
+                                        if (old_pe is not None and on.unit != old_unit)
+                                        else on
+                                    )
+                                    nn_cmp = (
+                                        _convert_power_energy_to_unit(nn, old_unit)
+                                        if (old_pe is not None and nn.unit != old_unit)
+                                        else nn
+                                    )
+                                    on_matches_old = (
+                                        on_cmp is not None
+                                        and on_cmp.unit == old_unit
+                                        and (
+                                            on_cmp.value == old_val
+                                            or _relative_delta(old_val, on_cmp.value) < Decimal("0.01")
+                                        )
+                                    )
+                                    nn_incompat = nn_cmp is None or (
+                                        nn_cmp.unit != old_unit
+                                        and not (old_unit not in ("%", "$") and nn_cmp.unit == "count")
+                                    )
+                                    if on_matches_old and nn_incompat:
+                                        cue_span = (m.start(), min(m.start() + 1, m.end()))
+                                        new_span = (
+                                            m.start("new") + new_ns[0].span[0],
+                                            m.start("new") + new_ns[0].span[1],
+                                        )
+                                        if _same_reporting_scope(
+                                            locked_scope_primary,
+                                            rev_text,
+                                            fallback_locked_text=locked_scope_fallback,
+                                            matched_num_span=cue_span,
+                                            passage_is_normalized=True,
+                                        ) and _same_reporting_scope(
+                                            locked_scope_primary,
+                                            rev_text,
+                                            fallback_locked_text=locked_scope_fallback,
+                                            matched_num_span=new_span,
+                                            passage_is_normalized=True,
+                                        ):
+                                            found_rev_conflict = (
+                                                "MAGNITUDE_DRIFT",
+                                                f"Revision changed unit from {on.unit} to incompatible unit "
+                                                f"{nn.unit}: {on.raw} -> {nn.raw}.",
+                                                vq,
+                                            )
+                                            break
+                                if found_rev_conflict is not None:
+                                    break
+                            if found_rev_conflict is not None:
+                                break
+
+                        locked_primary_words = _all_normalized_words(locked_scope_primary)
+                        locked_primary_series = _series_tokens(locked_scope_primary)
+                        all_passage_spans = [p.span for p in passage_nums]
+                        in_scope_passage_nums = [
                             sn for sn in passage_nums
-                            if sn.unit == old_unit
-                            and sn.span in in_scope
+                            if sn.span in in_scope
                             and not _is_forecast_mismatch(vq_norm, sn.span[0])
                             and not _is_negated_or_hypothetical(vq_norm, sn.span[0])
                             and _same_subject_series(locked_scope_words, vq_norm, sn.span[0])
                         ]
+                        src_nums: list[ExtractedNumber] = []
+                        for sn in in_scope_passage_nums:
+                            if (
+                                governing_hdr is not None or old_pe is not None or _has_explicit_magnitude_suffix(sn)
+                            ) and not _source_num_matches_draft_subject(
+                                locked_primary_words, locked_primary_series, vq_norm, sn, all_passage_spans
+                            ):
+                                continue
+                            eff_sn_unit = (
+                                "$"
+                                if (governing_hdr is not None and governing_hdr.currency == "$" and sn.unit == "count")
+                                else sn.unit
+                            )
+                            scaled_sn = _apply_governing_table_scale(
+                                sn, old_unit, governing_hdr, source_text=vq_norm
+                            )
+                            if scaled_sn is not None:
+                                src_nums.append(scaled_sn)
+                            elif eff_sn_unit == old_unit:
+                                src_nums.append(sn)
+                            elif old_pe is not None:
+                                conv = _convert_power_energy_to_unit(sn, old_unit)
+                                if conv is not None:
+                                    src_nums.append(conv)
                         if not src_nums:
+                            sup_hits = _find_suppression_matches(vq_norm)
+                            subj_sup = [
+                                tok for tok, pos in sup_hits if _same_subject_series(locked_scope_words, vq_norm, pos)
+                            ]
+                            if sup_hits and found_suppressed is None:
+                                found_suppressed = (vq, subj_sup[0] if subj_sup else sup_hits[0][0])
                             continue
                         # 2) Check explicit in-scope single-target revisions ("corrected to -5,000") first so a
                         # forecast number in the same or another clause never masks an explicit correction target.
@@ -4468,6 +5713,33 @@ def run_recheck(
                                     f"Magnitude drifted: {old_val:f} -> {cand.value:f} ({old_unit}, delta {(cand.value - old_val):+f}).",
                                     vq,
                                 )
+                                break
+                        if not confirmed_as_new_target and in_scope_rev_clauses:
+                            for sn in in_scope_passage_nums:
+                                if vq_pieces[_piece_at(vq_pieces, sn.span[0])][3] not in in_scope_rev_clauses:
+                                    continue
+                                if not _DIRECT_REV_TO_END_RE.search(vq_norm[: sn.span[0]]):
+                                    continue
+                                eff_u = (
+                                    "$"
+                                    if (governing_hdr is not None and governing_hdr.currency == "$" and sn.unit == "count")
+                                    else sn.unit
+                                )
+                                sn_scaled = _apply_governing_table_scale(sn, old_unit, governing_hdr, source_text=vq_norm)
+                                sn_pe_conv = (
+                                    _convert_power_energy_to_unit(sn, old_unit)
+                                    if (old_pe is not None and sn.unit != old_unit)
+                                    else None
+                                )
+                                if sn_scaled is None and eff_u != old_unit and sn_pe_conv is None:
+                                    found_rev_conflict = (
+                                        "MAGNITUDE_DRIFT",
+                                        f"Explicit correction changed unit from {old_unit} to incompatible unit "
+                                        f"{eff_u}: {sn.raw}.",
+                                        vq,
+                                    )
+                                    break
+                            if found_rev_conflict is not None:
                                 break
 
                         # 3) Fail closed on ANY in-clause revision cue + old_val + different same-unit value
@@ -4572,6 +5844,14 @@ def run_recheck(
                     elif found_exact is not None:
                         vq, detail = found_exact
                         status = "HELD"
+                        new_quote, new_src_id, new_src_sha, new_line = vq.text, vq.source_id, vq.source_sha256, vq.line_start
+                    elif found_suppressed is not None:
+                        vq, sup_tok = found_suppressed
+                        status = "UNVERIFIABLE"
+                        detail = (
+                            f"Matched passage reports statistical suppression/missing token '{sup_tok}'; "
+                            "classified as UNVERIFIABLE and never coerced to 0."
+                        )
                         new_quote, new_src_id, new_src_sha, new_line = vq.text, vq.source_id, vq.source_sha256, vq.line_start
                     elif quarantined_sources:
                         status = "SOURCE_QUARANTINED"

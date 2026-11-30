@@ -1,0 +1,20 @@
+{
+  "evidence": [
+    {
+      "metric_id": "checkout_api_p99_latency_ms",
+      "observed_value": "268",
+      "sha256_evidence": "e152387b5b654617bc0907e8ee2598070f3baa8bd1873b59c4f050d2bbe78a3c",
+      "source_url": "https://telemetry.acmecloud.example/v1/slo/checkout-api/2026-11-30",
+      "observed_at_utc": "2026-11-30T04:15:00Z",
+      "evidence_path": "telemetry_breach/prometheus_slo_snapshot.json"
+    },
+    {
+      "metric_id": "checkout_api_error_budget_remaining_pct",
+      "observed_value": "31.4",
+      "sha256_evidence": "3bc11b2f5a208da8884b5fa77b2c3f65e9f06994edce52022cb1f2bea4313637",
+      "source_url": "https://telemetry.acmecloud.example/v1/slo/checkout-api/2026-11-30/daily.csv",
+      "observed_at_utc": "2026-11-30T04:15:00Z",
+      "evidence_path": "telemetry_breach/error_budget_daily.csv"
+    }
+  ]
+}

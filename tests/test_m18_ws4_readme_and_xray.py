@@ -1,0 +1,394 @@
+"""Milestone 18 WS-4 tests: Screen-1 README positioning, FRESHNESS.md, and 2-second pure-CSS X-Ray legibility."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from frontier.publish import (
+    _XRAY_V2_CSS,
+    publish_packets,
+    render_broadsheet_html,
+)
+from frontier.safety.audit import has_secret_text
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+README_PATH = REPO_ROOT / "README.md"
+FRESHNESS_PATH = REPO_ROOT / "FRESHNESS.md"
+
+_FORBIDDEN_JS_RE = re.compile(r"<script\b|javascript:|\bon[a-z]{2,20}\s*=", re.I)
+_EXTERNAL_ASSET_RE = re.compile(r"""(?:src|href)\s*=\s*["']https?://|url\(\s*["']?https?://""", re.I)
+_FORBIDDEN_CODENAME_RE = re.compile(
+    r"\b(?:Carbon|Neon|Hydrogen|Sol|Astra|Fable|Moon\s*2|ZCC|Ed25519)\b",
+    re.I,
+)
+
+
+def _hex_to_rgb(color: str) -> tuple[float, float, float]:
+    h = color.lstrip("#")
+    return tuple(int(h[i : i + 2], 16) / 255.0 for i in (0, 2, 4))
+
+
+def _relative_luminance(color: str) -> float:
+    def _chan(c: float) -> float:
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+
+    r, g, b = _hex_to_rgb(color)
+    return 0.2126 * _chan(r) + 0.7152 * _chan(g) + 0.0722 * _chan(b)
+
+
+def _contrast_ratio(fg: str, bg: str) -> float:
+    l1, l2 = _relative_luminance(fg), _relative_luminance(bg)
+    hi, lo = max(l1, l2), min(l1, l2)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def _base_packet(*, private_draft: bool = True) -> dict:
+    body = "September payrolls moved from +29,000 to +60,000, clearing the +30,000 threshold by +1,000 jobs."
+    draft_md = f"# Revision Test\n\nDeck line.\n\n{body}\n"
+    draft_sha = hashlib.sha256(draft_md.encode("utf-8")).hexdigest()
+    return {
+        "slug": "01-ws4-test",
+        "run_id": "ws4-test-01",
+        "title": "Revision Test",
+        "deck": "Deck line.",
+        "paragraphs": [body],
+        "quotes": [
+            {
+                "quote_id": "Q001",
+                "source_id": "S001",
+                "line_start": 42,
+                "source_sha256": "a" * 64,
+                "text": "September payrolls moved from +29,000 to +60,000",
+            }
+        ],
+        "evidence_claims": [],
+        "clean_source_records": [{"source_id": "S001", "rel_path": "bls_release.txt", "sha256": "a" * 64}],
+        "quarantined_source_records": [],
+        "prior_position_review": [],
+        "memory_consulted": [],
+        "socratic_challenges": [],
+        "backend": "replay",
+        "model": "deterministic-replay",
+        "as_of_utc": "2026-11-06T18:00:00Z",
+        "voice_score": 50,
+        "cost_usd": 0.0,
+        "clean_sources": 1,
+        "quarantined_sources": 0,
+        "audit_head_hash": "b" * 64,
+        "artifact_hashes": {"draft.md": draft_sha, "evidence_packet.json": "c" * 64},
+        "private_draft": private_draft,
+    }
+
+
+class ReadmeAndFreshnessWS4Tests(unittest.TestCase):
+    def test_readme_top_20_positioning_lifecycle_and_zero_key_commands(self) -> None:
+        text = README_PATH.read_text(encoding="utf-8")
+        top20 = "\n".join(text.splitlines()[:20])
+        for needle in (
+            "Dependabot for your conclusions",
+            "python3 -m frontier proof",
+            "python3 -m frontier redteam",
+            "python3 -m frontier gauntlet --json",
+            "1. Lock",
+            "2. Audit & Diff",
+            "3. Watch & Abstain",
+            "4. Retract, Recall & Halt",
+            "FRESHNESS.md",
+        ):
+            self.assertIn(needle, top20, f"README top 20 missing: {needle}")
+
+        # Risk-Control Translation Table (5 rows) + compact falsifier JSON + FlipDistance + Release Gate + scope boundaries.
+        for needle in (
+            "Practitioners' Risk-Control Translation Table",
+            "Executable Dependency Lockfile for Prose",
+            "Silent-Walkback & Regression Gate",
+            "Automated Circuit-Breaker & Restraint Watchdog",
+            "Incident Retraction & Downstream Recall Cascade",
+            "Intentional Human Release Gate & Hard Kill Boundary",
+            "signed_distance_to_threshold = observed_value - threshold",
+            "signed_margin_to_flip",
+            "external_publishing = false",
+            "examples/sre_slo_breach/",
+            "Friday, December 4, 2026 at `13:30 UTC`",
+            "<details>",
+            "Full Subcommand Index (28 Commands)",
+            "</details>",
+        ):
+            self.assertIn(needle, text, f"README missing required WS-4 section/element: {needle}")
+
+        # Declarative JSON example in README must parse cleanly and match falsifier predicate keys.
+        json_blocks = re.findall(r"^```json\n(.*?)^```$", text, re.M | re.S)
+        self.assertGreaterEqual(len(json_blocks), 1, "README must include a declarative falsifier JSON example")
+        predicate = json.loads(json_blocks[0])
+        for key in ("metric_id", "comparator", "threshold", "source_authority_domain", "window_utc"):
+            self.assertIn(key, predicate)
+
+    def test_freshness_md_exists_concise_and_accurate(self) -> None:
+        self.assertTrue(FRESHNESS_PATH.is_file(), "FRESHNESS.md must exist at repo root")
+        text = FRESHNESS_PATH.read_text(encoding="utf-8")
+        non_empty = [ln for ln in text.splitlines() if ln.strip()]
+        self.assertGreaterEqual(len(non_empty), 5)
+        self.assertLessEqual(len(non_empty), 10)
+        for needle in (
+            "72-hour",
+            "Agentware 2026",
+            "M1",
+            "M18",
+            "06",
+            "06b",
+            "07",
+            "sre_slo_breach",
+            "December 4, 2026",
+            "13:30 UTC",
+            "SHA-256 hash-sealed",
+        ):
+            self.assertIn(needle, text, f"FRESHNESS.md missing: {needle}")
+        self.assertFalse(has_secret_text(text))
+
+    def test_no_internal_codenames_or_ed25519_claims_in_ws4_docs(self) -> None:
+        for path in (README_PATH, FRESHNESS_PATH):
+            text = path.read_text(encoding="utf-8")
+            match = _FORBIDDEN_CODENAME_RE.search(text)
+            self.assertIsNone(match, f"{path.name} leaked forbidden term: {match.group(0) if match else ''}")
+
+    def test_self_receipts_check_5_of_5_held(self) -> None:
+        proc = subprocess.run(
+            [sys.executable, "-I", str(REPO_ROOT / "scripts" / "build_self_receipts.py"), "--check", "--json"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["claims_count"], 5)
+        self.assertEqual(payload["held_count"], 5)
+        self.assertEqual(payload["stale_count"], 0)
+
+
+class XRayTwoSecondVisualLegibilityTests(unittest.TestCase):
+    def test_revised_changed_mind_strip_badges_flip_distance_concession_and_footer(self) -> None:
+        pkt = _base_packet()
+        draft_sha = pkt["artifact_hashes"]["draft.md"]
+        pred_sha = "1" * 64
+        commit_sha = "2" * 64
+        report = {
+            "disposition": "REVISED",
+            "then_vs_now": "CHANGED_MIND",
+            "draft_sha256": draft_sha,
+            "predicate_sha256": pred_sha,
+            "claims": [
+                {
+                    "claim_id": "C001",
+                    "status": "HELD",
+                    "source_id": "S001",
+                    "line_start": 42,
+                    "source_sha256": "a" * 64,
+                    "sentence": "August held at +186,000 jobs.",
+                },
+                {
+                    "claim_id": "C002",
+                    "status": "UNVERIFIABLE",
+                    "source_id": "S002",
+                    "line_start": 10,
+                    "source_sha256": "d" * 64,
+                    "sentence": "Secondary consensus was unavailable.",
+                },
+                {
+                    "claim_id": "C003",
+                    "status": "SIGN_FLIP",
+                    "source_id": "S001",
+                    "line_start": 44,
+                    "source_sha256": "a" * 64,
+                    "sentence": "September revised upward by +31,000 jobs.",
+                },
+            ],
+        }
+        fd = {
+            "verdict": "FALSIFIER_MET",
+            "signed_margin_to_flip": "-1000",
+            "unit": "jobs",
+            "flip_direction": "down",
+            "draft_sha256": draft_sha,
+        }
+        sc = {
+            "commitment_sha256": commit_sha,
+            "predicate_sha256": pred_sha,
+            "draft_sha256": draft_sha,
+        }
+        diff = {
+            "before_name": "v1.md",
+            "after_name": "v2.md",
+            "after_sha256": draft_sha,
+            "changes": [
+                {
+                    "category": "SILENT_WALKBACK",
+                    "v1_line": 1,
+                    "v2_line": 1,
+                    "summary": "Modal softened",
+                    "v1_clause": "must fail",
+                    "v2_clause": "may fail",
+                }
+            ],
+        }
+        page = render_broadsheet_html(
+            pkt,
+            claim_diff=diff,
+            reconcile_report=report,
+            flip_distance=fd,
+            sealed_concession=sc,
+        )
+        self.assertIn("DISPOSITION: REVISED · CHANGED_MIND", page)
+        self.assertIn('class="eb-status-strip eb-status-revised"', page)
+        self.assertIn('class="eb-pill eb-pill-verified">VERIFIED (1) · S001:L42 · sha256:aaaaaaaaaa</span>', page)
+        self.assertIn('class="eb-pill eb-pill-unverifiable">UNVERIFIABLE — Not Re-Confirmed (1)</span>', page)
+        self.assertIn('class="eb-pill eb-pill-falsified">FALSIFIED (1)</span>', page)
+        self.assertIn('class="eb-pill eb-pill-falsified">SILENT WALKBACK (1)</span>', page)
+        self.assertIn("FlipDistance: -1000 jobs (FALSIFIER_MET · dir: down)", page)
+        self.assertIn(f"SealedConcession · sha256:{commit_sha[:12]}… · predicate:{pred_sha[:8]}… MATCH", page)
+        self.assertIn("CSP: script-src 'none' · 0 external requests · external_publishing = false", page)
+        self.assertIn("SHA-256 hash-sealed", page)
+        self.assertNotIn('<span class="pill">VERIFIED</span>', page)
+        self.assertIsNone(_FORBIDDEN_JS_RE.search(page))
+        self.assertIsNone(_EXTERNAL_ASSET_RE.search(page))
+        self.assertIsNone(_FORBIDDEN_CODENAME_RE.search(page))
+
+    def test_held_and_superseded_dispositions_and_fail_closed_validation(self) -> None:
+        pkt = _base_packet()
+        held_html = render_broadsheet_html(pkt, disposition="HELD")
+        self.assertIn("DISPOSITION: HELD", held_html)
+        self.assertIn('class="eb-status-strip eb-status-held"', held_html)
+
+        sup_html = render_broadsheet_html(pkt, superseded_by={"run_id": "run-02", "href": "02-run-02.html"})
+        self.assertIn("DISPOSITION: SUPERSEDED", sup_html)
+        self.assertIn('class="eb-status-strip eb-status-superseded"', sup_html)
+
+        # Untrusted/XSS disposition, NaN FlipDistance, invalid hex SealedConcession must fail closed.
+        bad_html = render_broadsheet_html(
+            pkt,
+            disposition="<script>alert(1)</script>",
+            flip_distance={"verdict": "FALSIFIER_MET", "signed_margin_to_flip": "NaN", "unit": "<svg/onload=1>"},
+            sealed_concession={"commitment_sha256": "not-hex", "predicate_sha256": "also-not-hex"},
+        )
+        self.assertNotIn("<script>", bad_html)
+        self.assertNotIn("<svg", bad_html)
+        self.assertNotIn("SealedConcession", bad_html)
+        self.assertIsNone(_FORBIDDEN_JS_RE.search(bad_html))
+
+    def test_private_sources_withhold_reconcile_claim_free_text(self) -> None:
+        pkt = _base_packet()
+        secret_phrase = "Proprietary desk memo alpha-9981"
+        pkt["quotes"].append(
+            {
+                "quote_id": "Q009",
+                "source_id": "S009",
+                "line_start": 1,
+                "source_tier": "subscription",
+                "private_brief_only": True,
+                "text": secret_phrase,
+            }
+        )
+        report = {
+            "disposition": "REVISED",
+            "then_vs_now": "CHANGED_MIND",
+            "claims": [{"claim_id": "C001", "status": "SIGN_FLIP", "sentence": secret_phrase}],
+        }
+        html_out = render_broadsheet_html(pkt, reconcile_report=report)
+        self.assertNotIn(secret_phrase, html_out)
+        self.assertIn("[Withheld: private-brief-only content]", html_out)
+
+    def test_publish_packets_autodiscovers_bound_sidecars_and_rejects_unbound(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="eb-ws4-pub-") as tmp:
+            root = Path(tmp).resolve()
+            pkt_dir = root / "out" / "run-ws4"
+            pkt_dir.mkdir(parents=True)
+            draft_text = "# Bound Sidecar Test\n\nDeck.\n\nBody sentence.\n"
+            ev_bytes = json.dumps({"verified_quotes": [], "counts": {"clean_sources": 0, "quarantined_sources": 0}}).encode("utf-8")
+            (pkt_dir / "draft.md").write_text(draft_text, encoding="utf-8")
+            (pkt_dir / "evidence_packet.json").write_bytes(ev_bytes)
+            draft_sha = hashlib.sha256(draft_text.encode("utf-8")).hexdigest()
+            receipt = {
+                "run_id": "run-ws4",
+                "status": "COMPLETED",
+                "artifact_hashes": {
+                    "draft.md": draft_sha,
+                    "evidence_packet.json": hashlib.sha256(ev_bytes).hexdigest(),
+                },
+            }
+            (pkt_dir / "receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
+            pred_sha = "e" * 64
+            commit_sha = "f" * 64
+            (pkt_dir / "reconcile_report.json").write_text(
+                json.dumps(
+                    {
+                        "disposition": "REVISED",
+                        "then_vs_now": "CHANGED_MIND",
+                        "draft_sha256": draft_sha,
+                        "predicate_sha256": pred_sha,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (pkt_dir / "flip_distance.json").write_text(
+                json.dumps(
+                    {
+                        "verdict": "FALSIFIER_MET",
+                        "signed_margin_to_flip": "-250",
+                        "unit": "bps",
+                        "flip_direction": "up",
+                        "predicate_sha256": pred_sha,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            # Unbound sealed_concession (wrong predicate & no draft_sha) must be ignored.
+            (pkt_dir / "sealed_concession.json").write_text(
+                json.dumps({"commitment_sha256": commit_sha, "predicate_sha256": "0" * 64}),
+                encoding="utf-8",
+            )
+            site_dir = root / "site"
+            res = publish_packets(root / "out", site_dir, workspace_root=root)
+            self.assertEqual(res["articles_published"], 1)
+            art = (site_dir / "articles" / "01-run-ws4.html").read_text(encoding="utf-8")
+            self.assertIn("DISPOSITION: REVISED · CHANGED_MIND", art)
+            self.assertIn("FlipDistance: -250 bps (FALSIFIER_MET · dir: up)", art)
+            self.assertNotIn("SealedConcession", art)
+            self.assertIn("CSP: script-src 'none'", art)
+
+    def test_legacy_csp_false_without_sidecars_omits_xray_v2_chrome(self) -> None:
+        pkt = _base_packet()
+        legacy = render_broadsheet_html(pkt, content_security_policy=False)
+        self.assertNotIn("eb-status-strip", legacy)
+        self.assertNotIn("eb-broadsheet-footer", legacy)
+
+    def test_xray_v2_css_meets_wcag_aa_contrast(self) -> None:
+        self.assertIn(".eb-status-strip", _XRAY_V2_CSS)
+        pairs = [
+            ("revised banner", "#7F1D1D", "#FEF2F2", 7.0),
+            ("held banner", "#14532D", "#ECFDF5", 7.0),
+            ("superseded banner", "#7F1D1D", "#FEE2E2", 7.0),
+            ("under-review banner", "#78350F", "#FFFBEB", 7.0),
+            ("spiked/halted banner", "#FFFDF8", "#991B1B", 7.0),
+            ("verified pill", "#166534", "#E6F4EA", 6.0),
+            ("unverifiable pill", "#7C4700", "#FEF3C7", 6.0),
+            ("falsified pill", "#FFFDF8", "#B81D24", 5.5),
+            ("flip distance pill", "#312E81", "#EEF2FF", 7.0),
+            ("sealed concession pill", "#141413", "#F3EFE6", 12.0),
+            ("footer ink", "#3F3C36", "#F7F4EC", 7.0),
+        ]
+        for label, fg, bg, min_ratio in pairs:
+            ratio = _contrast_ratio(fg, bg)
+            self.assertGreaterEqual(ratio, min_ratio, f"WCAG failure {label}: {ratio:.2f} < {min_ratio}")
+
+
+if __name__ == "__main__":
+    unittest.main()

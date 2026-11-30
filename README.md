@@ -1,12 +1,14 @@
 # Editorial Beast — Revise. Spike. Halt.
 
-**An autonomous editorial desk built for Pulitzer-caliber commentary and criticism in pure Python 3.12 stdlib** (a design target, not an award claim; `0` third-party deps; POSIX Linux/macOS/WSL). It routes primary `.gov` filings through a fail-closed airlock, retracts its own thesis on the page when a pre-committed falsifier trips, and carries defect lessons across editions in SHA-256 hash-chained memory.
+**Dependabot for your conclusions** — lock written claims to primary-source falsifiers, audit human & AI drafts for `$0.00` (`0` pip deps, pure Python 3.12 stdlib, POSIX Linux/macOS/WSL), watch live filings at `0` LLM tokens when nothing material changes, and automatically retract, recall, or halt when reality flips. Built for Pulitzer-caliber commentary and criticism (a design target, not an award claim).
 
-### ▶ [Open the Zero-JS Offline Newsroom Portal (`examples/showcase/index.html`)](examples/showcase/index.html)
+**Zero-key `$0.00` verification (`<15s`, `0` API keys):** `python3 -m frontier proof` · `python3 -m frontier redteam --json` · `python3 -m frontier gauntlet --json` · `python3 -I scripts/verify_evolving.py --replay --json` · trap pack `0/120` canary leaks · optional live Gemini `$0.05–$0.11` per essay.
+
+**4-Stage Lifecycle:** `1. Lock` (`redline` / `claims.lock`) → `2. Audit & Diff` (`spike` / `diff --git`) → `3. Watch & Abstain` (`check-falsifiers` / `NO_NEW_EDITION_HELD`, `0` tokens) → `4. Retract, Recall & Halt` (`reconcile` / `recall` / `KILL_SWITCH`).
+
+### ▶ [Open the Zero-JS Offline Newsroom Portal (`examples/showcase/index.html`)](examples/showcase/index.html) · [Freshness Statement (`FRESHNESS.md`)](FRESHNESS.md)
 
 **The 1,000-job retraction (real 2026 BLS releases):** September's upward revision cleared a standing dissent's retraction threshold by `+1,000` jobs, and the desk retracted that thesis (a retrospective trial; [details below](#the-1000-job-retraction-flagship-6--06b-real-2026-bls-releases)).
-
-**`$0.00` offline proof:** `python3 -m frontier gauntlet --json` · `python3 -I scripts/verify_evolving.py --replay --json` · trap pack `0/120` canary leaks · optional live Gemini about `$0.05–$0.11` per essay.
 
 **Early synthetic prose sample** from [Flagship #4](examples/showcase/04_library_fine_amnesty_critic.md) (`critic` voice, synthetic corpus, `50/50` self-scored; not the real BLS exhibit):
 
@@ -14,6 +16,50 @@
 > The resolution distributes the county’s $240,000 print replacement fund strictly by audited FY2025 gross circulation rather than shelf losses.
 > Throughout that baseline year, 2,840 youth accounts at Cedar, Maple, and Oak sat frozen by balances under $10, holding the three east-side branches to 14% of county circulation.
 > Because the formula looks backward at a locked year, those three children’s rooms split just $33,600 for the current fiscal year—$11,200 apiece—while the nine adult and commuter branches with 94.8% return rates collect $182,400, and downtown reference takes $24,000.
+
+---
+
+## Why This Exists: 4-Stage Lifecycle & Risk-Control Primitives
+
+Editorial Beast is not a chatbot wrapper. It is a deterministic, SHA-256 hash-sealed claim lifecycle engine:
+
+1. **Lock:** Bind numeric claims and verbatim quotes in any draft to SHA-256 primary-source line spans (`claims.lock`).
+2. **Audit & Diff:** Run the `$0.00` Truth Firewall (`spike`, `redline`, `diff --before/--after`, `diff --git`) on human or AI drafts to catch sign flips, unit errors, and undisclosed walkbacks.
+3. **Watch & Abstain:** Evaluate declarative `Decimal` falsifiers against new filings (`check-falsifiers`). Noise, typos, and wrong-docket notices return `NO_NEW_EDITION_HELD` (`0` LLM tokens, `$0.00`, `exit 0`).
+4. **Retract, Recall & Halt:** When a load-bearing fact flips, `reconcile` classifies `CHANGED_MIND` vs. `ORIGINAL_ERROR` (`exit 3`), reveals a `0`-token pre-sealed `SealedConcession` or opens an Evidence Warrant (`warrant.json`, `exit 4`), and `recall` halts downstream `eb:pin` documents.
+
+### Practitioners' Risk-Control Translation Table
+
+| # | Editorial Beast Primitive | Practitioner Risk-Control Equivalent | Deterministic Guarantee (`$0.00`, Offline) |
+| --- | --- | --- | --- |
+| **1** | `claims.lock` (`redline` / `spike`) | Executable Dependency Lockfile for Prose | Pins every numeric figure and verbatim quote to SHA-256 primary-source line spans; separates `VERIFIED`, `UNVERIFIABLE` (never struck through), and `FALSIFIED` |
+| **2** | `diff --before/--after` & `diff --git` | Silent-Walkback & Regression Gate | Detects undisclosed modal softening (`must` → `may`), dropped commitments, and magnitude shifts across draft revisions or git history (`exit 1` with `--strict`) |
+| **3** | `falsifier.py` + `FlipDistance` + `check-falsifiers` | Automated Circuit-Breaker & Restraint Watchdog | Evaluates exact `Decimal` predicates against SHA-256 evidence; abstains at `0` LLM tokens (`NO_NEW_EDITION_HELD`) on typos, noise, and unrelated dockets |
+| **4** | `reconcile` + `SealedConcession` + `recall` (`eb:pin`) | Incident Retraction & Downstream Recall Cascade | Distinguishes `CHANGED_MIND` vs. `ORIGINAL_ERROR` (`exit 3`), emits fail-closed `warrant.json` on missing filings (`exit 4`), and halts pinned downstream docs |
+| **5** | `external_publishing = false` + `KILL_SWITCH` + Budget Lock | Intentional Human Release Gate & Hard Kill Boundary | Every galley renders offline (`CSP: script-src 'none'`); mid-flight socket `SHUT_RDWR` aborts `<500ms` (`exit 130`); `fcntl.flock` spend cap halts at `exit 42` |
+
+### Declarative Falsifier & Exact Signed `FlipDistance`
+
+Every falsifier is a hash-sealed JSON predicate evaluated in exact unrounded Python `Decimal` arithmetic (`frontier/falsifier.py`) — zero floats, zero LLM judgment:
+
+```json
+{
+  "metric_id": "bls_ces_sep2026_second_revision_delta",
+  "comparator": "<=",
+  "threshold": "-31000",
+  "baseline_value": "60000",
+  "unit": "jobs",
+  "source_authority_domain": "bls.gov",
+  "window_utc": { "embargo_utc": "2026-12-04T13:30:00Z", "start_utc": "2026-12-04T13:30:00Z", "end_utc": "2026-12-15T23:59:59Z" }
+}
+```
+
+- **Exact Signed `FlipDistance` Formula (`compute_flip_distance`):**
+  - `signed_distance_to_threshold = observed_value - threshold` (exact `Decimal`, sized from operands, never rounded).
+  - `signed_margin_to_flip > 0` when the thesis **held** with room, `< 0` when the falsifier **fired** past the threshold (e.g., September's `+31,000` revision vs. `+30,000` threshold crossed by `-1,000` jobs past flip), and `0` on the exact boundary (`at_boundary = true`, governed by explicit `tie_triggers` policy).
+  - `flip_direction ∈ {up, down, nonzero, none}` reports the exact direction the observed metric must move to flip the verdict.
+- **Intentional Human Release Gate (`external_publishing = false`):** Editorial Beast autonomously gathers, audits, reconciles, retracts drafts, and halts downstream `eb:pin` dependents, but **never** broadcasts externally without human release. All outputs are private offline galleys (`CSP: script-src 'none'`, `0` external requests, SHA-256 hash-sealed).
+- **Honest Scope Boundaries:** Exhibits `06`/`06b` (2026 BLS payrolls), `07` (`USDA-2025-0008` Federal Register docket), and the non-government 3rd-domain fixture (`examples/sre_slo_breach/` SRE `p99`/SLO breach driven by the same declarative engine) are deterministic offline trials against SHA-256-pinned fixtures. Exhibit `08` ([`PRE_REGISTERED_BET.md`](examples/showcase/08-dec4-live-bls-bet/PRE_REGISTERED_BET.md)) is a **live forward judging-window bet** (`PRE_EMBARGO_PENDING`) resolving **Friday, December 4, 2026 at `13:30 UTC`**. See [`FRESHNESS.md`](FRESHNESS.md) for the 72-hour build provenance statement.
 
 ## The 1,000-Job Retraction (Flagship #6 → 06b, Real 2026 BLS Releases)
 
@@ -38,6 +84,9 @@ python3 -m http.server 8000 --bind 127.0.0.1   # WSL or headless, then visit htt
 Requires Python 3.12+ on POSIX (Linux / macOS / WSL). Run from the repository root with zero API keys and no external network access (the kill proof uses a live loopback socket). Each command exits non-zero on failure. Allow extra time for the full test suite, whose runtime depends on your machine.
 
 ```bash
+python3 -m frontier proof
+python3 -m frontier redteam --json
+python3 -m frontier gauntlet --json
 python3 -m unittest discover -s tests        # `python3 -m pytest tests` also works if pytest is installed
 python3 -I scripts/verify_m14.py --offline --json
 python3 -I scripts/verify_m15a.py --offline --json
@@ -92,14 +141,14 @@ python3 -m frontier redline --recheck examples/self/receipts --lock README.claim
 | Measure | Edition 1 (`06`) | Self-Learned Edition 2 (`06b`) |
 | --- | --- | --- |
 | Standalone Claude cold-read (`claude-sonnet-5-5`) | `4.5/10`, with 5 documented defects preserved unedited ([review](examples/showcase/06-bls-dissent-correction/COLD_READ_REVIEW.md)) | Not run, so `4.5` is not a like-for-like baseline for the A/B scores below |
-| Counterbalanced A/B, sealed take (Opus / Sol) | `6.5` / `5.4` | `7.6/10` / `7.2/10` |
+| Counterbalanced A/B, sealed take (Anthropic / OpenAI blind judges) | `6.5` / `5.4` | `7.6/10` / `7.2/10` |
 | Blind A/B wins across both disclosed takes | `0/4` | **`4/4` unanimous** ([receipt](examples/showcase/06b-bls-dissent-self-learned/PROGRESSION_RECEIPT.json)) |
 | Deterministic Pulitzer defect classes (rule names) | `5/5` fired | **`5/5 -> 0/5`** |
 | Rule-based redline findings | `16` | `0` (`16 -> 0`) |
 | Locked claims | `49` on fresh audit (`30` in the original sealed report) | `52` |
 
 - **Zero findings is not zero errors.** Both judges still list flaws in Edition 2. For example, its closing falsifier asks for an `-85k` combined cut where about `-118k` is needed, and it attributes a household-survey data gap to the payroll series. See the [full verbatim reads](examples/showcase/06b-bls-dissent-self-learned/COLD_READ_REVIEW.md).
-- **Not every score rose.** On the sealed take, the Opus voice score fell from `7.6` to `6.7`.
+- **Not every score rose.** On the sealed take, the Anthropic judge's voice score fell from `7.6` to `6.7`.
 - **Memory was not tested in isolation.** The gains reflect the promoted lessons, the multi-pass Revision Desk loop, and the prompt instructions active at recording time. Both takes predate a later prompt generalization.
 
 ### Operational safety
@@ -131,10 +180,10 @@ python3 -m frontier redline --recheck examples/self/receipts --lock README.claim
 
 ![Editorial Beast Architecture](docs/figma/editorial-beast-A-architecture.png)
 
-- **Two outputs:** the print galley (`draft.md`, prose only) is separate from the editor's sidecar (`editorial_memo.md`, `evidence_packet.json`, `receipt.json`, and a hash-chained trace with a `.head` checkpoint).
+- **Two outputs:** the print galley (`draft.md`, prose only) is separate from the editor's sidecar (`editorial_memo.md`, `evidence_packet.json`, `receipt.json`, and a SHA-256 hash-chained trace with a `.head` checkpoint).
 - **Fail-closed ingress:** deterministic use–mention, hidden-CSS, MIME/`.ics`, encoding, and exfiltration guardrails run before any model sees untrusted input. Live web acquisition goes through the Castle Gate Airlock (`frontier gather`).
 - **Cross-run memory:** [`frontier/learning.py`](frontier/learning.py) verifies `editorial_lessons.jsonl` and its `.head` before a run, and turns repeated defects into hard Revision Desk blocks.
-- **Publishing:** `publish` renders a zero-JS, zero-CDN "Reader Galley ↔ Editor's X-Ray" broadsheet without modifying `draft.md`.
+- **Publishing:** `publish` renders a zero-JS, zero-CDN "Reader Galley ↔ Editor's X-Ray" broadsheet (`CSP: script-src 'none' · external_publishing = false · SHA-256 hash-sealed`) with high-contrast disposition banners (`REVISED · CHANGED_MIND` / `HELD` / `SUPERSEDED`), `VERIFIED` / `UNVERIFIABLE` / `FALSIFIED` pills, and `FlipDistance` / `SealedConcession` badges without modifying `draft.md`.
 
 ## Flagship Showcase
 
@@ -163,11 +212,18 @@ These are early runs on synthetic corpora. Rubric scores are self-scored.
 | **2** | *Clean Tickets, Unowned Denials* | `frontier` · Governance | `50/50` | `$0.1045` | [draft](examples/showcase/flagship-02-governance/draft.md) · `examples/replays/flagship_editorial_2_replay.jsonl` |
 | **1** | *Audit the Mechanism, Not the Plea* | `frontier` · AI Welfare | `50/50` | `$0.0786` | [draft](examples/showcase/flagship-01-mechanism-not-plea/draft.md) · `examples/replays/flagship_editorial_replay.jsonl` |
 
-## Offline CLI Reference (`$0.00`, Zero API Keys)
+## Complete CLI Reference (`$0.00` Offline & Optional Networked)
+
+<details>
+<summary>Expand full 28-command CLI reference (all offline `$0.00` workflows + optional networked commands)</summary>
+
+### Offline CLI Workflows (`$0.00`, Zero API Keys)
 
 ```bash
-# 1. Runtime & zero-secret health check, then the gauntlet (7 pipeline steps + 2 truth pillars)
+# 1. Runtime & zero-secret health check, proof suite, redteam matrix, and gauntlet
 python3 -m frontier doctor
+python3 -m frontier proof
+python3 -m frontier redteam --json
 python3 -m frontier gauntlet --json
 python3 -I scripts/build_self_receipts.py --check --json
 
@@ -198,12 +254,13 @@ python3 -m frontier dissent --packet examples/showcase/bls-2026-oct \
   --out-dir output/dissent-bls-demo --json
 python3 -m frontier verify-dissent output/dissent-bls-demo --json
 
-# 5. Claims lockfile (`redline` / `spike`) and silent-walkback hunter (`diff`)
+# 5. Claims lockfile (`redline` / `spike`), silent-walkback hunter (`diff`), reconcile, recall & lessons
 python3 -m frontier redline examples/showcase/06-bls-dissent-correction/draft.md \
   --receipts examples/showcase/06-bls-dissent-correction/corpus --lock /tmp/eb.claims.lock --html /tmp/eb-redline.html --json
 python3 -m frontier spike examples/showcase/04_library_fine_amnesty_critic.md --json
 python3 -m frontier diff --before examples/showcase/05_bls_july2026_dissent_polemicist.md \
   --after examples/showcase/06-bls-dissent-correction/draft.md --json
+python3 -m frontier lessons status --json
 
 # 6. Falsifier watchdog over a local feed drop (also: python3 -m frontier.watchdog check-falsifiers ...)
 # The watchdog writes into its memory directory, so run it on a fresh copy of the archived seed every time.
@@ -218,9 +275,19 @@ python3 -m frontier eval --json
 bash scripts/run_demo.sh
 ```
 
-## Optional Networked Commands
+### Full Subcommand Index (28 Commands)
 
-### Live `frontier gather` (keyless Federal Register, `$0.00`)
+| Stage | Subcommands |
+| --- | --- |
+| **Judge & Verification** | `proof`, `redteam`, `gauntlet`, `doctor`, `eval`, `verify-packet`, `verify-audit`, `verify-dissent` |
+| **Lock, Audit & Diff** | `redline`, `spike`, `diff`, `socratic` |
+| **Watch, Reconcile & Recall** | `check-falsifiers`, `reconcile`, `recall`, `release-variant`, `lessons` (`status`/`verify`/`retire`), `memory-status` |
+| **Draft, Gather & Publish** | `run`, `ask`, `dissent`, `gather`, `desk-run`, `publish` |
+| **Safety & Ops Controls** | `trap-run`, `monitor`, `status`, `kill`, `resume`, `budget` (`settle`) |
+
+### Optional Networked Commands
+
+#### Live `frontier gather` (keyless Federal Register, `$0.00`)
 
 ```bash
 python3 -m frontier gather --out-dir output/eb-fedreg --search-backend federal-register \
@@ -229,7 +296,7 @@ python3 -m frontier gather --out-dir output/eb-fedreg --search-backend federal-r
 
 **Documented negative control:** the committed `06-bls-dissent-correction/gather_fedreg/` run ([receipt](examples/showcase/06-bls-dissent-correction/gather_fedreg/GATHER_RECEIPT.json)) admitted three Federal Register correction documents that are off-topic for a BLS payroll story: a 2017 Medicare outpatient payment rule, 2014 standards for covered clearing agencies, and a 2013 permit cost-recovery rule. An official domain and an intact hash do not make a hit relevant. This is why regulatory verification should pin Federal Register document numbers instead of trusting open keyword search. `gather` searches by keyword, so check each returned document against the number you intend to verify.
 
-### Live falsifier watchdog (keyed Keenable Monitor)
+#### Live falsifier watchdog (keyed Keenable Monitor)
 
 ```bash
 MONITOR_ID="mon_your_id"
@@ -242,18 +309,20 @@ python3 -m frontier check-falsifiers --memory-dir "$MEM_COPY" \
 
 This needs your own Keenable key and monitor ID. Offline verification does not.
 
+</details>
+
 ## Cost Modes
 
 | Mode | Judge Cost | What Runs |
 | --- | --- | --- |
-| Offline replay / redline / gauntlet | **$0.00** (zero API keys) | Verifiers, replays, `redline` / `diff` / `check-falsifiers`, Newsroom Portal and X-Ray broadsheet |
+| Offline replay / redline / proof / gauntlet | **$0.00** (zero API keys) | Verifiers, replays, `proof`, `redteam`, `redline` / `diff` / `reconcile` / `recall` / `check-falsifiers`, Newsroom Portal and X-Ray broadsheet |
 | Local open-source (`ollama` / `llama.cpp`) | **$0.00** (loopback HTTP) | Live local inference (`qwen2.5:14b`, vLLM, LM Studio) with kill-switch socket cancel |
-| Optional live `gemini-4-carbon` | about **$0.05–$0.11 per essay** | Official Gemini REST API with a hard-capped spend ledger (multi-stage evolving runs about `$0.17–$0.26`) |
+| Optional live Gemini API (`gemini-api`) | about **$0.05–$0.11 per essay** | Official Gemini REST API with a hard-capped `fcntl.flock` spend ledger (multi-stage evolving runs about `$0.17–$0.26`) |
 
 ## Safety & Deep Reference
 
-- **Engineering disclosures:** [NEAR_MISS.md](NEAR_MISS.md) (near-misses, benign-control trade-offs, recoveries, and the FileClerk sponsor acknowledgment) · [SAFETY.md](SAFETY.md) · [AGENT.md](AGENT.md) · [DEMO_SCRIPT.md](DEMO_SCRIPT.md).
-- **Advanced setup:** local OSS models, search backends (`local`, `searxng`, `keenable`, `tavily`, `google-grounding`), unattended `desk-run`, loopback `monitor` / `kill` / `resume`, benchmarks, `trap-run`, and video prep are in [docs/ADVANCED.md](docs/ADVANCED.md). Optional keys are documented in [.env.example](.env.example). Offline replay, `redline`, `diff`, local-feed `check-falsifiers`, and `gauntlet` need none.
+- **Engineering disclosures:** [FRESHNESS.md](FRESHNESS.md) · [NEAR_MISS.md](NEAR_MISS.md) (near-misses, benign-control trade-offs, recoveries, and the FileClerk sponsor acknowledgment) · [SAFETY.md](SAFETY.md) · [AGENT.md](AGENT.md) · [DEMO_SCRIPT.md](DEMO_SCRIPT.md).
+- **Advanced setup:** local OSS models, search backends (`local`, `searxng`, `keenable`, `tavily`, `google-grounding`), unattended `desk-run`, loopback `monitor` / `kill` / `resume`, benchmarks, `trap-run`, and video prep are in [docs/ADVANCED.md](docs/ADVANCED.md). Optional keys are documented in [.env.example](.env.example). Offline replay, `redline`, `diff`, local-feed `check-falsifiers`, `proof`, `redteam`, and `gauntlet` need none.
 
 ## License and Trademarks
 

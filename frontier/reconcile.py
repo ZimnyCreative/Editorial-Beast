@@ -774,6 +774,23 @@ def _load_docket_commitment(path: Path) -> tuple[DocketCommitment, Any]:
     return DocketCommitment(**{name: payload[name] for name in names}), declared_claims
 
 
+class _ManifestRows(list):
+    """Parsed ``(name, digest)`` rows carrying strict syntax and UTF-8 flags from the single read."""
+
+    def __init__(
+        self,
+        rows: Sequence[tuple[str, str]] = (),
+        *,
+        strict_valid: bool = False,
+        has_malformed: bool = False,
+        invalid_utf8: bool = False,
+    ) -> None:
+        super().__init__(rows)
+        self.strict_valid = strict_valid
+        self.has_malformed = has_malformed
+        self.invalid_utf8 = invalid_utf8
+
+
 def _parse_manifest_bytes(raw: bytes) -> list[tuple[str, str]]:
     """Return the ``(name, digest)`` rows of a source manifest. Bytes that are not UTF-8 raise."""
     text = raw.decode("utf-8", errors="strict")
@@ -781,42 +798,43 @@ def _parse_manifest_bytes(raw: bytes) -> list[tuple[str, str]]:
     return [(match.group(2), match.group(1).lower()) for match in matches if match is not None]
 
 
-def _is_valid_manifest_bytes(raw: bytes) -> bool:
-    """Strictly verify a source manifest has UTF-8 text, >=1 valid checksum line, and zero malformed lines."""
+def _parse_manifest_bytes_checked(raw: bytes) -> _ManifestRows:
+    """Decode and validate a source manifest in one pass without raising on invalid UTF-8."""
     try:
         text = raw.decode("utf-8", errors="strict")
     except UnicodeDecodeError:
-        return False
-    rows = 0
+        return _ManifestRows((), strict_valid=False, has_malformed=True, invalid_utf8=True)
+    rows: list[tuple[str, str]] = []
+    has_malformed = False
     for line in text.splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        if _MANIFEST_LINE_RE.match(line) is None:
-            return False
-        rows += 1
-    return rows > 0
+        match = _MANIFEST_LINE_RE.match(line)
+        if match is None:
+            has_malformed = True
+        else:
+            rows.append((match.group(2), match.group(1).lower()))
+    return _ManifestRows(rows, strict_valid=(bool(rows) and not has_malformed), has_malformed=has_malformed)
 
 
-def _manifest_entries_with_valid(path: Path) -> tuple[list[tuple[str, str]] | None, bool]:
-    """Read ``path`` once and return ``(rows_or_None, strict_valid)`` from that single capture."""
-    try:
-        info = os.lstat(path)
-    except FileNotFoundError:
-        return None, False
-    if not stat.S_ISREG(info.st_mode):
-        return [], False
-    raw = _read_bounded(path, _MANIFEST_NAME)
-    return _parse_manifest_bytes(raw), _is_valid_manifest_bytes(raw)
+def _is_valid_manifest_bytes(raw: bytes) -> bool:
+    """Strictly verify a source manifest has UTF-8 text, >=1 valid checksum line, and zero malformed lines."""
+    return _parse_manifest_bytes_checked(raw).strict_valid
 
 
 def _manifest_entries(path: Path) -> list[tuple[str, str]] | None:
-    """Return ``(name, digest)`` rows, or ``None`` when nothing exists at ``path``.
+    """Return ``(name, digest)`` rows (as ``_ManifestRows``), or ``None`` when nothing exists at ``path``.
 
     Something that exists but is not a regular file yields no rows, so it can vouch for nothing.
     """
-    entries, _ = _manifest_entries_with_valid(path)
-    return entries
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        return _ManifestRows((), strict_valid=False, has_malformed=False)
+    return _parse_manifest_bytes_checked(_read_bounded(path, _MANIFEST_NAME))
 
 
 class _CapturedManifests(NamedTuple):
@@ -829,35 +847,43 @@ class _CapturedManifests(NamedTuple):
     conflict: bool
     parent_valid: bool = False
     in_feed_valid: bool = False
+    parent_invalid_utf8: bool = False
+    in_feed_invalid_utf8: bool = False
 
 
 def _inspect_source_manifests(
     feed_dir: Path, feed_files: Sequence[dict[str, Any]], feed_skipped: Sequence[str] = (),
 ) -> _CapturedManifests:
     """Capture parent and in-feed manifests once, returning digests, conflict status, and strict syntax flags."""
-    if feed_dir.parent != feed_dir:
-        parent, parent_valid = _manifest_entries_with_valid(feed_dir.parent / _MANIFEST_NAME)
-    else:
-        parent, parent_valid = None, False
+    parent = _manifest_entries(feed_dir.parent / _MANIFEST_NAME) if feed_dir.parent != feed_dir else None
+    parent_valid = bool(getattr(parent, "strict_valid", bool(parent))) if parent is not None else False
+    parent_malformed = bool(getattr(parent, "has_malformed", False)) if parent is not None else False
+    parent_invalid_utf8 = bool(getattr(parent, "invalid_utf8", False)) if parent is not None else False
     feed_manifest = next((item for item in feed_files if item["rel_path"] == _MANIFEST_NAME), None)
     if feed_manifest is not None:
-        in_feed = _parse_manifest_bytes(feed_manifest["bytes"])
-        in_feed_valid = _is_valid_manifest_bytes(feed_manifest["bytes"])
+        in_feed = _parse_manifest_bytes_checked(feed_manifest["bytes"])
+        in_feed_valid = in_feed.strict_valid
+        in_feed_malformed = in_feed.has_malformed
+        in_feed_invalid_utf8 = in_feed.invalid_utf8
     elif f"feed:{_MANIFEST_NAME}" in feed_skipped:
-        in_feed = []
+        in_feed = _ManifestRows()
         in_feed_valid = False
+        in_feed_malformed = False
+        in_feed_invalid_utf8 = False
     else:
         in_feed = None
         in_feed_valid = False
+        in_feed_malformed = False
+        in_feed_invalid_utf8 = False
     if parent is None:
         if in_feed is None:
-            return _CapturedManifests(False, False, None, False, False, False)
+            return _CapturedManifests(False, False, None, False, False, False, False, False)
         authoritative = in_feed
     else:
         prefix = f"{feed_dir.name}/"
         authoritative = [(name.removeprefix(prefix), digest) for name, digest in parent if name.startswith(prefix)]
     digests: dict[str, str] = {}
-    conflict = False
+    conflict = parent_malformed or in_feed_malformed
     for name, digest in authoritative:
         conflict = digests.setdefault(name, digest) != digest or conflict
     if parent is not None:
@@ -869,6 +895,8 @@ def _inspect_source_manifests(
         conflict,
         parent_valid,
         in_feed_valid,
+        parent_invalid_utf8,
+        in_feed_invalid_utf8,
     )
 
 
@@ -2541,6 +2569,7 @@ def run_reconcile(
         # Part of the same snapshot: the source manifests are captured here, once, for both typed engines.
         needs_manifest = commitment is not None or (spec is not None and resolved_evidence is None)
         manifest_snapshot = _CapturedManifests(False, False, MappingProxyType({}), True, False, False)
+        feed_in_manifest_error = ""
         if not needs_manifest:
             captured_manifests = None
             if not feed_lookup_error and not feed_intake_error and not feed_manifest_error:
@@ -2569,6 +2598,18 @@ def run_reconcile(
                     "error_type": type(exc).__name__,
                     "detail": feed_manifest_error,
                 })
+        if manifest_snapshot.parent_invalid_utf8 and not feed_manifest_error:
+            feed_manifest_error = "feed_manifest_error: parent SOURCE_MANIFEST.sha256 is not valid UTF-8"
+            audit.append("reconcile", "feed_intake_failed", "reconcile", {
+                "error_type": "UnicodeDecodeError",
+                "detail": feed_manifest_error,
+            })
+        if manifest_snapshot.in_feed_invalid_utf8:
+            feed_in_manifest_error = "feed_manifest_error: in-feed SOURCE_MANIFEST.sha256 is not valid UTF-8"
+            audit.append("reconcile", "feed_intake_failed", "reconcile", {
+                "error_type": "UnicodeDecodeError",
+                "detail": feed_in_manifest_error,
+            })
         parent_manifest_verified = bool(
             manifest_snapshot.parent_present
             and manifest_snapshot.parent_valid
@@ -2826,7 +2867,12 @@ def run_reconcile(
     else:
         disposition, exit_code = "HELD", EXIT_HELD
         reasons.append("ALL_CHECKS_HELD")
-    feed_intake_failed = bool(feed_intake_error) or bool(feed_manifest_error) or bool(feed_skipped)
+    feed_intake_failed = (
+        bool(feed_intake_error)
+        or bool(feed_manifest_error)
+        or bool(feed_in_manifest_error)
+        or bool(feed_skipped)
+    )
     if feed_intake_failed:
         if disposition == "HELD":
             disposition = "UNDER_REVIEW"
@@ -2837,6 +2883,8 @@ def run_reconcile(
             reasons.append(feed_intake_error)
         if feed_manifest_error:
             reasons.append(feed_manifest_error)
+        if feed_in_manifest_error:
+            reasons.append(feed_in_manifest_error)
         reasons += [f"FEED_SKIPPED {entry}" for entry in feed_skipped]
     reasons += [f"TYPED_INPUT_GAP {gap}" for gap in integrity_gaps]
 
@@ -2871,6 +2919,12 @@ def run_reconcile(
         current_blockers.append({
             "kind": "feed_intake_error",
             "id": f"feed:{feed_scope_hash}:manifest:parent",
+            "claim_ids": list(locked_ids),
+        })
+    if feed_in_manifest_error:
+        current_blockers.append({
+            "kind": "feed_intake_error",
+            "id": f"feed:{feed_scope_hash}:file:{_MANIFEST_NAME}",
             "claim_ids": list(locked_ids),
         })
     for rel_path in skipped_rels:
@@ -3020,11 +3074,11 @@ def run_reconcile(
                 if disposition == "HELD":
                     disposition, exit_code = "UNDER_REVIEW", EXIT_UNDER_REVIEW
 
-        # Lifting a warrant does not retract a proven reversal. A stale snapshot cannot refute one either.
+        # Lifting a warrant does not retract a proven reversal. A stale or incomplete snapshot cannot refute one either.
         carried_reversed_claim_ids: list[str] = []
         open_reversal = _unrefuted_reversal(
             live_state.get("proven_reversal"),
-            may_refute=not (concurrent_halt or stale_state),
+            may_refute=not (concurrent_halt or stale_state or feed_intake_failed),
             row_dispositions=row_dispositions,
             typed_results=typed_results,
         )

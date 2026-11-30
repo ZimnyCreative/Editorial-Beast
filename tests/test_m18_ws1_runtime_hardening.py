@@ -1872,6 +1872,122 @@ class CsvBinaryReconcileAndExitCodeTests(unittest.TestCase):
             self.assertEqual(code4_ok, 0)
             self.assertTrue(json.loads(out4_ok)["warrant_lifted"])
 
+    def test_g6_r10_regressions_malformed_utf8_manifests_and_partial_timeout_preserves_reversal(self) -> None:
+        import hashlib
+
+        from frontier import reconcile as reconcile_mod
+        from frontier.redline import run_redline
+        from frontier.safety.killswitch import KillSwitch
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            receipts = root / "receipts"
+            receipts.mkdir()
+            filing = (
+                "Published: 2026-10-01T12:00:00Z\n"
+                "The agency reported 420 inspected sites across 14 districts in October.\n"
+            )
+            (receipts / "01_filing.txt").write_text(filing, encoding="utf-8")
+            draft = root / "draft.md"
+            draft.write_text(
+                "The agency reported 420 inspected sites across 14 districts in October [S001].\n",
+                encoding="utf-8",
+            )
+            lock_path = root / "draft.claims.lock"
+            run_redline(draft, receipts_dir=receipts, lock_path=lock_path, killswitch=KillSwitch(root / "ks", root))
+            filing_sha = hashlib.sha256(filing.encode("utf-8")).hexdigest()
+
+            # (1a) Malformed manifest (matching checksum + malformed line) sets conflict=True and empty digests
+            #      for both parent and in-feed manifests so typed adjudication cannot vouch or reverse.
+            p_base = root / "malformed_parent"
+            p_feed = p_base / "feed"
+            p_feed.mkdir(parents=True)
+            (p_feed / "01_filing.txt").write_text(filing, encoding="utf-8")
+            (p_base / reconcile_mod._MANIFEST_NAME).write_text(
+                f"{filing_sha}  feed/01_filing.txt\nNOT A VALID MANIFEST LINE\n", encoding="utf-8"
+            )
+            cap_p = reconcile_mod._load_source_manifests(p_feed, [], [])
+            self.assertTrue(cap_p.conflict)
+            self.assertEqual(dict(cap_p.digests), {})
+            self.assertFalse(cap_p.parent_valid)
+
+            f_feed = root / "malformed_infeed"
+            f_feed.mkdir()
+            (f_feed / "01_filing.txt").write_text(filing, encoding="utf-8")
+            bad_infeed = f"{filing_sha}  01_filing.txt\nNOT A VALID MANIFEST LINE\n".encode("utf-8")
+            cap_f = reconcile_mod._load_source_manifests(
+                f_feed, [{"rel_path": reconcile_mod._MANIFEST_NAME, "bytes": bad_infeed}], []
+            )
+            self.assertTrue(cap_f.conflict)
+            self.assertEqual(dict(cap_f.digests), {})
+            self.assertFalse(cap_f.in_feed_valid)
+
+            # (1b) Invalid UTF-8 in parent or in-feed manifest returns exit 4 UNDER_REVIEW, replaces stale HELD
+            #      report, and writes warrant (never exit 1!).
+            for where in ("parent", "in_feed"):
+                sub = root / f"utf8_{where}"
+                ufeed = sub / "feed"
+                ufeed.mkdir(parents=True)
+                (ufeed / "01_filing.txt").write_text(filing, encoding="utf-8")
+                target_man = (sub if where == "parent" else ufeed) / reconcile_mod._MANIFEST_NAME
+                target_man.write_bytes(b"\xff\xfe\x80invalid-utf8\n")
+                out_u = sub / "report.json"
+                warrant_u = sub / "warrant.json"
+                out_u.write_text(json.dumps({"disposition": "HELD"}), encoding="utf-8")
+                code_u, stdout_u, err_u = _run_cli([
+                    "reconcile", "--lock", str(lock_path), "--feed-dir", str(ufeed),
+                    "--out", str(out_u), "--warrant-out", str(warrant_u),
+                    "--state-dir", str(sub / "state"), "--json",
+                ])
+                self.assertEqual(code_u, 4, f"{where}: {err_u}")
+                self.assertEqual(json.loads(stdout_u)["disposition"], "UNDER_REVIEW")
+                self.assertEqual(json.loads(out_u.read_text(encoding="utf-8"))["disposition"], "UNDER_REVIEW")
+                self.assertTrue(warrant_u.is_file())
+
+            # (2) Partial feed timeout after a proven reversal preserves the reversal (exit 4, REVISED,
+            #     and recall keeps affected claims halted rather than downgrading them).
+            r_root = root / "partial_rev"
+            r_feed = r_root / "feed"
+            r_feed.mkdir(parents=True)
+            r_state = r_root / "state"
+            (r_feed / "01_filing.txt").write_text(filing, encoding="utf-8")
+            (r_feed / "02_correction.txt").write_text(
+                "Published: 2026-10-05T12:00:00Z\n"
+                "Correction: The agency reported 999 inspected sites across 14 districts in October, not 420.\n",
+                encoding="utf-8",
+            )
+            out_r = r_root / "reconcile.json"
+            code_r1, stdout_r1, err_r1 = _run_cli([
+                "reconcile", "--lock", str(lock_path), "--feed-dir", str(r_feed),
+                "--out", str(out_r), "--state-dir", str(r_state), "--json",
+            ])
+            self.assertEqual(code_r1, 3, err_r1)
+            rep_r1 = json.loads(stdout_r1)
+            self.assertEqual(rep_r1["disposition"], "REVISED")
+            disproved_ids = [
+                row["claim_id"] for row in rep_r1["claim_dispositions"] if row["disposition"] == "REVISED"
+            ]
+            self.assertTrue(disproved_ids)
+
+            real_open = reconcile_mod.open_regular_at
+
+            def _timeout_corr(fd, name, flags, *a, **kw):
+                if name == "02_correction.txt":
+                    raise TimeoutError("correction filing timed out")
+                return real_open(fd, name, flags, *a, **kw)
+
+            with mock.patch.object(reconcile_mod, "open_regular_at", side_effect=_timeout_corr):
+                code_r2, stdout_r2, err_r2 = _run_cli([
+                    "reconcile", "--lock", str(lock_path), "--feed-dir", str(r_feed),
+                    "--out", str(out_r), "--state-dir", str(r_state), "--json",
+                ])
+            self.assertEqual(code_r2, 4, err_r2)
+            rep_r2 = json.loads(stdout_r2)
+            self.assertEqual(rep_r2["disposition"], "REVISED")
+            self.assertIn("PROVEN_REVERSAL_CARRIED", rep_r2["reasons"])
+            for cid in disproved_ids:
+                self.assertIn(cid, rep_r2["carried_reversed_claim_ids"])
+
 
 if __name__ == "__main__":
     unittest.main()

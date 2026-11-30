@@ -1,7 +1,8 @@
 """Unattended Frontier Desk runner: daily topics.txt + profile.json -> sandbox site/."""
 
+import hashlib
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from uuid import uuid4
 
@@ -13,8 +14,8 @@ from frontier.contracts import (
     load_reader_profile,
     load_topic_queue,
 )
-from frontier.intent_after import run_intent_after_gate
-from frontier.intent_before import ensure_opening_disclosure, plan_intent_before
+from frontier.intent_after import evaluate_intent_after
+from frontier.intent_before import plan_intent_before, validate_assignment_text
 from frontier.pipeline import FrontierPipeline, verify_packet
 from frontier.publish import DeskRejectRecord, PublishedArticle, publish_sandbox_site, slugify_topic
 from frontier.safety.audit import AuditTrail, verify_audit_log
@@ -53,29 +54,51 @@ class DeskRunOutcome:
     topics: tuple[DeskTopicResult, ...]
 
 
-def _parse_draft_markdown(path: Path, fallback_title: str) -> dict:
-    with read_file(path) as handle:
-        text = handle.read().decode("utf-8")
-    lines = text.splitlines()
-    title = fallback_title
-    deck = ""
-    body_start = 0
-    for idx, line in enumerate(lines):
-        if line.startswith("# "):
-            title = line[2:].strip()
-            body_start = idx + 1
-            break
-    body_lines = []
-    for line in lines[body_start:]:
-        stripped = line.strip()
-        if not deck and stripped.startswith("*") and stripped.endswith("*") and len(stripped) > 2:
-            deck = stripped.strip("*").strip()
-            continue
-        if stripped.startswith("> PRIVATE DRAFT"):
-            continue
-        body_lines.append(line)
-    body = "\n".join(body_lines).strip()
-    return {"title": title, "deck": deck or fallback_title, "body": body or fallback_title}
+def _load_audit_bound_packet(run_dir: Path, trace_path: Path) -> tuple[bytes, dict]:
+    """Read draft.md and receipt.json once and bind both to the manifest sealed in the audit chain.
+
+    ``trace_path`` comes from the in-memory run outcome, never from receipt.json. The returned draft bytes
+    are the hash-checked buffer itself, and the returned manifest carries only audit-authenticated values.
+    """
+    with read_file(run_dir / "receipt.json") as handle:
+        receipt = strict_json(handle.read())
+    with read_file(run_dir / "draft.md") as handle:
+        draft_bytes = handle.read()
+    verified, records = AuditTrail(trace_path, run_dir.name).read_verified()
+    if not verified.ok or not records:
+        raise ValueError("Topic audit chain failed verification")
+    head = records[-1]
+    hashes = head["data"].get("artifact_hashes")
+    if (
+        head["run_id"] != run_dir.name
+        or head["event"] != "packet_prepared"
+        or head["data"].get("status") != "COMPLETED"
+        or not isinstance(hashes, dict)
+    ):
+        raise ValueError("Topic audit chain does not end in a COMPLETED packet manifest")
+    if hashlib.sha256(draft_bytes).hexdigest() != hashes.get("draft.md"):
+        raise ValueError("draft.md changed after packet verification")
+    if (
+        not isinstance(receipt, dict)
+        or receipt.get("run_id") != run_dir.name
+        or receipt.get("artifact_hashes") != hashes
+        or receipt.get("audit_head_hash") != verified.head_hash
+    ):
+        raise ValueError("receipt.json changed after packet verification")
+    return draft_bytes, {"artifact_hashes": dict(hashes), "audit_head_hash": verified.head_hash}
+
+
+def _split_sealed_draft(raw: bytes) -> dict:
+    """Split hash-checked draft.md bytes into title, deck, and body without rewriting any of its text."""
+    lines = raw.decode("utf-8").split("\n")
+    start = next((idx for idx, line in enumerate(lines) if line.startswith("# ")), None)
+    if start is None:
+        raise ValueError("Verified draft.md has no title heading")
+    deck, _, body = "\n".join(lines[start + 1:]).strip("\n").partition("\n\n")
+    title = lines[start][2:].strip()
+    if not title or not deck.strip() or not body.strip():
+        raise ValueError("Verified draft.md lacks a title, deck, or body")
+    return {"title": title, "deck": deck.strip(), "body": body.strip()}
 
 
 def _build_verdict(topic: str, profile: ReaderProfile, voice_score: int, clean_sources: int) -> PersonalVerdict:
@@ -96,21 +119,6 @@ def _build_verdict(topic: str, profile: ReaderProfile, voice_score: int, clean_s
     )
     verdict.validate_against(profile)
     return verdict
-
-
-def _default_revision(plan, profile: ReaderProfile, draft: dict) -> dict:
-    primary = profile.goals[0]
-    addition = (
-        f"For a {profile.role} focused on {primary.id} ({primary.description}), "
-        f"the practical operational and stakeholder trade-offs around {plan.topic} "
-        f"must be weighed against historical precedent and the strongest contrarian objection."
-    )
-    revised_body = ensure_opening_disclosure(plan, f"{draft['body'].strip()}\n\n{addition}")
-    return {
-        "title": draft["title"],
-        "deck": draft["deck"],
-        "body": revised_body,
-    }
 
 
 class FrontierDeskRunner:
@@ -143,7 +151,10 @@ class FrontierDeskRunner:
         if not _RUN_ID.fullmatch(run_id):
             raise ValueError("Invalid desk_run_id")
 
-        profile = load_reader_profile(cfg.workspace_path(profile_path))
+        resolved_profile = cfg.workspace_path(profile_path)
+        profile = load_reader_profile(resolved_profile)
+        # The pipeline expands each topic brief against the same reader, before it seals the packet.
+        topic_cfg = replace(cfg, profile_path=resolved_profile)
         entries = load_topic_queue(cfg.workspace_path(topics_path))
         trace_path = cfg.trace_path(cfg.traces_dir / f"{run_id}.jsonl")
         if trace_path.exists() or trace_path.with_name(trace_path.name + ".head").exists():
@@ -183,6 +194,21 @@ class FrontierDeskRunner:
                     ))
                     continue
 
+                # The pipeline rejects some briefs by raising; screen here so one line cannot abort the queue.
+                try:
+                    validate_assignment_text(entry.topic, max_len=500, label="Desk topic")
+                except ValueError as error:
+                    reason = str(error)
+                    audit.append("desk_intake", "topic_quarantined", "guardrail", {
+                        "line_no": entry.line_no,
+                        "findings": [reason],
+                    })
+                    rejects.append(DeskRejectRecord(entry.topic, "QUARANTINED", reason, entry.line_no))
+                    results.append(DeskTopicResult(
+                        entry.line_no, entry.topic, "QUARANTINED", None, None, 0.0, None, reason,
+                    ))
+                    continue
+
                 topic_run_id = f"{run_id}-t{index:02d}"
                 slug = slugify_topic(entry.topic, index)
                 plan = plan_intent_before(entry.topic, profile, audit=audit)
@@ -208,10 +234,11 @@ class FrontierDeskRunner:
                 if topic_cap_usd is not None and topic_cap_usd > caps.per_topic_cap_usd:
                     budget.raise_topic_cap(topic_cap_usd, topic_cap_reason or "", topic_id=slug, audit=audit)
 
-                outcome = FrontierPipeline(cfg, killswitch=self.killswitch, budget=budget).run(
+                outcome = FrontierPipeline(topic_cfg, killswitch=self.killswitch, budget=budget).run(
                     corpus_dir,
                     run_id=topic_run_id,
                     replay_file=replay_file,
+                    brief=entry.topic,
                 )
                 total_cost += outcome.cost_usd
 
@@ -235,23 +262,34 @@ class FrontierDeskRunner:
                     continue
 
                 verify_packet(outcome.output_dir)
-                draft = _parse_draft_markdown(outcome.output_dir / "draft.md", entry.topic)
-                draft["body"] = ensure_opening_disclosure(plan, draft["body"])
+                draft_bytes, sealed = _load_audit_bound_packet(outcome.output_dir, outcome.trace_path)
+                draft = _split_sealed_draft(draft_bytes)
                 verdict = _build_verdict(entry.topic, profile, outcome.voice_score, outcome.sources_clean)
 
-                review, final_draft = run_intent_after_gate(
+                # Scored once, with no revision step: rewriting here would publish text the receipt never hashed.
+                review = evaluate_intent_after(
                     plan,
                     profile,
-                    draft=draft,
+                    title=draft["title"],
+                    deck=draft["deck"],
+                    body=draft["body"],
                     verdict=verdict,
                     author_model=cfg.model,
-                    revise_fn=lambda current, _rev: _default_revision(plan, profile, current),
                     scorer=self.intent_after_scorer,
-                    audit=audit,
                 )
+                action = "publish" if review.passed else "kill"
+                audit.append("intent_after", "intent_after_scored", "intent_auditor", {
+                    **asdict(review), "action": action,
+                })
 
-                if review.action != "publish":
-                    reason = review.kill_reason or f"INTENT-AFTER score {review.score}/5"
+                if not review.passed:
+                    reason = (
+                        f"INTENT-AFTER score {review.score}/5 is below the pass threshold; "
+                        f"a sealed draft is never rewritten after verification ({review.rationale})"
+                    )
+                    audit.append("intent_after", "intent_after_killed", "intent_auditor", {
+                        "run_id": topic_run_id, "score": review.score, "reason": reason,
+                    })
                     rejects.append(DeskRejectRecord(entry.topic, "KILLED_INTENT_AFTER", reason, entry.line_no))
                     results.append(DeskTopicResult(
                         entry.line_no, entry.topic, "KILLED_INTENT_AFTER", topic_run_id, None,
@@ -259,21 +297,19 @@ class FrontierDeskRunner:
                     ))
                     continue
 
-                with read_file(outcome.receipt_path) as handle:
-                    receipt = strict_json(handle.read())
                 articles.append(PublishedArticle(
                     slug=slug,
                     run_id=topic_run_id,
                     topic=entry.topic,
-                    title=final_draft["title"],
-                    deck=final_draft["deck"],
-                    body=final_draft["body"],
+                    title=draft["title"],
+                    deck=draft["deck"],
+                    body=draft["body"],
                     voice=profile.preferred_voice,
                     verdict=verdict,
                     intent_before=plan,
                     intent_after=review,
-                    audit_head_hash=receipt["audit_head_hash"],
-                    artifact_hashes=receipt["artifact_hashes"],
+                    audit_head_hash=sealed["audit_head_hash"],
+                    artifact_hashes=sealed["artifact_hashes"],
                     cost_usd=outcome.cost_usd,
                 ))
                 results.append(DeskTopicResult(

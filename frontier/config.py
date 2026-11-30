@@ -70,6 +70,19 @@ def _dotenv(path: Path) -> dict[str, str]:
     return values
 
 
+DOTENV_OPT_IN_HINT = "Found ./.env — pass --env-file .env to opt in"
+
+
+def dotenv_opt_in_hint(env_file: Path | None = None) -> str:
+    """Hint text when an un-opted ``./.env`` exists. Stats the file only; it is never opened or loaded."""
+    if env_file is not None:
+        return ""
+    try:
+        return DOTENV_OPT_IN_HINT if (Path.cwd() / ".env").is_file() else ""
+    except OSError:
+        return ""
+
+
 def _load_key(path_value: str, workspace: Path, *, label: str = "GEMINI_API_KEY_FILE") -> str:
     if not path_value:
         return ""
@@ -280,7 +293,10 @@ class FrontierConfig:
             key = key or get("GEMINI_API_KEY").strip()
             if not key:
                 label = "gemini-api" if kind == "gemini-api" else "google-grounding"
-                raise ValueError(f"Set GEMINI_API_KEY_FILE or GEMINI_API_KEY for {label}")
+                hint = dotenv_opt_in_hint(env_file)
+                raise ValueError(
+                    f"Set GEMINI_API_KEY_FILE or GEMINI_API_KEY for {label}" + (f". {hint}" if hint else "")
+                )
         keenable_key = ""
         if search_backend in {"keenable", "keenable-airlock"}:
             keenable_key = _load_key(

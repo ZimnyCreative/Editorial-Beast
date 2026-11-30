@@ -8,6 +8,8 @@ import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from frontier.config import dotenv_opt_in_hint
+
 
 def _probe_loopback(url: str, timeout: float = 0.25) -> dict:
     parsed = urlsplit(url)
@@ -52,8 +54,11 @@ def run_doctor(repo_root: Path | None = None) -> dict:
         "TAVILY_API_KEY_FILE", "~/.config/frontier/tavily_api_key",
     )
 
+    hint = dotenv_opt_in_hint()
+
     return {
         "ok": py_ok and replay_ok,
+        "hints": [hint] if hint else [],
         "python": {
             "version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
             "ok": py_ok,

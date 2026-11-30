@@ -37,6 +37,7 @@ from frontier._files import (  # noqa: E402
     strict_json,
 )
 from frontier.falsifier import (  # noqa: E402
+    CompositeFalsifier,
     FalsifierPredicate,
     SealedConcession,
     parse_utc_timestamp,
@@ -130,7 +131,34 @@ def _require_utc_timestamp_str(value: object, label: str) -> str:
     return cleaned
 
 
-def _extract_release_timestamps(concession_path: Path, data: dict[str, Any]) -> list[tuple[str, str]]:
+def _verify_sibling_falsifier_predicate(
+    name: str, sib_data: dict[str, Any], expected_predicate_sha256: str
+) -> None:
+    """Recompute the predicate SHA-256 of a sibling falsifier spec and require exact match against the concession pin."""
+    if "clauses" in sib_data:
+        spec: CompositeFalsifier | FalsifierPredicate = CompositeFalsifier.from_dict(sib_data)
+    elif "metric_id" in sib_data:
+        spec = FalsifierPredicate.from_dict(
+            {k: v for k, v in sib_data.items() if k not in {"claim_ids", "predicate_sha256"}}
+        )
+    else:
+        raise ValueError(f"Sibling falsifier spec {name} lacks 'clauses' or 'metric_id'")
+    recomputed = spec.predicate_sha256()
+    if "predicate_sha256" in sib_data and sib_data["predicate_sha256"] != recomputed:
+        raise ValueError(
+            f"Sibling falsifier {name} declared predicate_sha256 mismatch "
+            f"({str(sib_data['predicate_sha256'])[:12]} != {recomputed[:12]})"
+        )
+    if recomputed != expected_predicate_sha256:
+        raise ValueError(
+            f"Sibling falsifier {name} recomputed predicate_sha256 ({recomputed[:12]}) "
+            f"does not match SealedConcession pin ({expected_predicate_sha256[:12]})"
+        )
+
+
+def _extract_release_timestamps(
+    concession_path: Path, data: dict[str, Any], *, expected_predicate_sha256: str | None = None
+) -> list[tuple[str, str]]:
     """Collect any release/embargo timestamps declared in the concession or sibling falsifier specs.
 
     Fails closed if any present release-timestamp key is non-string, empty, or invalid ISO-8601 UTC,
@@ -157,6 +185,8 @@ def _extract_release_timestamps(concession_path: Path, data: dict[str, Any]) -> 
                 raise ValueError(f"Malformed or unreadable sibling release-time file {name}: {exc}") from exc
             if not isinstance(sib_data, dict):
                 raise ValueError(f"Sibling release-time file {name} must be a JSON object")
+            if expected_predicate_sha256 is not None:
+                _verify_sibling_falsifier_predicate(name, sib_data, expected_predicate_sha256)
             for key in ("release_ts", "released_at_utc", "scheduled_release_utc", "embargo_until_utc", "embargo_utc"):
                 if key in sib_data:
                     found.append((f"{name}:{key}", _require_utc_timestamp_str(sib_data[key], f"{name}:{key}")))
@@ -233,7 +263,9 @@ def _verify_sealed_concession_file(path: Path) -> dict[str, Any]:
         if extra_seal_ts:
             seal_candidates.append(("seal_ts", extra_seal_ts))
         seal_ts = seal_candidates[0][1] if seal_candidates else None
-        release_candidates = _extract_release_timestamps(path, raw)
+        release_candidates = _extract_release_timestamps(
+            path, raw, expected_predicate_sha256=concession.predicate_sha256
+        )
 
         if seal_candidates and release_candidates:
             temporal_checked = True
@@ -500,6 +532,14 @@ def _verify_memory_dir(mem_dir: Path) -> dict[str, Any]:
 
 def _verify_packet_dir(packet_dir: Path, root: Path) -> dict[str, Any]:
     errors: list[str] = []
+    if not os.path.lexists(packet_dir / "receipt.json") and not os.path.lexists(packet_dir / "KILLED_RECEIPT.json"):
+        return {
+            "kind": "packet",
+            "path": str(packet_dir),
+            "audit_path": None,
+            "ok": False,
+            "errors": ["Incomplete packet directory missing receipt.json / KILLED_RECEIPT.json"],
+        }
     if os.path.lexists(packet_dir / "receipt.json") and os.path.lexists(packet_dir / "KILLED_RECEIPT.json"):
         return {
             "kind": "packet",
@@ -627,7 +667,10 @@ def _discover_and_verify(target: Path) -> list[dict[str, Any]]:
                 kept_dirs.append(d)
         dirnames[:] = kept_dirs
         fset = set(filenames)
-        if "receipt.json" in fset or "KILLED_RECEIPT.json" in fset:
+        if (
+            fset & {"receipt.json", "KILLED_RECEIPT.json", "evidence_packet.json", "editorial_memo.md", "outbound_sink.jsonl"}
+            or "QUARANTINED_PARTIAL" in dirnames
+        ):
             packet_dirs.append(cur)
         if fset & {"positions.jsonl", "revisions.jsonl", "mind_map.json", "mind_map.md"}:
             memory_dirs.append(cur)

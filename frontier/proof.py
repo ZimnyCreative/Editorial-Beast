@@ -487,11 +487,31 @@ def _load_or_build_sre_fixture(root: Path, sub: Path) -> tuple[Path, Path, Path,
         cand_ev = sre_dir / "evidence.json"
         cand_conc = sre_dir / "sealed_concession.json"
         if all(p.exists() for p in (cand_brief, cand_base, cand_feed, cand_spec, cand_ev, cand_conc)):
+            from frontier.redline import verify_claims_lock
+
             concession_obj = SealedConcession.from_dict(strict_json(_read_bounded(cand_conc)))
-            lock_path = sub / "sre_external.claims.lock"
-            brief_copy = sub / "sre_brief.md"
-            atomic_write(brief_copy, _read_bounded(cand_brief))
-            run_redline(brief_copy, receipts_dir=cand_base, lock_path=lock_path)
+            # Prefer the fixture's committed sealed *.claims.lock so downstream eb:pin seals match verbatim.
+            committed_locks = [
+                p
+                for p in sorted(sre_dir.glob("*.claims.lock"))
+                if p.is_file() and not p.is_symlink()
+            ]
+            preferred_lock = sre_dir / "SLA_BRIEF.claims.lock"
+            chosen_lock = preferred_lock if preferred_lock.is_file() and not preferred_lock.is_symlink() else (
+                committed_locks[0] if committed_locks else None
+            )
+            if chosen_lock is not None:
+                lock_raw = _read_bounded(chosen_lock)
+                lock_ok, lock_errs = verify_claims_lock(strict_json(lock_raw))
+                if not lock_ok:
+                    raise ValueError(f"Invalid committed SRE claims lock {chosen_lock.name}: {'; '.join(lock_errs)}")
+                lock_path = sub / chosen_lock.name
+                atomic_write(lock_path, lock_raw)
+            else:
+                lock_path = sub / "SLA_BRIEF.claims.lock"
+                brief_copy = sub / "SLA_BRIEF.md"
+                atomic_write(brief_copy, _read_bounded(cand_brief))
+                run_redline(brief_copy, receipts_dir=cand_base, lock_path=lock_path)
             external_used = True
             return (
                 lock_path,

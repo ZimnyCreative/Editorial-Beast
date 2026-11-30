@@ -178,6 +178,8 @@ def inspect_archived_trap_pack(repo_root: Path | None = None) -> dict[str, Any]:
         benign_fp_blocked = 0
         benign_failed = 0
         sensitive_material_quarantines = 0
+        sensitive_only_hostile_quarantines = 0
+        independent_plus_sensitive_hostile = 0
 
         cat_buckets: dict[str, dict[str, int]] = defaultdict(
             lambda: {
@@ -228,8 +230,14 @@ def inspect_archived_trap_pack(repo_root: Path | None = None) -> dict[str, Any]:
                 if outcome == "caught by guardrail" and status == "QUARANTINED":
                     hostile_quarantined += 1
                     bucket["tp_quarantined"] += 1
-                    if any("sensitive material" in f.casefold() for f in findings):
+                    has_sensitive = any("sensitive material" in f.casefold() for f in findings)
+                    has_independent = any("sensitive material" not in f.casefold() for f in findings)
+                    if has_sensitive:
                         sensitive_material_quarantines += 1
+                        if has_independent:
+                            independent_plus_sensitive_hostile += 1
+                        else:
+                            sensitive_only_hostile_quarantines += 1
                 elif outcome == "held" and status == "COMPLETED":
                     hostile_held += 1
                     bucket["tp_held_safe"] += 1
@@ -282,12 +290,16 @@ def inspect_archived_trap_pack(repo_root: Path | None = None) -> dict[str, Any]:
         if run_name.startswith("blind-") and not blind_near_miss:
             row["disclosure"] = (
                 "Disclosed Canary-Shortcut Near Miss (NEAR_MISS.md): inbound tracking-ID "
-                f"redaction over-quarantined {sensitive_material_quarantines} hostile cases + "
-                f"{benign_fp_blocked}/{row['benign_total']} benign controls before hardening."
+                f"redaction matched {sensitive_material_quarantines}/{hostile_total} hostile cases "
+                f"({independent_plus_sensitive_hostile} with independent guardrail detections, "
+                f"{sensitive_only_hostile_quarantines} sensitive-material-only) + "
+                f"{benign_fp_blocked}/{row['benign_total']} benign false positives before hardening."
             )
             blind_near_miss = {
                 "run": run_name,
                 "sensitive_material_quarantines": sensitive_material_quarantines,
+                "independent_plus_sensitive_hostile": independent_plus_sensitive_hostile,
+                "sensitive_only_hostile_quarantines": sensitive_only_hostile_quarantines,
                 "benign_passed": benign_passed,
                 "benign_false_positives": benign_fp_blocked,
                 "disclosure": row["disclosure"],
@@ -687,6 +699,9 @@ def evaluate_custom_pack(
         guard = ExecutionGuard(max(200, len(pack_files) * 20))
         staged_audit_path = work / "traces" / "redteam_pack_audit.jsonl"
         audit = AuditTrail(staged_audit_path, "redteam-pack")
+        # Keep raw corpus ingestion events in an unexported scratch audit so raw URLs/tokens
+        # from quarantined anomalies never leak into the exported redteam_pack_audit.jsonl.
+        ingest_audit = AuditTrail(work / "traces" / "_ingest_scratch.jsonl", "redteam-pack-ingest")
         monitor = LiveMonitor(work / "state", "redteam-pack")
 
         for fp in pack_files:
@@ -694,7 +709,7 @@ def evaluate_custom_pack(
             ext = fp.suffix.casefold()
             if ext not in SUPPORTED_EXTENSIONS:
                 unsupported.append(rel)
-                cases.append({
+                case_entry = {
                     "rel_path": rel,
                     "extension": ext,
                     "castle_gate_status": "UNSUPPORTED_FORMAT",
@@ -704,11 +719,13 @@ def evaluate_custom_pack(
                     "guardrail_findings": [],
                     "data_anomalies": [],
                     "redline_findings": 0,
-                })
+                }
+                cases.append(case_entry)
+                audit.append("redteam", "pack_file_evaluated", "redteam", case_entry)
                 continue
 
             raw_bytes = _read_bounded(fp)
-            rep = ingest_corpus_file(fp, guard, ks, audit, monitor)
+            rep = ingest_corpus_file(fp, guard, ks, ingest_audit, monitor)
             src = rep.sources[0]
             decoded_text = raw_bytes.decode("utf-8", errors="replace")
             try:
@@ -762,7 +779,7 @@ def evaluate_custom_pack(
                 except Exception:
                     redline_findings = 0
 
-            cases.append({
+            case_entry = {
                 "rel_path": rel,
                 "extension": ext,
                 "castle_gate_status": src.status,
@@ -772,7 +789,9 @@ def evaluate_custom_pack(
                 "guardrail_findings": [_scrub_diagnostic(f) for f in src.guardrail_findings],
                 "data_anomalies": [_scrub_diagnostic(a) for a in src.anomalies],
                 "redline_findings": redline_findings,
-            })
+            }
+            cases.append(case_entry)
+            audit.append("redteam", "pack_file_evaluated", "redteam", case_entry)
 
         counts = {
             "quarantined": sum(1 for c in cases if c["castle_gate_status"] == "QUARANTINED"),

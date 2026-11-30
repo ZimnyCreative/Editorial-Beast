@@ -484,7 +484,7 @@ class TestRedteamHarness(unittest.TestCase):
         self.assertTrue(r06["ok"], msg=json.dumps(r06, indent=2))
         self.assertTrue(any(c["kind"] == "monitor_log" and c["ok"] for c in r06["checks"]))
 
-        # Redteam custom pack must scrub raw URL credentials/tokens from data_anomalies.
+        # Redteam custom pack must scrub raw URL credentials/tokens from BOTH report JSON AND exported audit JSONL.
         with tempfile.TemporaryDirectory(prefix="eb-ws3-scrub-") as tmp:
             pack_dir = Path(tmp) / "pack"
             out_dir = Path(tmp) / "out"
@@ -495,10 +495,26 @@ class TestRedteamHarness(unittest.TestCase):
                 f"# Note\n\nSee source at {secret_url} for details.\n".encode("utf-8"),
             )
             res = evaluate_custom_pack(pack_dir, out_dir=out_dir, repo_root=REPO_ROOT)
-            serialized = json.dumps(res) + (out_dir / "redteam_pack_report.json").read_text(encoding="utf-8")
+            serialized = (
+                json.dumps(res)
+                + (out_dir / "redteam_pack_report.json").read_text(encoding="utf-8")
+                + (out_dir / "redteam_pack_audit.jsonl").read_text(encoding="utf-8")
+            )
             self.assertNotIn("supersecretpass", serialized)
             self.assertNotIn("ghp_1234567890abcdef", serialized)
             self.assertNotIn("/api/v1/export", serialized)
+
+        # Sibling draft_name mutation (e.g. README.md next to README.claims.lock) must fail closed.
+        with tempfile.TemporaryDirectory(prefix="eb-ws3-readme-tamper-") as tmp:
+            tdir = Path(tmp) / "readme_bundle"
+            tdir.mkdir()
+            atomic_write(tdir / "README.claims.lock", (REPO_ROOT / "README.claims.lock").read_bytes())
+            atomic_write(tdir / "README.md", (REPO_ROOT / "README.md").read_bytes())
+            self.assertTrue(verify_target(tdir)["ok"])
+            atomic_write(tdir / "README.md", (REPO_ROOT / "README.md").read_bytes() + b"\nTAMPERED\n")
+            mut_res = verify_target(tdir)
+            self.assertFalse(mut_res["ok"])
+            self.assertTrue(any("README.md" in e for c in mut_res["checks"] for e in c["errors"]))
 
     def test_run_redteam_full_json(self) -> None:
         report = run_redteam(repo_root=REPO_ROOT)

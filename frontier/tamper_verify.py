@@ -316,18 +316,25 @@ def _verify_claims_lock_file(path: Path) -> dict[str, Any]:
             lock_seal = str(data.get("lock_seal_sha256") or "")
             claims = data.get("claims")
             claims_count = len(claims) if isinstance(claims, list) else 0
-            # If a draft.md sits right next to draft.claims.lock, verify draft_sha256 matches it.
-            if path.name == "draft.claims.lock":
-                sibling_draft = path.parent / "draft.md"
+            # Verify sibling draft SHA-256 whenever the sealed draft_name (or draft.md for draft.claims.lock) sits beside the lock.
+            raw_draft_name = data.get("draft_name")
+            sibling_names: list[str] = []
+            if isinstance(raw_draft_name, str) and raw_draft_name and "/" not in raw_draft_name and "\\" not in raw_draft_name and raw_draft_name not in {".", ".."}:
+                sibling_names.append(raw_draft_name)
+            if path.name == "draft.claims.lock" and "draft.md" not in sibling_names:
+                sibling_names.append("draft.md")
+            expected_sha = str(data.get("draft_sha256") or "")
+            for sname in sibling_names:
+                sibling_draft = path.parent / sname
                 if sibling_draft.is_file() and not sibling_draft.is_symlink():
                     actual_sha = _sha256_bytes(_read_bounded(sibling_draft))
-                    expected_sha = str(data.get("draft_sha256") or "")
                     if expected_sha and actual_sha != expected_sha:
                         ok = False
                         errors.append(
-                            f"Sibling draft.md SHA-256 mismatch against draft.claims.lock "
+                            f"Sibling {sname} SHA-256 mismatch against {path.name} "
                             f"({actual_sha[:12]} != {expected_sha[:12]})"
                         )
+                    break
     except (OSError, ValueError, TypeError, RecursionError) as exc:
         ok = False
         errors.append(_safe_err(f"{type(exc).__name__}: {exc}"))

@@ -1807,10 +1807,16 @@ def _check_numeric_alignment(
                     for sn in all_src_nums:
                         if num.value == 0 and not _same_subject_series(sent_subject_words, vq_norm_q, sn.span[0]):
                             continue
-                        scaled_sn = _apply_governing_table_scale(sn, num.unit, governing_hdr)
+                        scaled_sn = (
+                            _apply_governing_table_scale(sn, num.unit, governing_hdr)
+                            if len(shared) >= 2
+                            else None
+                        )
                         if scaled_sn is not None:
                             src_nums.append(scaled_sn)
-                        elif _units_compatible(sn.unit, num.unit):
+                        elif governing_hdr is None and _units_compatible(sn.unit, num.unit):
+                            src_nums.append(sn)
+                        elif governing_hdr is not None and _has_explicit_magnitude_suffix(sn) and _units_compatible(sn.unit, num.unit):
                             src_nums.append(sn)
                     exact_hits = [
                         sn for sn in src_nums
@@ -1853,9 +1859,28 @@ def _check_numeric_alignment(
                 if cited_exact and cited_qualifying:
                     cited_exact.sort(key=lambda item: (item[0], len(item[4])), reverse=True)
                     cited_qualifying.sort(key=lambda item: (item[0], len(item[4])), reverse=True)
-                    best_ex_score, _, _, _, best_ex_shared = cited_exact[0]
-                    top_q_score, _, _, _, top_q_shared = cited_qualifying[0]
-                    if len(top_q_shared) > len(best_ex_shared) and top_q_score > best_ex_score * 1.25:
+                    best_ex_score, best_ex_src, best_ex_vq, best_ex_sn, _ = cited_exact[0]
+                    top_q_score, top_q_src, top_q_vq, top_q_nums, _ = cited_qualifying[0]
+                    ex_hdr = _governing_scale_header(
+                        source_scale_headers.get(best_ex_src.source_id, []),
+                        best_ex_vq.line_start,
+                        source_table_boundaries.get(best_ex_src.source_id, []),
+                    )
+                    q_hdr = _governing_scale_header(
+                        source_scale_headers.get(top_q_src.source_id, []),
+                        top_q_vq.line_start,
+                        source_table_boundaries.get(top_q_src.source_id, []),
+                    )
+                    if (
+                        (ex_hdr is not None or q_hdr is not None)
+                        and top_q_score > best_ex_score
+                        and not _same_subject_series(
+                            sent_subject_words, _normalize_quotes(best_ex_vq.text), best_ex_sn.span[0]
+                        )
+                        and _same_subject_series(
+                            sent_subject_words, _normalize_quotes(top_q_vq.text), top_q_nums[0].span[0]
+                        )
+                    ):
                         cited_exact = []
 
                 if cited_exact:

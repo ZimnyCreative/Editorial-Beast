@@ -1704,48 +1704,48 @@ def _render_sealed_concession_pill(
     return f'<span class="eb-pill eb-pill-concession">{esc(" · ".join(parts))}</span>'
 
 
-def _reconstruct_falsifier_evaluation(fe: dict, *, depth: int = 0):
-    """Safely reconstruct a ``FalsifierEvaluation`` from a canonical dict for exact ``compute_flip_distance``."""
-    if not isinstance(fe, dict) or depth > 4:
+def _reconstruct_single_clause_evaluation(fe: dict):
+    """Safely reconstruct a single-clause ``FalsifierEvaluation`` for exact ``compute_flip_distance``.
+
+    Composite evaluations whose serialized dict omits clause units are intentionally not reconstructed
+    here so mixed-unit margins are never compared into a false scalar.
+    """
+    if not isinstance(fe, dict):
         return None
-    verdict_str = str(fe.get("verdict") or "").strip().upper()
+    verdict_raw = fe.get("verdict")
+    if not isinstance(verdict_raw, str):
+        return None
+    verdict_str = verdict_raw.strip().upper()
     if verdict_str not in _ALLOWED_FALSIFIER_VERDICTS:
+        return None
+    if fe.get("logic") is not None or fe.get("clause_results"):
         return None
     from frontier.falsifier import COMPARATORS, FalsifierEvaluation, FalsifierVerdict
 
     comp = fe.get("comparator")
-    if comp is not None and comp not in COMPARATORS:
+    if comp is not None and (not isinstance(comp, str) or comp not in COMPARATORS):
         return None
-    logic = fe.get("logic")
-    if logic is not None and logic not in ("AND", "OR"):
-        return None
-    raw_clauses = fe.get("clause_results") or []
-    if not isinstance(raw_clauses, list) or len(raw_clauses) > 32:
-        return None
-    clauses = []
-    for item in raw_clauses:
-        sub = _reconstruct_falsifier_evaluation(item, depth=depth + 1)
-        if sub is None:
-            return None
-        clauses.append(sub)
-    unit_raw = str(fe.get("unit") or "").strip()
-    unit_val = unit_raw if _SAFE_UNIT_RE.fullmatch(unit_raw) else ""
+    unit_raw = fe.get("unit")
+    unit_str = unit_raw.strip() if isinstance(unit_raw, str) else ""
+    unit_val = unit_str if _SAFE_UNIT_RE.fullmatch(unit_str) else ""
+    raw_reasons = fe.get("reason_codes")
+    reasons = tuple(c for c in raw_reasons if isinstance(c, str)) if isinstance(raw_reasons, list) else ()
     # Preserve evaluator-supplied margin/delta verbatim (never fabricate a margin when PASS_STAGE_NOT_MET withheld it).
     return FalsifierEvaluation(
         verdict=FalsifierVerdict(verdict_str),
-        predicate_sha256=str(fe.get("predicate_sha256") or ""),
-        evaluated_at_utc=str(fe.get("evaluated_at_utc") or ""),
-        reason_codes=tuple(str(c) for c in (fe.get("reason_codes") or ()) if isinstance(c, str)),
-        metric_id=str(fe["metric_id"]) if isinstance(fe.get("metric_id"), str) else None,
-        falsifier_id=str(fe["falsifier_id"]) if isinstance(fe.get("falsifier_id"), str) else None,
-        logic=logic,
+        predicate_sha256=fe["predicate_sha256"] if isinstance(fe.get("predicate_sha256"), str) else "",
+        evaluated_at_utc=fe["evaluated_at_utc"] if isinstance(fe.get("evaluated_at_utc"), str) else "",
+        reason_codes=reasons,
+        metric_id=fe["metric_id"] if isinstance(fe.get("metric_id"), str) else None,
+        falsifier_id=fe["falsifier_id"] if isinstance(fe.get("falsifier_id"), str) else None,
+        logic=None,
         comparator=comp,
         threshold=_parse_bounded_decimal(fe.get("threshold")),
         baseline_value=_parse_bounded_decimal(fe.get("baseline_value")),
         observed_value=_parse_bounded_decimal(fe.get("observed_value")),
         margin=_parse_bounded_decimal(fe.get("margin")),
         delta_from_threshold=_parse_bounded_decimal(fe.get("delta_from_threshold")),
-        clause_results=tuple(clauses),
+        clause_results=(),
         unit=unit_val,
     )
 
@@ -1759,20 +1759,26 @@ def _extract_reconcile_flip_distance(report: dict | None) -> dict | None:
     if isinstance(fe, dict):
         if isinstance(fe.get("flip_distance"), dict):
             return fe["flip_distance"]
-        ev = _reconstruct_falsifier_evaluation(fe)
+        ev = _reconstruct_single_clause_evaluation(fe)
         if ev is not None:
             from frontier.falsifier import compute_flip_distance
 
             try:
                 computed = compute_flip_distance(ev).to_dict()
             except (TypeError, ValueError):
-                return fe if str(fe.get("verdict") or "").strip().upper() in _ALLOWED_FALSIFIER_VERDICTS else None
-            pred_sha = str(fe.get("predicate_sha256") or "").strip().lower()
-            if _HEX64_RE.fullmatch(pred_sha):
-                computed["predicate_sha256"] = pred_sha
-            return computed
-        if str(fe.get("verdict") or "").strip().upper() in _ALLOWED_FALSIFIER_VERDICTS:
-            return fe
+                computed = None
+            if computed is not None:
+                pred_sha = fe.get("predicate_sha256")
+                if isinstance(pred_sha, str) and _HEX64_RE.fullmatch(pred_sha.strip().lower()):
+                    computed["predicate_sha256"] = pred_sha.strip().lower()
+                return computed
+        verdict_raw = fe.get("verdict")
+        if isinstance(verdict_raw, str) and verdict_raw.strip().upper() in _ALLOWED_FALSIFIER_VERDICTS:
+            out: dict[str, object] = {"verdict": verdict_raw.strip().upper()}
+            pred_sha = fe.get("predicate_sha256")
+            if isinstance(pred_sha, str) and _HEX64_RE.fullmatch(pred_sha.strip().lower()):
+                out["predicate_sha256"] = pred_sha.strip().lower()
+            return out
     return None
 
 
@@ -1873,24 +1879,9 @@ def _render_xray_status_strip(
         if not draft_conflict and not pred_conflict and not verdict_conflict:
             standalone_fd = flip_distance
 
-    # Sealed reconcile evaluation ALWAYS takes precedence over standalone flip_distance.json;
-    # a non-conflicting standalone sidecar may only enrich unit/margin when the sealed dict lacks it.
-    if report_fd is not None:
-        effective_fd = dict(report_fd)
-        if standalone_fd is not None:
-            if not effective_fd.get("unit") and standalone_fd.get("unit"):
-                effective_fd["unit"] = standalone_fd["unit"]
-            if (
-                effective_fd.get("signed_margin_to_flip") is None
-                and effective_fd.get("signed_distance_to_threshold") is None
-                and "PASS_STAGE_NOT_MET" not in (report.get("falsifier_evaluation") or {}).get("reason_codes", ())
-                and standalone_fd.get("signed_margin_to_flip") is not None
-            ):
-                effective_fd["signed_margin_to_flip"] = standalone_fd["signed_margin_to_flip"]
-                if standalone_fd.get("flip_direction"):
-                    effective_fd["flip_direction"] = standalone_fd["flip_direction"]
-    else:
-        effective_fd = standalone_fd
+    # Sealed reconcile evaluation ALWAYS takes precedence verbatim over standalone flip_distance
+    # (never inject standalone numeric margins or directions onto a sealed report).
+    effective_fd = dict(report_fd) if report_fd is not None else standalone_fd
 
     fd_pred_sha = str((effective_fd or {}).get("predicate_sha256") or "").strip().lower()
     independent_pred_sha = report_pred_sha or (fd_pred_sha if _HEX64_RE.fullmatch(fd_pred_sha) else "")
@@ -2852,24 +2843,6 @@ def _claims_lock_binds(lock: dict, draft_sha256: str) -> bool:
 
 def _claim_diff_binds(diff: dict, draft_sha256: str) -> bool:
     return isinstance(diff.get("changes"), list) and diff.get("after_sha256") == draft_sha256
-
-
-def _discover_packet_sidecar(
-    run_dir: Path,
-    name: str,
-    allowed_roots: tuple[Path, ...],
-    accept,
-) -> dict | None:
-    """Confined regular, non-symlink ``name`` strictly inside ``run_dir`` (matches CLI packet staging)."""
-    try:
-        loaded = _parse_sidecar_object(_read_within_roots(run_dir / name, allowed_roots), name)
-        if accept(loaded):
-            return loaded
-    except KillSwitchTripped:
-        raise
-    except _VERIFY_ERRORS:
-        return None
-    return None
 
 
 def _reconcile_report_binds(
@@ -3898,45 +3871,6 @@ def _vet_packet(
         packet_lock = _discover_bound_sidecar(
             run_dir, "draft.claims.lock", allowed_roots, lambda doc: _claims_lock_binds(doc, draft_sha),
         )
-    lock_seal = str((packet_lock or {}).get("lock_seal_sha256") or "").strip().lower()
-    lock_claim_ids: frozenset[str] | None = None
-    if isinstance(packet_lock, dict):
-        lock_claim_ids = frozenset(
-            str(c.get("claim_id") or "").strip()
-            for c in (packet_lock.get("claims") or [])
-            if isinstance(c, dict) and c.get("claim_id")
-        )
-    packet_reconcile = _discover_packet_sidecar(
-        run_dir,
-        "reconcile_report.json",
-        allowed_roots,
-        lambda doc: _reconcile_report_binds(
-            doc, draft_sha, lock_seal_sha256=lock_seal, valid_claim_ids=lock_claim_ids,
-        ),
-    )
-    pred_sha = _extract_reconcile_predicate_sha(packet_reconcile)
-    reconcile_fe = (packet_reconcile or {}).get("falsifier_evaluation")
-    reconcile_verdict = str(reconcile_fe.get("verdict") or "").strip().upper() if isinstance(reconcile_fe, dict) else ""
-    packet_fd = _discover_packet_sidecar(
-        run_dir,
-        "flip_distance.json",
-        allowed_roots,
-        lambda doc: _flip_distance_binds(
-            doc, draft_sha, predicate_sha256=pred_sha, expected_verdict=reconcile_verdict,
-        ),
-    )
-    packet_sc = _discover_packet_sidecar(
-        run_dir,
-        "sealed_concession.json",
-        allowed_roots,
-        lambda doc: _sealed_concession_binds(doc, draft_sha, predicate_sha256=pred_sha),
-    )
-    if packet_reconcile is not None:
-        packet["reconcile_report"] = packet_reconcile
-    if packet_fd is not None:
-        packet["flip_distance"] = packet_fd
-    if packet_sc is not None:
-        packet["sealed_concession"] = packet_sc
     dissent, rejected_dissents = _discover_dissent(
         run_dir,
         allowed_roots,
@@ -3960,6 +3894,9 @@ def _render_surviving_pages(
     require_audit: bool,
     explicit_diff: bool,
     explicit_lock: bool,
+    reconcile_report: dict | None = None,
+    flip_distance: dict | None = None,
+    sealed_concession: dict | None = None,
     killswitch: KillSwitch | None,
 ) -> tuple[list[tuple[tuple, bytes]], list[dict]]:
     """Render each candidate in memory; a malformed one is reported without affecting its siblings."""
@@ -3972,9 +3909,9 @@ def _render_surviving_pages(
         autodiscovered_sidecar = (
             (not explicit_diff and packet_diff is not None)
             or (not explicit_lock and packet_lock is not None)
-            or packet.get("reconcile_report") is not None
-            or packet.get("flip_distance") is not None
-            or packet.get("sealed_concession") is not None
+        )
+        has_explicit_xray_sidecar = (
+            reconcile_report is not None or flip_distance is not None or sealed_concession is not None
         )
         try:
             page = render_broadsheet_html(
@@ -3983,12 +3920,16 @@ def _render_surviving_pages(
                 claims_lock=packet_lock,
                 dissent=dissent,
                 superseded_by=packet.get("superseded_by"),
+                reconcile_report=reconcile_report,
+                flip_distance=flip_distance,
+                sealed_concession=sealed_concession,
                 # Explicit-sidecar / plain default publish preserves byte-exact parity with frozen M14 showcase HTML.
                 content_security_policy=(
                     require_audit
                     or dissent is not None
                     or packet.get("superseded_by") is not None
                     or autodiscovered_sidecar
+                    or has_explicit_xray_sidecar
                 ),
             ).encode("utf-8")
             # The index card must be renderable too, or one packet could still abort the index write.
@@ -4008,6 +3949,9 @@ def publish_packets(
     *,
     claim_diff: dict | Path | None = None,
     claims_lock: dict | Path | None = None,
+    reconcile_report: dict | Path | None = None,
+    flip_distance: dict | Path | None = None,
+    sealed_concession: dict | Path | None = None,
     as_of_utc: str | None = None,
     workspace_root: Path | None = None,
     source_root: Path | None = None,
@@ -4029,6 +3973,9 @@ def publish_packets(
     articles_dir.mkdir(parents=True, exist_ok=True)
     loaded_diff = _load_optional_json_sidecar(claim_diff, "claim_diff")
     loaded_lock = _load_optional_json_sidecar(claims_lock, "claims_lock")
+    loaded_reconcile = _load_optional_json_sidecar(reconcile_report, "reconcile_report")
+    loaded_fd = _load_optional_json_sidecar(flip_distance, "flip_distance")
+    loaded_sc = _load_optional_json_sidecar(sealed_concession, "sealed_concession")
 
     run_dirs = _discover_packet_dirs(out_root)
 
@@ -4136,6 +4083,9 @@ def publish_packets(
                 require_audit=require_audit,
                 explicit_diff=claim_diff is not None,
                 explicit_lock=claims_lock is not None,
+                reconcile_report=loaded_reconcile,
+                flip_distance=loaded_fd,
+                sealed_concession=loaded_sc,
                 killswitch=killswitch,
             )
             if not failures:

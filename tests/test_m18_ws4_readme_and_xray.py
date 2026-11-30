@@ -317,7 +317,7 @@ class XRayTwoSecondVisualLegibilityTests(unittest.TestCase):
         self.assertNotIn(secret_phrase, html_out)
         self.assertIn("[Withheld: private-brief-only content]", html_out)
 
-    def test_publish_packets_autodiscovers_bound_sidecars_and_rejects_unbound(self) -> None:
+    def test_publish_packets_explicit_sidecars_ignore_stale_disk_files_and_reject_tampered(self) -> None:
         with tempfile.TemporaryDirectory(prefix="eb-ws4-pub-") as tmp:
             root = Path(tmp).resolve()
             pkt_dir = root / "out" / "run-ws4"
@@ -337,7 +337,6 @@ class XRayTwoSecondVisualLegibilityTests(unittest.TestCase):
             }
             (pkt_dir / "receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
             pred_sha = "e" * 64
-            commit_sha = "f" * 64
             canonical_report = {
                 "schema_version": "frontier-reconcile-v1",
                 "run_id": "run-ws4",
@@ -365,54 +364,85 @@ class XRayTwoSecondVisualLegibilityTests(unittest.TestCase):
                 "falsifier_evaluation": {
                     "verdict": "FALSIFIER_MET",
                     "predicate_sha256": pred_sha,
+                    "comparator": ">=",
+                    "threshold": "100",
+                    "observed_value": "350",
+                    "margin": "250",
+                    "delta_from_threshold": "250",
+                    "unit": "bps",
+                    "evaluated_at_utc": "2026-11-06T18:00:00Z",
+                    "reason_codes": [],
+                    "clause_results": [],
                 },
             }
             canonical_report["reconcile_seal_sha256"] = compute_reconcile_seal(canonical_report)
+            report_file = root / "reconcile_report.json"
+            report_file.write_text(json.dumps(canonical_report), encoding="utf-8")
+
+            # 1) Stale reconcile_report.json sitting beside packet on disk is NOT auto-discovered to override publish.
             (pkt_dir / "reconcile_report.json").write_text(json.dumps(canonical_report), encoding="utf-8")
-            (pkt_dir / "flip_distance.json").write_text(
-                json.dumps(
-                    {
-                        "verdict": "FALSIFIER_MET",
-                        "signed_margin_to_flip": "-250",
-                        "unit": "bps",
-                        "flip_direction": "up",
-                        "predicate_sha256": pred_sha,
-                    }
-                ),
-                encoding="utf-8",
-            )
-            # Unbound sealed_concession (wrong predicate & no draft_sha) must be ignored.
-            (pkt_dir / "sealed_concession.json").write_text(
-                json.dumps({"commitment_sha256": commit_sha, "predicate_sha256": "0" * 64}),
-                encoding="utf-8",
-            )
+            site_default = root / "site-default"
+            res_default = publish_packets(root / "out", site_default, workspace_root=root)
+            self.assertEqual(res_default["articles_published"], 1)
+            art_default = (site_default / "articles" / "01-run-ws4.html").read_text(encoding="utf-8")
+            self.assertNotIn("Claim Verification Ledger", art_default)
+
+            # 2) Explicit caller-supplied reconcile_report renders full disposition, ledger, and exact FlipDistance.
+            full_sc = SealedConcession(
+                concession_id="c-pub-1",
+                predicate_sha256=pred_sha,
+                comparison_rules={"logic": "AND", "tie_policy": "inclusive_triggers", "clauses": []},
+                text_falsified="Retracted.",
+                text_survives="Held.",
+                text_halt="Halted.",
+            ).with_commitment().to_dict()
             site_dir = root / "site"
-            res = publish_packets(root / "out", site_dir, workspace_root=root)
+            res = publish_packets(
+                root / "out",
+                site_dir,
+                reconcile_report=report_file,
+                sealed_concession=full_sc,
+                workspace_root=root,
+            )
             self.assertEqual(res["articles_published"], 1)
             art = (site_dir / "articles" / "01-run-ws4.html").read_text(encoding="utf-8")
             self.assertIn("DISPOSITION: REVISED · CHANGED_MIND", art)
             self.assertIn("VERIFIED (1)", art)
             self.assertIn("FALSIFIED (1)", art)
             self.assertIn("Claim Verification Ledger (1 verified · 0 unverifiable · 1 falsified)", art)
-            self.assertIn("FlipDistance: -250 bps (FALSIFIER_MET · dir: up)", art)
-            self.assertNotIn("SealedConcession", art)
+            self.assertIn("FlipDistance: -250 bps (FALSIFIER_MET · dir: down)", art)
+            self.assertIn(f"SealedConcession · sha256:{full_sc['commitment_sha256'][:12]}…", art)
+            self.assertIn("MATCH", art)
             self.assertIn("CSP: script-src 'none'", art)
 
-            # Tampering disposition REVISED -> HELD without recomputing seal must fail closed!
+            # 3) Conflicting flip_distance suppresses SealedConcession through publish_packets identically to direct render.
+            site_conflict = root / "site-conflict"
+            publish_packets(
+                root / "out",
+                site_conflict,
+                reconcile_report=report_file,
+                flip_distance={"verdict": "FALSIFIER_MET", "predicate_sha256": "0" * 64},
+                sealed_concession=full_sc,
+                workspace_root=root,
+            )
+            art_conflict = (site_conflict / "articles" / "01-run-ws4.html").read_text(encoding="utf-8")
+            self.assertNotIn("SealedConcession", art_conflict)
+
+            # 4) Tampering disposition REVISED -> HELD without recomputing seal fails closed.
             tampered = dict(canonical_report, disposition="HELD")
-            (pkt_dir / "reconcile_report.json").write_text(json.dumps(tampered), encoding="utf-8")
             site_tampered = root / "site-tampered"
-            publish_packets(root / "out", site_tampered, workspace_root=root)
+            publish_packets(root / "out", site_tampered, reconcile_report=tampered, workspace_root=root)
             art_tampered = (site_tampered / "articles" / "01-run-ws4.html").read_text(encoding="utf-8")
             self.assertNotIn("Claim Verification Ledger", art_tampered)
 
-            # Sidecar placed only in parent dir (not packet dir) is ignored to match CLI staging.
-            (pkt_dir / "reconcile_report.json").unlink()
-            (root / "out" / "reconcile_report.json").write_text(json.dumps(canonical_report), encoding="utf-8")
-            site_parent = root / "site-parent"
-            publish_packets(root / "out", site_parent, workspace_root=root)
-            art_parent = (site_parent / "articles" / "01-run-ws4.html").read_text(encoding="utf-8")
-            self.assertNotIn("Claim Verification Ledger", art_parent)
+            # 5) Malformed sidecar field (e.g. unhashable comparator=[]) must NEVER crash or withdraw the valid article.
+            malformed = dict(canonical_report)
+            malformed["falsifier_evaluation"] = dict(canonical_report["falsifier_evaluation"], comparator=[])
+            malformed["reconcile_seal_sha256"] = compute_reconcile_seal(malformed)
+            site_malformed = root / "site-malformed"
+            res_mal = publish_packets(root / "out", site_malformed, reconcile_report=malformed, workspace_root=root)
+            self.assertEqual(res_mal["articles_published"], 1)
+            self.assertEqual(res_mal["skipped_unverified"], [])
 
     def test_seal_binding_contradictions_decimal_dos_privacy_and_distinct_verdicts(self) -> None:
         # 1) Contradictory bindings must fail closed.
@@ -763,6 +793,57 @@ class XRayTwoSecondVisualLegibilityTests(unittest.TestCase):
         wrong_seal_report["reconcile_seal_sha256"] = compute_reconcile_seal(wrong_seal_report)
         wrong_seal_html = render_broadsheet_html(pkt, claims_lock=empty_lock, reconcile_report=wrong_seal_report)
         self.assertNotIn("DISPOSITION: REVISED", wrong_seal_html)
+
+        # 5) Standalone flip_distance cannot inject a numeric distance onto a sealed PRE_EMBARGO_PENDING report.
+        embargo_report = {
+            "schema_version": "frontier-reconcile-v1",
+            "disposition": "UNDER_REVIEW",
+            "draft_sha256": draft_sha,
+            "lock_seal_sha256": "a" * 64,
+            "audit_head": "b" * 64,
+            "claim_dispositions": [],
+            "falsifier_evaluation": {
+                "verdict": "PRE_EMBARGO_PENDING",
+                "predicate_sha256": pred_a,
+                "evaluated_at_utc": "2026-11-30T00:00:00Z",
+                "reason_codes": ["PRE_EMBARGO"],
+                "clause_results": [],
+            },
+        }
+        embargo_report["reconcile_seal_sha256"] = compute_reconcile_seal(embargo_report)
+        embargo_html = render_broadsheet_html(
+            pkt,
+            reconcile_report=embargo_report,
+            flip_distance={"verdict": "PRE_EMBARGO_PENDING", "signed_margin_to_flip": "123", "unit": "jobs", "flip_direction": "up", "predicate_sha256": pred_a},
+        )
+        self.assertIn("FlipDistance: PRE_EMBARGO_PENDING", embargo_html)
+        self.assertNotIn("+123", embargo_html)
+
+        # 6) Composite falsifier_evaluation without embedded flip_distance never synthesizes a false mixed-unit scalar.
+        composite_report = {
+            "schema_version": "frontier-reconcile-v1",
+            "disposition": "HELD",
+            "draft_sha256": draft_sha,
+            "lock_seal_sha256": "a" * 64,
+            "audit_head": "b" * 64,
+            "claim_dispositions": [],
+            "falsifier_evaluation": {
+                "verdict": "NO_NEW_EDITION_HELD",
+                "predicate_sha256": pred_a,
+                "logic": "OR",
+                "evaluated_at_utc": "2026-11-30T00:00:00Z",
+                "reason_codes": [],
+                "clause_results": [
+                    {"verdict": "NO_NEW_EDITION_HELD", "predicate_sha256": pred_a, "comparator": ">=", "threshold": "30000", "observed_value": "20000", "margin": "-10000", "delta_from_threshold": "-10000", "evaluated_at_utc": "2026-11-30T00:00:00Z", "reason_codes": [], "clause_results": []},
+                    {"verdict": "NO_NEW_EDITION_HELD", "predicate_sha256": pred_a, "comparator": ">=", "threshold": "500", "observed_value": "200", "margin": "-300", "delta_from_threshold": "-300", "evaluated_at_utc": "2026-11-30T00:00:00Z", "reason_codes": [], "clause_results": []},
+                ],
+            },
+        }
+        composite_report["reconcile_seal_sha256"] = compute_reconcile_seal(composite_report)
+        comp_html = render_broadsheet_html(pkt, reconcile_report=composite_report)
+        self.assertIn("FlipDistance: NO_NEW_EDITION_HELD", comp_html)
+        self.assertNotIn("+10000", comp_html)
+        self.assertNotIn("+300", comp_html)
 
     def test_legacy_csp_false_without_sidecars_omits_xray_v2_chrome(self) -> None:
         pkt = _base_packet()

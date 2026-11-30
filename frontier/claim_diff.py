@@ -281,12 +281,28 @@ def _canonical_def_tokens(text: str) -> tuple[str, ...]:
     return tuple(tokens)
 
 
+_STRICT_NUMERIC_REV_FROM_RE = re.compile(
+    r"\b(?:revised|updated|corrected|adjusted)\s+from\s+"
+    r"(?P<old>" + _DIFF_NUM_CORE + _DIFF_UNIT_OPT + r")\s+"
+    r"to\s+"
+    r"(?P<new>" + _DIFF_NUM_CORE + _DIFF_UNIT_OPT + r")",
+    re.I,
+)
+_STRICT_NUMERIC_REV_TO_FROM_RE = re.compile(
+    r"\b(?:revised|updated|corrected|adjusted)\s+to\s+"
+    r"(?P<new>" + _DIFF_NUM_CORE + _DIFF_UNIT_OPT + r")\s+"
+    r"from\s+"
+    r"(?P<old>" + _DIFF_NUM_CORE + _DIFF_UNIT_OPT + r")",
+    re.I,
+)
+
+
 def _definition_only_disclosed_numeric_revision(def1_text: str, def2_text: str) -> bool:
     """Return True only when v2's definition differs from v1 strictly by disclosed numeric revision(s)."""
     norm2 = _normalize_quotes(def2_text)
     pairs: list[tuple[str, str]] = []
     stripped = norm2
-    for pat in (_EXPLICIT_REVISION_FROM_RE, _EXPLICIT_REVISION_TO_FROM_RE):
+    for pat in (_STRICT_NUMERIC_REV_FROM_RE, _STRICT_NUMERIC_REV_TO_FROM_RE):
         for m in pat.finditer(norm2):
             pairs.append((m.group("old").strip(), m.group("new").strip()))
         stripped = pat.sub(" ", stripped)

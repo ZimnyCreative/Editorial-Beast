@@ -51,6 +51,7 @@ from frontier.lint_arithmetic import (
     is_suppressed_value,
     lint_draft_arithmetic,
     lint_quant_units,
+    lint_unicode_numeric_hazards,
     normalize_power_energy_unit,
 )
 from frontier.learning import (
@@ -2039,32 +2040,62 @@ def _power_energy_relation(a: ExtractedNumber, b: ExtractedNumber) -> tuple[str,
 
 
 def detect_quant_unit_defects(sentences: list[DraftSentence]) -> list[Finding]:
-    """Tier 1E: Deterministic bps/pp/relative-% conflation, power-vs-energy unit, and Unicode numeric hazard checks."""
+    """Tier 1E: Deterministic bps/pp/relative-% conflation and power-vs-energy unit checks."""
     findings: list[Finding] = []
     for sent in sentences:
         for item in lint_quant_units(sent.text):
+            if item.code == UNICODE_NUMERIC_HAZARD:
+                continue
             if item.code == BPS_PP_RELATIVE_PCT_CONFLATION:
-                kind = "UNIT_MISMATCH"
-                severity = "high"
                 suggestion = "State basis points (bps), percentage points (pp), and relative percent (%) distinctly."
-            elif item.code == UNICODE_NUMERIC_HAZARD:
-                kind = UNICODE_NUMERIC_HAZARD
-                severity = "medium"
-                suggestion = "Spell out scientific notation, ASCII fractions, or separate footnote markers from numeric values."
             else:
-                kind = "UNIT_MISMATCH"
-                severity = "high"
                 suggestion = "Distinguish instantaneous power (kW/MW/GW) from energy over time (kWh/MWh/GWh)."
             details = item.to_dict()
             details["code"] = item.code
             findings.append(
                 Finding(
-                    kind=kind,
-                    severity=severity,
+                    kind="UNIT_MISMATCH",
+                    severity="high",
                     line_no=sent.line_no,
                     excerpt=sent.text,
                     message=item.message,
                     suggestion=suggestion,
+                    details=details,
+                )
+            )
+    return findings
+
+
+def detect_unicode_numeric_hazards(raw_text: str) -> list[Finding]:
+    """Tier 1F: Physical-line scan for Unicode numeric hazards (includes headings & tables, skips fences)."""
+    findings: list[Finding] = []
+    text = raw_text.replace("\r\n", "\n").replace("\r", "\n")
+    in_fence = False
+    fence_marker = ""
+    for line_no, raw_line in enumerate(text.split("\n"), start=1):
+        stripped = raw_line.strip()
+        if stripped.startswith(("```", "~~~")):
+            marker = stripped[:3]
+            if not in_fence:
+                in_fence = True
+                fence_marker = marker
+            elif marker == fence_marker:
+                in_fence = False
+                fence_marker = ""
+            continue
+        if in_fence or not stripped:
+            continue
+        for item in lint_unicode_numeric_hazards(raw_line):
+            details = item.to_dict()
+            details["code"] = item.code
+            findings.append(
+                Finding(
+                    kind=UNICODE_NUMERIC_HAZARD,
+                    severity="medium",
+                    line_no=line_no,
+                    excerpt=item.excerpt,
+                    message=item.message,
+                    suggestion="Spell out scientific notation, ASCII fractions, or separate footnote markers from numeric values.",
                     details=details,
                 )
             )
@@ -4474,6 +4505,7 @@ def run_redline(
     findings: list[Finding] = []
     findings.extend(detect_math_inversions(sentences))
     findings.extend(detect_quant_unit_defects(sentences))
+    findings.extend(detect_unicode_numeric_hazards(raw_text))
     findings.extend(detect_scope_hinges(sentences))
     findings.extend(detect_meta_narration(effective_text))
     findings.extend(detect_prose_craft_tells(sentences))

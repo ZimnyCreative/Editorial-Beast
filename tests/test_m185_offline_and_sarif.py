@@ -928,6 +928,21 @@ raise SystemExit(1)
         dec_proc = _run_python(decline_code)
         self.assertEqual(dec_proc.returncode, 0, msg=f"stdout={dec_proc.stdout}\nstderr={dec_proc.stderr}")
 
+        keenable_code = """
+from frontier.research.airlock import KeenableAirlockBackend, SearchQuery, UserQuery
+from frontier.safety.offline import OfflineNetworkBlockedError, install_offline_audit_hook
+
+install_offline_audit_hook(allow_loopback=False)
+backend = KeenableAirlockBackend(api_key="", env={}, allow_public_fallback=True)
+try:
+    backend.search(SearchQuery(query=UserQuery("federal reserve payroll revision"), max_results=1))
+except OfflineNetworkBlockedError:
+    raise SystemExit(0)
+raise SystemExit(1)
+"""
+        k_proc = _run_python(keenable_code)
+        self.assertEqual(k_proc.returncode, 0, msg=f"stdout={k_proc.stdout}\nstderr={k_proc.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main()

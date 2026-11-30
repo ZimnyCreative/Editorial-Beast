@@ -456,6 +456,18 @@ class TestUnicodeNumericHazardGuard(unittest.TestCase):
             self.assertFalse(report["ok"])
             self.assertGreaterEqual(report["silent_issue_count"], 1)
 
+            # Also verify narrowing embedded INSIDE the revision phrase cannot hide behind "revised ... from X to Y".
+            v2_embedded = (
+                '"Personal Data" means any data retained for up to 31 days '
+                "(revised to exclude biometric identifiers from 30 days to 31 days) that identifies a person.\n\n"
+                "Provider shall never sell Personal Data.\n"
+            )
+            p2.write_text(v2_embedded, encoding="utf-8")
+            rep_emb = run_claim_diff(p1, p2, strict=True)
+            eff_emb = [c for c in rep_emb["changes"] if c["category"] == "EFFECTIVE_CHANGE_VIA_DEFINITION"]
+            self.assertEqual(len(eff_emb), 1, msg=rep_emb)
+            self.assertFalse(rep_emb["ok"])
+
     def test_defined_terms_cap_rejects_unbounded_dos_input(self) -> None:
         v1 = "\n\n".join(f'"Term{i:04d}" means scope item {i}.' for i in range(505))
         v2 = "No definitions remain.\n"
@@ -467,14 +479,20 @@ class TestUnicodeNumericHazardGuard(unittest.TestCase):
                 run_claim_diff(p1, p2)
 
     def test_unicode_hazard_does_not_misattribute_to_clean_similar_line(self) -> None:
-        draft = "Revenue was 5 million.\n\nRevenue was 5² million.\n"
+        draft = (
+            "# Traffic hits 10⁶ requests\n"
+            "Revenue was 5 million.\n"
+            "| Metric | 100 |\n"
+            "| Peak | 5² |\n"
+            "Revenue was 5² million.\n"
+        )
         with tempfile.TemporaryDirectory(prefix="eb-m185-line-") as tmp:
             dp = Path(tmp) / "draft.md"
             dp.write_text(draft, encoding="utf-8")
             report = run_redline(dp, check_arithmetic=True)
             uni = [f for f in report["findings"] if f["kind"] == UNICODE_NUMERIC_HAZARD]
-            self.assertTrue(uni, msg=report)
-            self.assertEqual({f["line_no"] for f in uni}, {3}, msg=uni)
+            self.assertEqual(len(uni), 3, msg=uni)
+            self.assertEqual({f["line_no"] for f in uni}, {1, 4, 5}, msg=uni)
 
 
 if __name__ == "__main__":

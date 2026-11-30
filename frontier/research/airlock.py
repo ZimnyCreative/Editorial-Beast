@@ -43,6 +43,8 @@ from queue import Empty, Queue
 from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.parse import unquote, urlencode, urlsplit
+
+from frontier.safety.offline import OfflineNetworkBlockedError
 from urllib.request import ProxyHandler, Request, build_opener
 
 from frontier._files import canonical_json, strict_json
@@ -1396,6 +1398,8 @@ class GoogleGroundingAirlockBackend(SearchBackend):
                     return value
                 if isinstance(value, _AirlockHTTPError):
                     raise value
+                if isinstance(value, OfflineNetworkBlockedError):
+                    raise value
                 if isinstance(value, RuntimeError):
                     raise RuntimeError(redact_secrets(str(value), extra_secrets=(self._api_key,))) from None
                 raise RuntimeError("Google grounding transport failed") from None
@@ -2201,6 +2205,8 @@ class KeenableAirlockBackend(SearchBackend):
                 if ok:
                     return value
                 if isinstance(value, _AirlockHTTPError):
+                    raise value
+                if isinstance(value, OfflineNetworkBlockedError):
                     raise value
                 if isinstance(value, RuntimeError):
                     raise RuntimeError(redact_secrets(str(value), extra_secrets=self._extra_secrets)) from None

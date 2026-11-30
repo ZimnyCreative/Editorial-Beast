@@ -575,22 +575,22 @@ def _extract_non_year_numbers(text: str) -> list[str]:
     return found
 
 
-def _verify_and_bind_claims_lock(
+def _verify_and_bind_claims_lock_doc(
     claims_lock: dict | None,
     packet: dict,
-) -> list[dict]:
-    """P1-3: Accept claims_lock ONLY after full seal/chain verification + draft & source hash binding."""
+) -> dict | None:
+    """P1-3: Return claims_lock dict ONLY after full seal/chain verification + draft & source hash binding."""
     if not isinstance(claims_lock, dict):
-        return []
+        return None
     from frontier.redline import verify_claims_lock
 
     ok, _errs = verify_claims_lock(claims_lock)
     if not ok:
-        return []
+        return None
     draft_sha = str((packet.get("artifact_hashes") or {}).get("draft.md") or "").strip().lower()
     lock_draft_sha = str(claims_lock.get("draft_sha256") or "").strip().lower()
     if not draft_sha or not lock_draft_sha or lock_draft_sha != draft_sha:
-        return []
+        return None
     # Bind lock source hashes against packet clean_source_records / quotes when present.
     packet_source_shas: set[str] = set()
     for rec in packet.get("clean_source_records") or []:
@@ -602,12 +602,23 @@ def _verify_and_bind_claims_lock(
     lock_sources = [s for s in (claims_lock.get("sources") or []) if isinstance(s, dict)]
     if lock_sources:
         if not packet_source_shas:
-            return []
+            return None
         for src in lock_sources:
             ssha = str(src.get("sha256") or "").strip().lower()
             if not ssha or ssha not in packet_source_shas:
-                return []
-    return [c for c in claims_lock.get("claims") or [] if isinstance(c, dict)]
+                return None
+    return claims_lock
+
+
+def _verify_and_bind_claims_lock(
+    claims_lock: dict | None,
+    packet: dict,
+) -> list[dict]:
+    """P1-3: Accept claims_lock ONLY after full seal/chain verification + draft & source hash binding."""
+    bound = _verify_and_bind_claims_lock_doc(claims_lock, packet)
+    if bound is None:
+        return []
+    return [c for c in bound.get("claims") or [] if isinstance(c, dict)]
 
 
 def _locked_claim_matches_sentence(sentence: str, locked_claims: list[dict]) -> str | None:
@@ -1719,25 +1730,7 @@ def _reconstruct_falsifier_evaluation(fe: dict, *, depth: int = 0):
         clauses.append(sub)
     unit_raw = str(fe.get("unit") or "").strip()
     unit_val = unit_raw if _SAFE_UNIT_RE.fullmatch(unit_raw) else ""
-    threshold = _parse_bounded_decimal(fe.get("threshold"))
-    observed = _parse_bounded_decimal(fe.get("observed_value"))
-    margin = _parse_bounded_decimal(fe.get("margin"))
-    delta = _parse_bounded_decimal(fe.get("delta_from_threshold"))
-    if margin is None and comp in COMPARATORS and threshold is not None and observed is not None:
-        from frontier.falsifier import _exact_decimal_context
-
-        with _exact_decimal_context(observed, threshold):
-            diff = observed - threshold
-            if comp in (">=", ">"):
-                margin = diff
-            elif comp in ("<=", "<"):
-                margin = -diff
-            elif comp == "==":
-                margin = -abs(diff)
-            else:
-                margin = abs(diff)
-            if delta is None:
-                delta = diff
+    # Preserve evaluator-supplied margin/delta verbatim (never fabricate a margin when PASS_STAGE_NOT_MET withheld it).
     return FalsifierEvaluation(
         verdict=FalsifierVerdict(verdict_str),
         predicate_sha256=str(fe.get("predicate_sha256") or ""),
@@ -1747,11 +1740,11 @@ def _reconstruct_falsifier_evaluation(fe: dict, *, depth: int = 0):
         falsifier_id=str(fe["falsifier_id"]) if isinstance(fe.get("falsifier_id"), str) else None,
         logic=logic,
         comparator=comp,
-        threshold=threshold,
+        threshold=_parse_bounded_decimal(fe.get("threshold")),
         baseline_value=_parse_bounded_decimal(fe.get("baseline_value")),
-        observed_value=observed,
-        margin=margin,
-        delta_from_threshold=delta,
+        observed_value=_parse_bounded_decimal(fe.get("observed_value")),
+        margin=_parse_bounded_decimal(fe.get("margin")),
+        delta_from_threshold=_parse_bounded_decimal(fe.get("delta_from_threshold")),
         clause_results=tuple(clauses),
         unit=unit_val,
     )
@@ -1801,21 +1794,30 @@ def _validate_reconcile_report_for_render(
     report: dict | None,
     packet_draft_sha: str,
     *,
-    locked_claims: list[dict] | None = None,
+    bound_lock: dict | None = None,
 ) -> dict | None:
-    """Reject canonical reconcile reports whose seal/claim IDs fail verification or whose draft hash contradicts."""
+    """Reject canonical reconcile reports whose seal, lock seal, claim IDs, or draft hash fail verification."""
     if not isinstance(report, dict):
         return None
+    expect_lock_seal = ""
     valid_claim_ids: frozenset[str] | None = None
-    if locked_claims:
-        ids = {str(c.get("claim_id") or "").strip() for c in locked_claims if isinstance(c, dict) and c.get("claim_id")}
-        if ids:
-            valid_claim_ids = frozenset(ids)
+    if isinstance(bound_lock, dict):
+        expect_lock_seal = str(bound_lock.get("lock_seal_sha256") or "").strip().lower()
+        # Empty verified lock MUST still pass an empty frozenset() so reports naming unknown claims fail closed.
+        valid_claim_ids = frozenset(
+            str(c.get("claim_id") or "").strip()
+            for c in (bound_lock.get("claims") or [])
+            if isinstance(c, dict) and c.get("claim_id")
+        )
     # Verify seal whenever canonical schema or seal field is present.
     if "reconcile_seal_sha256" in report or report.get("schema_version") == "frontier-reconcile-v1":
         from frontier.reconcile import verify_reconcile_decision
 
-        ok, _errors = verify_reconcile_decision(report, valid_claim_ids=valid_claim_ids)
+        ok, _errors = verify_reconcile_decision(
+            report,
+            expect_lock_seal=expect_lock_seal,
+            valid_claim_ids=valid_claim_ids,
+        )
         if not ok:
             return None
     if packet_draft_sha:
@@ -1833,6 +1835,7 @@ def _render_xray_status_strip(
     *,
     epistemic_counts: dict[str, int],
     locked_claims: list[dict],
+    bound_lock: dict | None = None,
     claim_diff: dict | None,
     superseded_by: dict | None,
     reconcile_report: dict | None,
@@ -1849,18 +1852,46 @@ def _render_xray_status_strip(
     report = _validate_reconcile_report_for_render(
         reconcile_report if isinstance(reconcile_report, dict) else None,
         pkt_draft_sha,
-        locked_claims=locked_claims,
+        bound_lock=bound_lock,
     )
     report_pred_sha = _extract_reconcile_predicate_sha(report)
-    raw_fd = flip_distance if isinstance(flip_distance, dict) else _extract_reconcile_flip_distance(report)
-    effective_fd: dict | None = None
-    if isinstance(raw_fd, dict):
-        fd_draft = str(raw_fd.get("draft_sha256") or "").strip().lower()
-        fd_pred = str(raw_fd.get("predicate_sha256") or "").strip().lower()
+    report_fd = _extract_reconcile_flip_distance(report)
+
+    # Validate any standalone flip_distance sidecar against both packet draft and sealed reconcile evaluation.
+    standalone_fd: dict | None = None
+    supplied_fd_pred = ""
+    if isinstance(flip_distance, dict):
+        raw_fd_pred = str(flip_distance.get("predicate_sha256") or "").strip().lower()
+        if _HEX64_RE.fullmatch(raw_fd_pred):
+            supplied_fd_pred = raw_fd_pred
+        fd_draft = str(flip_distance.get("draft_sha256") or "").strip().lower()
+        fd_verdict = str(flip_distance.get("verdict") or "").strip().upper()
+        report_fd_verdict = str((report_fd or {}).get("verdict") or "").strip().upper()
         draft_conflict = bool(fd_draft and pkt_draft_sha and fd_draft != pkt_draft_sha)
-        pred_conflict = bool(fd_pred and report_pred_sha and fd_pred != report_pred_sha)
-        if not draft_conflict and not pred_conflict:
-            effective_fd = raw_fd
+        pred_conflict = bool(supplied_fd_pred and report_pred_sha and supplied_fd_pred != report_pred_sha)
+        verdict_conflict = bool(report_fd_verdict and fd_verdict and fd_verdict != report_fd_verdict)
+        if not draft_conflict and not pred_conflict and not verdict_conflict:
+            standalone_fd = flip_distance
+
+    # Sealed reconcile evaluation ALWAYS takes precedence over standalone flip_distance.json;
+    # a non-conflicting standalone sidecar may only enrich unit/margin when the sealed dict lacks it.
+    if report_fd is not None:
+        effective_fd = dict(report_fd)
+        if standalone_fd is not None:
+            if not effective_fd.get("unit") and standalone_fd.get("unit"):
+                effective_fd["unit"] = standalone_fd["unit"]
+            if (
+                effective_fd.get("signed_margin_to_flip") is None
+                and effective_fd.get("signed_distance_to_threshold") is None
+                and "PASS_STAGE_NOT_MET" not in (report.get("falsifier_evaluation") or {}).get("reason_codes", ())
+                and standalone_fd.get("signed_margin_to_flip") is not None
+            ):
+                effective_fd["signed_margin_to_flip"] = standalone_fd["signed_margin_to_flip"]
+                if standalone_fd.get("flip_direction"):
+                    effective_fd["flip_direction"] = standalone_fd["flip_direction"]
+    else:
+        effective_fd = standalone_fd
+
     fd_pred_sha = str((effective_fd or {}).get("predicate_sha256") or "").strip().lower()
     independent_pred_sha = report_pred_sha or (fd_pred_sha if _HEX64_RE.fullmatch(fd_pred_sha) else "")
 
@@ -1872,7 +1903,11 @@ def _render_xray_status_strip(
         sc_draft = str(raw_sc.get("draft_sha256") or "").strip().lower()
         sc_pred = str(raw_sc.get("predicate_sha256") or "").strip().lower()
         draft_conflict = bool(sc_draft and pkt_draft_sha and sc_draft != pkt_draft_sha)
-        pred_conflict = bool(sc_pred and independent_pred_sha and sc_pred != independent_pred_sha)
+        # Fail closed if ANY supplied predicate (reconcile report OR standalone flip_distance) contradicts the concession.
+        pred_conflict = bool(
+            (sc_pred and independent_pred_sha and sc_pred != independent_pred_sha)
+            or (sc_pred and supplied_fd_pred and sc_pred != supplied_fd_pred)
+        )
         if not draft_conflict and not pred_conflict:
             effective_sc = raw_sc
 
@@ -2171,7 +2206,8 @@ def _render_packet_article_html(
     claims = packet.get("evidence_claims") or []
     # P1-3: Only trust cryptographically verified & draft-bound claims_lock sidecars (never raw unverified lists).
     raw_lock = claims_lock if claims_lock is not None else packet.get("claims_lock")
-    locked_claims = _verify_and_bind_claims_lock(raw_lock if isinstance(raw_lock, dict) else None, packet)
+    bound_lock = _verify_and_bind_claims_lock_doc(raw_lock if isinstance(raw_lock, dict) else None, packet)
+    locked_claims = [c for c in bound_lock.get("claims") or [] if isinstance(c, dict)] if bound_lock is not None else []
     clean_records = packet.get("clean_source_records") or []
 
     para_blocks: list[str] = []
@@ -2323,6 +2359,7 @@ def _render_packet_article_html(
             packet,
             epistemic_counts=epistemic_counts,
             locked_claims=locked_claims,
+            bound_lock=bound_lock,
             claim_diff=effective_diff if isinstance(effective_diff, dict) else None,
             superseded_by=superseded_by,
             reconcile_report=effective_reconcile if isinstance(effective_reconcile, dict) else None,
@@ -2864,11 +2901,20 @@ def _reconcile_report_binds(
     return bool(supplied) and all(sha == expected_draft for sha in supplied)
 
 
-def _flip_distance_binds(fd: dict, draft_sha256: str, *, predicate_sha256: str = "") -> bool:
-    """Fail-closed binding check: at least one hash must match and NO supplied hash may contradict."""
+def _flip_distance_binds(
+    fd: dict,
+    draft_sha256: str,
+    *,
+    predicate_sha256: str = "",
+    expected_verdict: str = "",
+) -> bool:
+    """Fail-closed binding check: at least one hash must match and NO supplied hash or verdict may contradict."""
     if not isinstance(fd, dict):
         return False
-    if str(fd.get("verdict") or "").strip().upper() not in _ALLOWED_FALSIFIER_VERDICTS:
+    fd_verdict = str(fd.get("verdict") or "").strip().upper()
+    if fd_verdict not in _ALLOWED_FALSIFIER_VERDICTS:
+        return False
+    if expected_verdict and fd_verdict != expected_verdict.strip().upper():
         return False
     expected_draft = draft_sha256.strip().lower()
     expected_pred = predicate_sha256.strip().lower()
@@ -3854,10 +3900,12 @@ def _vet_packet(
         )
     lock_seal = str((packet_lock or {}).get("lock_seal_sha256") or "").strip().lower()
     lock_claim_ids: frozenset[str] | None = None
-    if isinstance(packet_lock, dict) and isinstance(packet_lock.get("claims"), list):
-        ids = {str(c.get("claim_id") or "").strip() for c in packet_lock["claims"] if isinstance(c, dict) and c.get("claim_id")}
-        if ids:
-            lock_claim_ids = frozenset(ids)
+    if isinstance(packet_lock, dict):
+        lock_claim_ids = frozenset(
+            str(c.get("claim_id") or "").strip()
+            for c in (packet_lock.get("claims") or [])
+            if isinstance(c, dict) and c.get("claim_id")
+        )
     packet_reconcile = _discover_packet_sidecar(
         run_dir,
         "reconcile_report.json",
@@ -3867,11 +3915,15 @@ def _vet_packet(
         ),
     )
     pred_sha = _extract_reconcile_predicate_sha(packet_reconcile)
+    reconcile_fe = (packet_reconcile or {}).get("falsifier_evaluation")
+    reconcile_verdict = str(reconcile_fe.get("verdict") or "").strip().upper() if isinstance(reconcile_fe, dict) else ""
     packet_fd = _discover_packet_sidecar(
         run_dir,
         "flip_distance.json",
         allowed_roots,
-        lambda doc: _flip_distance_binds(doc, draft_sha, predicate_sha256=pred_sha),
+        lambda doc: _flip_distance_binds(
+            doc, draft_sha, predicate_sha256=pred_sha, expected_verdict=reconcile_verdict,
+        ),
     )
     packet_sc = _discover_packet_sidecar(
         run_dir,

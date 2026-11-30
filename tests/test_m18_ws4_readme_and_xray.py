@@ -583,6 +583,8 @@ class XRayTwoSecondVisualLegibilityTests(unittest.TestCase):
                 "comparator": ">=",
                 "threshold": "30000",
                 "observed_value": "40000",
+                "margin": "10000",
+                "delta_from_threshold": "10000",
                 "unit": "jobs",
                 "evaluated_at_utc": "2026-11-06T18:00:00Z",
                 "reason_codes": [],
@@ -644,6 +646,123 @@ class XRayTwoSecondVisualLegibilityTests(unittest.TestCase):
             out_html = render_broadsheet_html(p2, claims_lock=lock_doc, reconcile_report=dec)
             self.assertIn(f"sha256:{r2_sha[:10]}", out_html)
             self.assertNotIn("S001:L3", out_html)
+
+    def test_r3_hardening_sealed_precedence_empty_lock_pass_stage_and_concession_conflict(self) -> None:
+        pkt = _base_packet()
+        draft_sha = pkt["artifact_hashes"]["draft.md"]
+        pred_a = "1" * 64
+        pred_b = "2" * 64
+
+        # 1) Sealed reconcile evaluation takes precedence; conflicting standalone flip_distance cannot override it.
+        held_report = {
+            "schema_version": "frontier-reconcile-v1",
+            "disposition": "HELD",
+            "draft_sha256": draft_sha,
+            "lock_seal_sha256": "a" * 64,
+            "audit_head": "b" * 64,
+            "claim_dispositions": [],
+            "falsifier_evaluation": {
+                "verdict": "NO_NEW_EDITION_HELD",
+                "predicate_sha256": pred_a,
+                "comparator": ">=",
+                "threshold": "30000",
+                "observed_value": "20000",
+                "margin": "-10000",
+                "delta_from_threshold": "-10000",
+                "evaluated_at_utc": "2026-10-03T00:00:00Z",
+                "reason_codes": [],
+                "clause_results": [],
+            },
+        }
+        held_report["reconcile_seal_sha256"] = compute_reconcile_seal(held_report)
+        conflicting_fd = {"verdict": "FALSIFIER_MET", "signed_margin_to_flip": "-10", "predicate_sha256": pred_a}
+        self.assertFalse(_flip_distance_binds(conflicting_fd, draft_sha, predicate_sha256=pred_a, expected_verdict="NO_NEW_EDITION_HELD"))
+        page = render_broadsheet_html(pkt, reconcile_report=held_report, flip_distance=conflicting_fd)
+        self.assertIn("DISPOSITION: HELD", page)
+        self.assertIn("FlipDistance: +10000 (NO_NEW_EDITION_HELD · dir: up)", page)
+        self.assertNotIn("FALSIFIER_MET", page)
+
+        # 2) PASS_STAGE_NOT_MET (margin=None) must NOT fabricate a numeric margin.
+        pass_report = {
+            "schema_version": "frontier-reconcile-v1",
+            "disposition": "HELD",
+            "draft_sha256": draft_sha,
+            "lock_seal_sha256": "a" * 64,
+            "audit_head": "b" * 64,
+            "claim_dispositions": [],
+            "falsifier_evaluation": {
+                "verdict": "NO_NEW_EDITION_HELD",
+                "predicate_sha256": pred_a,
+                "comparator": ">=",
+                "threshold": "30000",
+                "observed_value": "40000",
+                "margin": None,
+                "delta_from_threshold": None,
+                "evaluated_at_utc": "2026-10-03T00:00:00Z",
+                "reason_codes": ["PASS_STAGE_NOT_MET"],
+                "clause_results": [],
+            },
+        }
+        pass_report["reconcile_seal_sha256"] = compute_reconcile_seal(pass_report)
+        pass_html = render_broadsheet_html(pkt, reconcile_report=pass_report)
+        self.assertIn("FlipDistance: NO_NEW_EDITION_HELD · dir: none", pass_html)
+        self.assertNotIn("-10000", pass_html)
+
+        # 3) Conflicting FlipDistance predicate (pred_b) suppresses SealedConcession even when reconcile matches pred_a.
+        full_sc = SealedConcession(
+            concession_id="c-r3",
+            predicate_sha256=pred_a,
+            comparison_rules={"logic": "AND", "tie_policy": "inclusive_triggers", "clauses": []},
+            text_falsified="Retracted.",
+            text_survives="Held.",
+            text_halt="Halted.",
+        ).with_commitment().to_dict()
+        conflict_html = render_broadsheet_html(
+            pkt,
+            reconcile_report=held_report,
+            flip_distance={"verdict": "NO_NEW_EDITION_HELD", "predicate_sha256": pred_b},
+            sealed_concession=full_sc,
+        )
+        self.assertNotIn("SealedConcession", conflict_html)
+        self.assertNotIn("MATCH", conflict_html)
+
+        # 4) Empty verified claims lock rejects a report naming C999 AND rejects wrong lock_seal_sha256 in direct render.
+        from frontier.redline import build_claims_lock
+
+        empty_lock = build_claims_lock(
+            draft_path=Path("draft.md"),
+            draft_sha256=draft_sha,
+            draft_norm_sha256=draft_sha,
+            draft_shingles=[],
+            sources=[],
+            locked_claims=[],
+            verified_quotes=[],
+        )
+        c999_report = {
+            "schema_version": "frontier-reconcile-v1",
+            "disposition": "HELD",
+            "draft_sha256": draft_sha,
+            "lock_seal_sha256": empty_lock["lock_seal_sha256"],
+            "audit_head": "b" * 64,
+            "claim_dispositions": [{"claim_id": "C999", "disposition": "HELD", "recheck_status": "HELD"}],
+        }
+        c999_report["reconcile_seal_sha256"] = compute_reconcile_seal(c999_report)
+        empty_html = render_broadsheet_html(pkt, claims_lock=empty_lock, reconcile_report=c999_report)
+        self.assertNotIn("Claim Verification Ledger", empty_html)
+        self.assertNotIn("C999", empty_html)
+
+        wrong_seal_report = {
+            "schema_version": "frontier-reconcile-v1",
+            "disposition": "REVISED",
+            "then_vs_now": "CHANGED_MIND",
+            "draft_sha256": draft_sha,
+            "lock_seal_sha256": "9" * 64,
+            "audit_head": "b" * 64,
+            "claim_dispositions": [],
+        }
+        wrong_seal_report["reconcile_seal_sha256"] = compute_reconcile_seal(wrong_seal_report)
+        wrong_seal_html = render_broadsheet_html(pkt, claims_lock=empty_lock, reconcile_report=wrong_seal_report)
+        self.assertNotIn("DISPOSITION: REVISED", wrong_seal_html)
 
     def test_legacy_csp_false_without_sidecars_omits_xray_v2_chrome(self) -> None:
         pkt = _base_packet()

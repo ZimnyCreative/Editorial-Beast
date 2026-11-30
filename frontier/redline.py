@@ -4505,7 +4505,7 @@ def run_redline(
     findings: list[Finding] = []
     findings.extend(detect_math_inversions(sentences))
     findings.extend(detect_quant_unit_defects(sentences))
-    findings.extend(detect_unicode_numeric_hazards(raw_text))
+    findings.extend(detect_unicode_numeric_hazards(effective_text))
     findings.extend(detect_scope_hinges(sentences))
     findings.extend(detect_meta_narration(effective_text))
     findings.extend(detect_prose_craft_tells(sentences))

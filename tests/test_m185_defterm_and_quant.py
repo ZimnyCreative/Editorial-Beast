@@ -494,6 +494,13 @@ class TestUnicodeNumericHazardGuard(unittest.TestCase):
             self.assertEqual(len(uni), 3, msg=uni)
             self.assertEqual({f["line_no"] for f in uni}, {1, 4, 5}, msg=uni)
 
+            inv_dp = Path(tmp) / "invisible.md"
+            inv_dp.write_text("Throughput hit 10\u200b⁶ requests.\nSeats cost $29\u00ad¹.\n", encoding="utf-8")
+            inv_rep = run_redline(inv_dp, strict=True, check_arithmetic=True)
+            inv_uni = [f for f in inv_rep["findings"] if f["kind"] == UNICODE_NUMERIC_HAZARD]
+            self.assertFalse(inv_rep["ok"])
+            self.assertEqual({f["line_no"] for f in inv_uni}, {1, 2}, msg=inv_uni)
+
 
 if __name__ == "__main__":
     unittest.main()

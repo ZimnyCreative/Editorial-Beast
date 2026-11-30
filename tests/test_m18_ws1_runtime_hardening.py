@@ -742,6 +742,227 @@ class CsvBinaryReconcileAndExitCodeTests(unittest.TestCase):
                 time.sleep(0.02)
             self.assertTrue(gone, f"Orphan grandchild PID {gc_pid} survived after leader exit")
 
+    def test_g6_r2_regressions_manifest_guard_lstat_star_eacces_git_show_header_deadline(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="eb-ws1-g6r2-") as tmp:
+            root = Path(tmp)
+            receipts = root / "receipts"
+            receipts.mkdir()
+            (receipts / "01_filing.txt").write_text(
+                "Published: 2026-10-01T12:00:00Z\n"
+                "The agency reported 420 inspected sites across 14 districts in October.\n",
+                encoding="utf-8",
+            )
+            draft = root / "draft.md"
+            draft.write_text(
+                "The agency reported 420 inspected sites across 14 districts in October [S001].\n",
+                encoding="utf-8",
+            )
+            lock_path = root / "draft.claims.lock"
+            state_dir = root / "state"
+            run_redline(draft, receipts_dir=receipts, lock_path=lock_path, killswitch=KillSwitch(state_dir, root))
+
+            feed_parent = root / "pinned"
+            feed = feed_parent / "feed"
+            feed.mkdir(parents=True)
+            (feed / "01_filing.txt").write_text(
+                "Published: 2026-10-01T12:00:00Z\n"
+                "The agency reported 420 inspected sites across 14 districts in October.\n",
+                encoding="utf-8",
+            )
+            manifest = feed_parent / reconcile_mod._MANIFEST_NAME
+            manifest.write_text("# original manifest\n", encoding="utf-8")
+            out_report = root / "reconcile.json"
+            warrant_out = root / "warrant.json"
+
+            # (1) --out targeting parent SOURCE_MANIFEST.sha256 is refused even during feed lookup timeout!
+            real_input_dir = reconcile_mod._input_dir
+
+            def _timeout_feed(path, label):
+                if label == "feed":
+                    raise TimeoutError("feed lookup timed out")
+                return real_input_dir(path, label)
+
+            with mock.patch.object(reconcile_mod, "_input_dir", side_effect=_timeout_feed):
+                code_m, _, err_m = _run_cli([
+                    "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                    "--out", str(manifest), "--state-dir", str(state_dir), "--json",
+                ])
+            self.assertEqual(code_m, 1)
+            self.assertIn("must not overwrite input file", err_m)
+            self.assertEqual(manifest.read_text(encoding="utf-8"), "# original manifest\n")
+
+            # (3a) Feed lookup PermissionError(EACCES) fails closed at exit 4 + warrant + replaces report.
+            def _eacces_feed(path, label):
+                if label == "feed":
+                    raise PermissionError(errno.EACCES, "feed access denied")
+                return real_input_dir(path, label)
+
+            with mock.patch.object(reconcile_mod, "_input_dir", side_effect=_eacces_feed):
+                code_e, out_e, err_e = _run_cli([
+                    "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                    "--out", str(out_report), "--warrant-out", str(warrant_out),
+                    "--state-dir", str(state_dir), "--json",
+                ])
+            self.assertEqual(code_e, 4, err_e)
+            self.assertEqual(json.loads(out_e)["disposition"], "UNDER_REVIEW")
+            self.assertTrue(warrant_out.is_file())
+
+            # (3b) Parent-manifest os.lstat TimeoutError fails closed at exit 4 + warrant (never exit 1).
+            real_lstat = os.lstat
+
+            def _timeout_manifest_lstat(path, *a, **kw):
+                if str(path) == str(manifest):
+                    raise TimeoutError(errno.ETIMEDOUT, "manifest lstat timeout")
+                return real_lstat(path, *a, **kw)
+
+            with mock.patch.object(reconcile_mod.os, "lstat", side_effect=_timeout_manifest_lstat):
+                code_ml, out_ml, err_ml = _run_cli([
+                    "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                    "--out", str(out_report), "--warrant-out", str(warrant_out),
+                    "--state-dir", str(state_dir), "--json",
+                ])
+            self.assertEqual(code_ml, 4, err_ml)
+            self.assertEqual(json.loads(out_ml)["disposition"], "UNDER_REVIEW")
+
+            # Lift cleanly before next sub-checks.
+            code_l, _, _ = _run_cli([
+                "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                "--out", str(out_report), "--warrant-out", str(warrant_out),
+                "--state-dir", str(state_dir), "--json",
+            ])
+            self.assertEqual(code_l, 0)
+
+            # (2a) Metadata lstat timeout on 02_supplement.txt records file:02_supplement.txt & blocks deletion lift.
+            supp = feed / "02_supplement.txt"
+            supp.write_text("Published: 2026-10-02T00:00:00Z\nSupplement.\n", encoding="utf-8")
+
+            def _timeout_supp_lstat(path, *a, **kw):
+                if path == supp.name and kw.get("dir_fd") is not None:
+                    raise TimeoutError(errno.ETIMEDOUT, "stat supplement timed out")
+                return real_lstat(path, *a, **kw)
+
+            with mock.patch.object(reconcile_mod.os, "lstat", side_effect=_timeout_supp_lstat):
+                code_ls, out_ls, _ = _run_cli([
+                    "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                    "--warrant-out", str(warrant_out), "--state-dir", str(state_dir), "--json",
+                ])
+            self.assertEqual(code_ls, 4)
+            blocker_ids = [b["id"] for b in json.loads(out_ls)["warrant"]["blockers"] if b["kind"] == "feed_intake_error"]
+            self.assertIn("file:02_supplement.txt", blocker_ids)
+            supp.unlink()
+            code_ls2, out_ls2, _ = _run_cli([
+                "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                "--warrant-out", str(warrant_out), "--state-dir", str(state_dir), "--json",
+            ])
+            self.assertEqual(code_ls2, 4)
+            self.assertFalse(json.loads(out_ls2)["warrant_lifted"])
+            supp.write_text("Published: 2026-10-02T00:00:00Z\nSupplement.\n", encoding="utf-8")
+            code_ls3, _, _ = _run_cli([
+                "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                "--warrant-out", str(warrant_out), "--state-dir", str(state_dir), "--json",
+            ])
+            self.assertEqual(code_ls3, 0)
+
+            # (2b) Literal '*' file timing out records file:* and cannot collide with scope:all!
+            star_file = feed / "*"
+            star_file.write_text("Published: 2026-10-03T00:00:00Z\nStar.\n", encoding="utf-8")
+            real_open = reconcile_mod.open_regular_at
+
+            def _timeout_star(fd, name, flags, *a, **kw):
+                if name == "*":
+                    raise TimeoutError("star read timed out")
+                return real_open(fd, name, flags, *a, **kw)
+
+            with mock.patch.object(reconcile_mod, "open_regular_at", side_effect=_timeout_star):
+                code_st, out_st, _ = _run_cli([
+                    "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                    "--warrant-out", str(warrant_out), "--state-dir", str(state_dir), "--json",
+                ])
+            self.assertEqual(code_st, 4)
+            self.assertIn("file:*", [b["id"] for b in json.loads(out_st)["warrant"]["blockers"]])
+            star_file.unlink()
+            code_st2, out_st2, _ = _run_cli([
+                "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed),
+                "--warrant-out", str(warrant_out), "--state-dir", str(state_dir), "--json",
+            ])
+            self.assertEqual(code_st2, 4)
+            self.assertFalse(json.loads(out_st2)["warrant_lifted"])
+
+            # (6) Intake timeout + independent disproof preserves REVISED in report AND returns exit 4.
+            feed_rev = root / "feed_rev"
+            feed_rev.mkdir()
+            (feed_rev / "01_filing.txt").write_text(
+                "Published: 2026-10-10T12:00:00Z\n"
+                "The agency reported 210 inspected sites across 14 districts in October.\n",
+                encoding="utf-8",
+            )
+            (feed_rev / "02_bad.txt").write_text("Published: 2026-10-10T12:00:00Z\nExtra.\n", encoding="utf-8")
+            state_rev = root / "state_rev"
+
+            def _timeout_bad(fd, name, flags, *a, **kw):
+                if name == "02_bad.txt":
+                    raise TimeoutError("extra timed out")
+                return real_open(fd, name, flags, *a, **kw)
+
+            with mock.patch.object(reconcile_mod, "open_regular_at", side_effect=_timeout_bad):
+                code_r, out_r, _ = _run_cli([
+                    "reconcile", "--lock", str(lock_path), "--feed-dir", str(feed_rev),
+                    "--state-dir", str(state_rev), "--json",
+                ])
+            self.assertEqual(code_r, 4)
+            rep_r = json.loads(out_r)
+            self.assertEqual(rep_r["disposition"], "REVISED")
+            self.assertEqual(rep_r["warrant"]["status"], "ACTIVE")
+
+            # (4) diff --git analyzes checked _git_blob bytes directly with zero subprocess.run('git show').
+            repo = root / "textrepo"
+            repo.mkdir()
+            env = {
+                **os.environ,
+                "GIT_AUTHOR_NAME": "Test",
+                "GIT_AUTHOR_EMAIL": "t@example.com",
+                "GIT_COMMITTER_NAME": "Test",
+                "GIT_COMMITTER_EMAIL": "t@example.com",
+            }
+            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=env)
+            for body in (
+                "We shall report 420 sites within 24 hours.\n",
+                "We may report 412 sites within 30 days.\n",
+            ):
+                (repo / "policy.md").write_text(body, encoding="utf-8")
+                subprocess.run(["git", "-C", str(repo), "add", "policy.md"], check=True, env=env)
+                subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "ed"], check=True, env=env)
+            with mock.patch("subprocess.run", side_effect=AssertionError("git show must not run")):
+                code_d, out_d, err_d = _run_cli([
+                    "diff", "--git", "HEAD~1..HEAD", "policy.md", "--repo", str(repo),
+                    "--state-dir", str(state_rev), "--json",
+                ])
+            self.assertEqual(code_d, 0, err_d)
+            drep = json.loads(out_d)
+            self.assertEqual(drep["before_name"], "policy.md")
+            self.assertGreaterEqual(drep["silent_issue_count"], 1)
+
+            # (5) Delayed opener.open (slow headers) aborts at monotonic deadline (~30ms, NOT 250ms).
+            class _SlowHeaderOpener:
+                def open(self, _request, timeout=None):
+                    time.sleep(0.25)
+                    return self
+
+                def close(self):
+                    pass
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_a):
+                    return False
+
+            t0 = time.monotonic()
+            with mock.patch("frontier.llm.build_opener", return_value=_SlowHeaderOpener()):
+                with self.assertRaises(TimeoutError):
+                    _urllib_transport("http://127.0.0.1", b"{}", {}, 0.04, _Cancellation())
+            self.assertLess(time.monotonic() - t0, 0.18)
+
 
 if __name__ == "__main__":
     unittest.main()

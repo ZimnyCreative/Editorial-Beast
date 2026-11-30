@@ -1550,71 +1550,47 @@ def _git_blob(repo_dir: Path, rev: str, git_file: str, op_kill: KillSwitch) -> b
 
 def _run_git_diff(args, op_kill: KillSwitch) -> dict:
     old_rev, new_rev = _validate_git_diff_request(args.git_range, args.git_file)
-    native = getattr(claim_diff_mod, "run_git_claim_diff", None)
-    if native is not None:
-        params = _supported_params(native)
-        kwargs = {}
-        # A protective option that cannot be passed through is an error, never a silent downgrade.
-        if "strict_walkbacks" in params:
-            kwargs["strict_walkbacks"] = args.strict
-        elif "strict" in params:
-            kwargs["strict"] = args.strict
-        elif args.strict:
-            raise ValueError("--strict is not supported by the git claim-diff engine")
-        for name, value, requested in (
-            ("lessons_path", args.lessons_file, args.lessons_file is not None),
-            ("record_lessons", args.record_lessons, args.record_lessons),
-            ("killswitch", op_kill, False),
-        ):
-            if name in params:
-                kwargs[name] = value
-            elif requested:
-                raise ValueError(f"{name} is not supported by the git claim-diff engine")
-        param_names = list(inspect.signature(native).parameters)
-        if param_names and param_names[0] in ("repo_dir", "repo_path", "repo"):
-            repo_dir = assert_non_symlink_dir(args.repo if args.repo is not None else Path.cwd())
-            if not repo_dir.is_dir():
-                raise ValueError(f"--repo is not a directory: {repo_dir}")
-            before_bytes = _git_blob(repo_dir, old_rev, args.git_file, op_kill)
-            after_bytes = _git_blob(repo_dir, new_rev, args.git_file, op_kill)
-            check_not_binary(before_bytes, args.git_file)
-            check_not_binary(after_bytes, args.git_file)
-            return native(repo_dir, args.git_range, args.git_file, **kwargs)
-        repo_dir = assert_non_symlink_dir(args.repo if args.repo is not None else Path.cwd())
-        if repo_dir.is_dir():
-            before_bytes = _git_blob(repo_dir, old_rev, args.git_file, op_kill)
-            after_bytes = _git_blob(repo_dir, new_rev, args.git_file, op_kill)
-            check_not_binary(before_bytes, args.git_file)
-            check_not_binary(after_bytes, args.git_file)
-        if args.repo is not None:
-            repo_key = next((name for name in ("repo_dir", "repo_path", "repo") if name in params), None)
-            if repo_key is None:
-                raise ValueError("--repo is not supported by the git claim-diff engine")
-            kwargs[repo_key] = args.repo
-        return native(args.git_range, args.git_file, **kwargs)
-
     repo_dir = assert_non_symlink_dir(args.repo if args.repo is not None else Path.cwd())
     if not repo_dir.is_dir():
         raise ValueError(f"--repo is not a directory: {repo_dir}")
+    if not ((repo_dir / ".git").exists() or (repo_dir / "HEAD").is_file()):
+        raise ValueError(f"--repo must be the root of a git repository: {repo_dir}")
+    if args.lessons_file is not None:
+        lexical = Path.cwd() / args.lessons_file
+        targets = (lexical.resolve(), lexical.parent.resolve() / lexical.name)
+        if any(target.is_relative_to(repo_dir) for target in targets):
+            raise ValueError("Lessons ledger must be outside the repository")
+    # Read both revisions ONCE via bounded, process-group-isolated _git_blob and analyze those exact checked bytes.
     before_bytes = _git_blob(repo_dir, old_rev, args.git_file, op_kill)
     after_bytes = _git_blob(repo_dir, new_rev, args.git_file, op_kill)
     check_not_binary(before_bytes, args.git_file)
     check_not_binary(after_bytes, args.git_file)
     name = Path(args.git_file).name
+    run_id = re.sub(r"[^A-Za-z0-9._:@/-]", "_", f"{args.git_file}@{args.git_range}")[-128:]
     with tempfile.TemporaryDirectory(prefix="frontier-git-diff-") as tmp:
         stage = resolve_trusted_root(Path(tmp))
-        before = stage / f"v1_{name}"
-        after = stage / f"v2_{name}"
+        before = stage / "v1" / name
+        after = stage / "v2" / name
         atomic_write(before, before_bytes, exclusive=True)
         atomic_write(after, after_bytes, exclusive=True)
-        return run_claim_diff(
+        report = run_claim_diff(
             before,
             after,
             strict=args.strict,
             killswitch=op_kill,
             lessons_path=args.lessons_file,
             record_lessons=args.record_lessons,
+            run_id=run_id,
         )
+    report.update({
+        "before_name": name,
+        "after_name": name,
+        "git_range": args.git_range,
+        "before_rev": old_rev,
+        "after_rev": new_rev,
+        "rel_file": args.git_file,
+    })
+    return report
 
 
 def _render_claim_diff_html(report: dict) -> str:

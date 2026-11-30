@@ -397,7 +397,13 @@ def _collect_files(root: Path, origin: str, assert_alive) -> tuple[list[dict[str
                     continue
                 rel = "/".join((*parts, name))
                 assert_alive("intake")
-                info = os.lstat(name, dir_fd=dir_fd)
+                try:
+                    info = os.lstat(name, dir_fd=dir_fd)
+                except (TimeoutError, OSError):
+                    if origin == "feed":
+                        skipped.append(f"{origin}:{rel}")
+                        continue
+                    raise
                 if origin == "feed" and parts == () and name == _MANIFEST_NAME and stat.S_ISDIR(info.st_mode):
                     # A directory in the manifest's place is a withheld entry that can vouch for nothing.
                     skipped.append(f"{origin}:{rel}")
@@ -1284,10 +1290,14 @@ def _prior_blocker_resolved(
     if kind == "feed_intake_error":
         if feed_intake_failed:
             return False
-        if blocker_id == "*":
+        if blocker_id == "scope:all":
             if not checked_feed_rels:
                 return False
-        elif blocker_id not in checked_feed_rels:
+        elif blocker_id.startswith("file:"):
+            target_rel = blocker_id.removeprefix("file:")
+            if target_rel not in checked_feed_rels:
+                return False
+        else:
             return False
         return all(
             row_dispositions.get(cid) in ("HELD", "REVISED", "SPIKED")
@@ -2072,7 +2082,10 @@ def run_reconcile(
         feed_lookup_error = f"feed_lookup_error: {redact_secrets(str(exc) or type(exc).__name__)}"
         resolved_feed = Path(feed_dir).absolute()
     except OSError as exc:
-        if exc.errno in {errno.ETIMEDOUT, errno.EIO, errno.ESTALE, errno.EHOSTUNREACH, errno.ENETUNREACH}:
+        if exc.errno in {
+            errno.EACCES, errno.EPERM, errno.ETIMEDOUT, errno.EIO, errno.ESTALE,
+            errno.EHOSTUNREACH, errno.ENETUNREACH, errno.EAGAIN, errno.EBUSY,
+        }:
             feed_lookup_error = f"feed_lookup_error: {redact_secrets(str(exc) or type(exc).__name__)}"
             resolved_feed = Path(feed_dir).absolute()
         else:
@@ -2099,11 +2112,17 @@ def run_reconcile(
         raise ValueError("Evidence JSON requires a falsifier spec")
 
     # The manifest beside the feed vouches for filings, so no output may replace it or create one.
-    parent_manifest = (
-        resolved_feed.parent / _MANIFEST_NAME
-        if (not feed_lookup_error and resolved_feed.parent != resolved_feed)
-        else None
-    )
+    parent_manifest = resolved_feed.parent / _MANIFEST_NAME if resolved_feed.parent != resolved_feed else None
+    parent_manifest_stat_ok = False
+    feed_manifest_lookup_error = ""
+    if parent_manifest is not None and not feed_lookup_error:
+        try:
+            os.lstat(parent_manifest)
+            parent_manifest_stat_ok = True
+        except FileNotFoundError:
+            parent_manifest_stat_ok = True
+        except (TimeoutError, OSError) as exc:
+            feed_manifest_lookup_error = f"feed_manifest_error: {redact_secrets(str(exc) or type(exc).__name__)}"
     input_dirs = tuple(
         path for path in (None if feed_lookup_error else resolved_feed, resolved_challenge) if path is not None
     )
@@ -2114,7 +2133,12 @@ def run_reconcile(
         raise ValueError("Evidence JSON must be kept outside the untrusted feed and challenge directories")
     input_files = tuple(
         path for path in (
-            resolved_lock, resolved_spec, resolved_evidence, resolved_docket, resolved_draft, parent_manifest,
+            resolved_lock,
+            resolved_spec,
+            resolved_evidence,
+            resolved_docket,
+            resolved_draft,
+            parent_manifest if parent_manifest_stat_ok else None,
         )
         if path is not None
     )
@@ -2161,15 +2185,38 @@ def run_reconcile(
         "seen_outputs": seen_outputs,
     }
 
+    def _assert_not_feed_or_manifest(target: Path) -> None:
+        if target == resolved_feed or target.is_relative_to(resolved_feed):
+            raise ValueError(f"Output path ({target}) must not lie inside receipts/filings dir ({resolved_feed})")
+        if parent_manifest is not None and (
+            target == parent_manifest
+            or target.is_relative_to(parent_manifest)
+            or (target.name == _MANIFEST_NAME and target.parent == resolved_feed.parent)
+        ):
+            raise ValueError(f"Output path ({target}) must not overwrite input file ({parent_manifest})")
+
     def safe_output(path: Path) -> Path:
         safe = _assert_safe_output_path(path, **guards)
-        if feed_lookup_error and (safe == resolved_feed or safe.is_relative_to(resolved_feed)):
-            raise ValueError(f"Output path ({safe}) must not lie inside feed dir ({resolved_feed})")
+        _assert_not_feed_or_manifest(safe)
         return safe
 
+    def reserve_log(path: Path) -> Path:
+        safe = _reserve_log_paths(path, **guards)
+        for suffix in ("", ".head", ".lock"):
+            _assert_not_feed_or_manifest(safe.with_name(safe.name + suffix))
+        return safe
+
+    if safe_site is not None:
+        if safe_site == resolved_feed or safe_site.is_relative_to(resolved_feed) or resolved_feed.is_relative_to(safe_site):
+            raise ValueError(f"Site directory overlaps a protected input or output: {resolved_feed}")
+        if parent_manifest is not None and (
+            safe_site == parent_manifest or safe_site.is_relative_to(parent_manifest) or parent_manifest.is_relative_to(safe_site)
+        ):
+            raise ValueError(f"Site directory overlaps a protected input or output: {parent_manifest}")
+
     # Both hash-chained logs and their sidecars are claimed before any other output is considered.
-    audit_path = _reserve_log_paths(audit_target, **guards)
-    safe_lessons = _reserve_log_paths(lessons_path, **guards) if lessons_path is not None else None
+    audit_path = reserve_log(audit_target)
+    safe_lessons = reserve_log(lessons_path) if lessons_path is not None else None
     safe_out = safe_output(out_path) if out_path is not None else None
     safe_correction = safe_output(correction_html_path) if correction_html_path is not None else None
     # The lockfile, state, and warrant of one lock always live at canonical paths. Neither --out nor
@@ -2319,7 +2366,7 @@ def run_reconcile(
         "prior_warrant_active": prior_warrant_active,
     })
 
-    feed_intake_error = feed_lookup_error
+    feed_intake_error = feed_lookup_error or feed_manifest_lookup_error
     with tempfile.TemporaryDirectory(prefix="frontier-reconcile-intake-") as tmp:
         private_root = resolve_trusted_root(Path(tmp))
         # The live feed is read exactly once. The watchdog and the recheck both see these bytes.
@@ -2327,7 +2374,7 @@ def run_reconcile(
         if feed_lookup_error:
             feed_files, feed_skipped = [], []
             audit.append("reconcile", "feed_intake_failed", "reconcile", {
-                "error_type": "TimeoutError",
+                "error_type": "OSError",
                 "detail": feed_lookup_error,
             })
         else:
@@ -2611,7 +2658,9 @@ def run_reconcile(
     feed_intake_failed = bool(feed_intake_error) or bool(feed_skipped)
     if feed_intake_failed:
         if disposition == "HELD":
-            disposition, exit_code = "UNDER_REVIEW", EXIT_UNDER_REVIEW
+            disposition = "UNDER_REVIEW"
+        # Always surface feed fetch/intake/manifest failures via exit 4 (while preserving any proven disproof in disposition).
+        exit_code = EXIT_UNDER_REVIEW
         reasons.append("FEED_FETCH_OR_INTAKE_ERROR")
         if feed_intake_error:
             reasons.append(feed_intake_error)
@@ -2632,13 +2681,13 @@ def run_reconcile(
     if feed_intake_error:
         current_blockers.append({
             "kind": "feed_intake_error",
-            "id": "*",
+            "id": "scope:all",
             "claim_ids": list(locked_ids),
         })
     for rel_path in skipped_rels:
         current_blockers.append({
             "kind": "feed_intake_error",
-            "id": rel_path,
+            "id": f"file:{rel_path}",
             "claim_ids": list(locked_ids),
         })
     current_blockers += [

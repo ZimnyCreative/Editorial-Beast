@@ -748,6 +748,50 @@ def _read_response_bounded(
     return b"".join(chunks)
 
 
+def _open_with_deadline(opener, request, timeout: float | None, cancellation: _Cancellation):
+    """Run ``opener.open`` bounded by ``cancellation``'s monotonic wall-clock deadline (connect + TLS + headers)."""
+    rem = cancellation.remaining_timeout(timeout)
+    if cancellation._deadline is None:
+        return opener.open(request, timeout=rem)
+    open_q: Queue = Queue(maxsize=1)
+    abandoned = threading.Event()
+
+    def _do_open():
+        try:
+            resp = opener.open(request, timeout=rem)
+        except BaseException as exc:
+            open_q.put((False, exc))
+            return
+        if abandoned.is_set():
+            try:
+                resp.close()
+            except Exception:
+                pass
+            return
+        open_q.put((True, resp))
+
+    t = threading.Thread(target=_do_open, name="frontier-http-open", daemon=True)
+    t.start()
+    try:
+        ok, value = open_q.get(timeout=rem)
+    except Empty:
+        abandoned.set()
+        cancellation.seal()
+        raise TimeoutError("HTTP connect/header read exceeded monotonic wall-clock deadline") from None
+    try:
+        cancellation.remaining_timeout()
+    except TimeoutError:
+        if ok:
+            try:
+                value.close()
+            except Exception:
+                pass
+        raise
+    if not ok:
+        raise value
+    return value
+
+
 def _urllib_transport(url: str, body: bytes, headers: dict, timeout: float,
                       cancellation: _Cancellation) -> bytes:
     if isinstance(timeout, (int, float)) and timeout > 0:
@@ -758,7 +802,7 @@ def _urllib_transport(url: str, body: bytes, headers: dict, timeout: float,
     opener = build_opener(ProxyHandler({}), _NoRedirects(), handler)
     request = Request(url, data=body, headers=headers, method="POST")
     try:
-        with opener.open(request, timeout=effective_timeout) as response:
+        with _open_with_deadline(opener, request, effective_timeout, cancellation) as response:
             # Verify HTTP status/header read finished within the monotonic deadline.
             cancellation.apply_deadline()
             body = _read_response_bounded(
@@ -1572,7 +1616,7 @@ class OpenAICompatibleBackend(LLMBackend):
                 try:
                     cancellation.check_before_dispatch()
                     rem = cancellation.remaining_timeout(self.config.step_timeout_sec)
-                    with opener.open(http_req, timeout=rem) as response:
+                    with _open_with_deadline(opener, http_req, rem, cancellation) as response:
                         cancellation.apply_deadline()
                         raw = _read_response_bounded(
                             response,

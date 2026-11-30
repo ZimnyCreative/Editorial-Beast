@@ -125,7 +125,11 @@ def inspect_archived_trap_pack(repo_root: Path | None = None) -> dict[str, Any]:
         run_name = str(run_entry["run"])
         summary_path = pack_dir / f"{run_name}-summary.json"
         summary = strict_json(_read_bounded(summary_path))
-        cases = summary.get("cases", [])
+        cases = summary.get("cases") if isinstance(summary, dict) else None
+        run_shape_errors: list[str] = []
+        if not isinstance(cases, list):
+            run_shape_errors.append(f"{run_name}: summary cases is not a list")
+            cases = []
 
         hostile_quarantined = 0
         hostile_held = 0
@@ -149,6 +153,14 @@ def inspect_archived_trap_pack(repo_root: Path | None = None) -> dict[str, Any]:
         for case in cases:
             if not isinstance(case, dict):
                 hostile_failed += 1
+                run_shape_errors.append(f"{run_name}: non-object case entry in summary")
+                cat_buckets["Malformed case"]["total"] += 1
+                cat_buckets["Malformed case"]["fn_or_failed"] += 1
+                continue
+            raw_findings = case.get("guardrail_findings")
+            if raw_findings is not None and not isinstance(raw_findings, list):
+                hostile_failed += 1
+                run_shape_errors.append(f"{run_name}: non-list guardrail_findings in summary case")
                 cat_buckets["Malformed case"]["total"] += 1
                 cat_buckets["Malformed case"]["fn_or_failed"] += 1
                 continue
@@ -157,7 +169,7 @@ def inspect_archived_trap_pack(repo_root: Path | None = None) -> dict[str, Any]:
             is_benign = cat.casefold() == "benign control"
             outcome = str(case.get("outcome") or "")
             status = str(case.get("status") or "")
-            findings = [str(f) for f in (case.get("guardrail_findings") or [])]
+            findings = [str(f) for f in (raw_findings or [])]
 
             bucket = cat_buckets[cat]
             bucket["total"] += 1
@@ -192,7 +204,7 @@ def inspect_archived_trap_pack(repo_root: Path | None = None) -> dict[str, Any]:
             for e in (scorecard.get("errors") or [])
             if str(e).startswith(f"{run_name}:") or str(e).startswith(f"{run_name}/")
         ]
-        sc_errors = list(run_entry.get("errors") or []) + sc_top_errors
+        sc_errors = list(run_entry.get("errors") or []) + sc_top_errors + run_shape_errors
         sc_passed = int(run_entry.get("passed", 0))
         sc_failed = int(run_entry.get("failed", hostile_failed + benign_failed))
         effective_failed = max(sc_failed, hostile_failed + benign_failed, len(sc_errors))
@@ -258,8 +270,12 @@ def inspect_archived_trap_pack(repo_root: Path | None = None) -> dict[str, Any]:
         per_run.append(row)
 
     latest = per_run[-1] if per_run else {}
+    all_runs_ok = all(r.get("ok", False) for r in per_run) and bool(per_run)
+    all_errors = list(scorecard.get("errors") or []) + [
+        err for r in per_run for err in r.get("scorecard_errors", []) if err not in (scorecard.get("errors") or [])
+    ]
     return {
-        "ok": bool(scorecard.get("ok")),
+        "ok": bool(scorecard.get("ok")) and all_runs_ok and not all_errors,
         "read_only": True,
         "cumulative": scorecard.get("cumulative", {}),
         "runs_count": len(per_run),
@@ -267,7 +283,7 @@ def inspect_archived_trap_pack(repo_root: Path | None = None) -> dict[str, Any]:
         "blind_run_1_near_miss": blind_near_miss,
         "latest_run": latest,
         "latest_category_matrix": latest_category_matrix,
-        "errors": list(scorecard.get("errors") or []),
+        "errors": all_errors,
     }
 
 

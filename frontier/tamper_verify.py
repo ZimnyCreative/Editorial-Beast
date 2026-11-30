@@ -629,7 +629,7 @@ def _discover_and_verify(target: Path) -> list[dict[str, Any]]:
         fset = set(filenames)
         if "receipt.json" in fset or "KILLED_RECEIPT.json" in fset:
             packet_dirs.append(cur)
-        if "positions.jsonl" in fset or "revisions.jsonl" in fset:
+        if fset & {"positions.jsonl", "revisions.jsonl", "mind_map.json", "mind_map.md"}:
             memory_dirs.append(cur)
         for fname in filenames:
             fp = cur / fname

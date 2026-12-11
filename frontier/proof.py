@@ -190,7 +190,10 @@ def _is_loopback_host(host: object) -> bool:
             return False
     if not isinstance(host, str):
         return False
-    cleaned = host.strip().strip("[]").lower()
+    # No whitespace/NUL tolerance and only a balanced bracket pair: padded or malformed hosts fail closed.
+    cleaned = host.lower()
+    if cleaned.startswith("[") and cleaned.endswith("]"):
+        cleaned = cleaned[1:-1]
     if cleaned in {"localhost", "127.0.0.1", "::1"}:
         return True
     try:

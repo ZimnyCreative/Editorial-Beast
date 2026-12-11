@@ -279,7 +279,7 @@ def verify_reconcile_decision(
 
 def _parse_utc_instant(value: str) -> datetime:
     """Parse an ISO-8601 date or timestamp at full precision; a value without an offset is read as UTC."""
-    parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    parsed = datetime.fromisoformat(re.sub(r"[zZ]$", "+00:00", value.strip()))
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed.astimezone(timezone.utc)
@@ -306,7 +306,11 @@ def _extract_precise_published_at(text: str) -> str | None:
                 return format_utc(datetime.fromisoformat(stamp.group(0).replace("Z", "+00:00")))
             except (ValueError, OverflowError):
                 continue
-    return extract_published_at(text)
+    try:
+        return extract_published_at(text)
+    except (ValueError, OverflowError):
+        # An out-of-range header date (e.g. year 9999 with a negative offset) is undated, not a crash.
+        return None
 
 
 def classify_then_vs_now(published_at: str | None, as_of_utc: str | None) -> str:

@@ -15,13 +15,14 @@ Security invariant (``Sol #08/#44``):
 from __future__ import annotations
 
 import json
+import math
 import urllib.parse
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from frontier import __version__
 from frontier._files import atomic_write
-from frontier.safety.audit import redact_secrets
+from frontier.safety.audit import REDACTED, is_sensitive_key, redact_secrets
 
 SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
 SARIF_VERSION = "2.1.0"
@@ -169,6 +170,8 @@ def _safe_coverage_summary(value: object) -> dict[str, bool | int | float] | Non
         return None
     out: dict[str, bool | int | float] = {}
     for k, v in value.items():
+        if isinstance(v, float) and not math.isfinite(v):
+            continue  # NaN/Infinity are not valid JSON
         if isinstance(v, (bool, int, float)):
             out[str(k)] = v
     return out or None
@@ -207,7 +210,10 @@ def _redact_obj_secrets(value: Any) -> Any:
     if isinstance(value, str):
         return redact_secrets(value)
     if isinstance(value, dict):
-        return {str(k): _redact_obj_secrets(v) for k, v in value.items()}
+        return {
+            str(k): REDACTED if is_sensitive_key(str(k)) else _redact_obj_secrets(v)
+            for k, v in value.items()
+        }
     if isinstance(value, list):
         return [_redact_obj_secrets(v) for v in value]
     if isinstance(value, tuple):
@@ -604,7 +610,7 @@ def build_recheck_sarif(
 
 def serialize_sarif(sarif_doc: dict[str, Any]) -> str:
     """Serialize a SARIF 2.1.0 dictionary to formatted UTF-8 JSON."""
-    return json.dumps(sarif_doc, ensure_ascii=False, indent=2) + "\n"
+    return json.dumps(sarif_doc, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
 
 
 def write_sarif(path: Path, sarif_doc: dict[str, Any]) -> None:

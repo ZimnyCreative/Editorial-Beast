@@ -934,7 +934,8 @@ _ACCOUNTING_BODY_RE = re.compile(
     r"thousand|million|billion|trillion|"
     r"kWh|MWh|GWh|TWh|mWh|Wh|kW|MW|GW|TW|mW|W|"
     r"kilowatt[- ]hours?|megawatt[- ]hours?|gigawatt[- ]hours?|terawatt[- ]hours?|milliwatt[- ]hours?|watt[- ]hours?|"
-    r"kilowatts?|megawatts?|gigawatts?|terawatts?|milliwatts?|watts?)|[kKMBTm]))?$"
+    r"kilowatts?|megawatts?|gigawatts?|terawatts?|milliwatts?|watts?)|[kKMBTm]))?$",
+    re.ASCII,  # \d must not match non-ASCII digits and (?i) must not match e.g. the Kelvin sign as "k"
 )
 
 _PAREN_SPAN_RE = re.compile(r"\([^()\r\n]{1,64}\)")
@@ -1156,6 +1157,8 @@ def parse_accounting_decimal(
             raise ValueError(f"{field}: must be a finite number of reasonable magnitude")
         return value, "count"
     if isinstance(value, int):
+        if value and abs(value) >= 10**41:
+            raise ValueError(f"{field}: must be a finite number of reasonable magnitude")
         return Decimal(value), "count"
     if not isinstance(value, str):
         raise ValueError(f"{field}: unsupported numeric type {type(value).__name__}")
@@ -1204,6 +1207,8 @@ def parse_accounting_decimal(
     suffix_low = " ".join(suffix_raw.split()).casefold()
 
     with _decimal_ctx():
+        if re.search(r"[,_]{2}", match.group("num")):
+            raise ValueError(f"{field}: malformed digit grouping in {value!r}")
         num_clean = match.group("num").replace(",", "").replace("_", "")
         try:
             base = Decimal(num_clean)
@@ -1866,6 +1871,23 @@ _SAFE_TABLE_UNIT_SUFFIXES_LOWER: frozenset[str] = frozenset(
 )
 
 
+class _SpanSet:
+    """Interval set with O(span) overlap tests (replaces a quadratic scan over all earlier spans)."""
+
+    def __init__(self, length: int) -> None:
+        self._covered = bytearray(length + 1)
+        self._starts = bytearray(length + 1)
+
+    def overlaps(self, span: tuple[int, int]) -> bool:
+        start, end = span
+        return bool(self._covered[start]) or self._starts.find(1, start, max(end, start)) != -1
+
+    def add(self, span: tuple[int, int]) -> None:
+        start, end = span
+        self._starts[start] = 1
+        self._covered[start:end] = b"\x01" * (end - start)
+
+
 def lint_unicode_numeric_hazards(draft_text: str) -> list[ArithmeticFinding]:
     """Detect unverifiable Unicode superscripts, vulgar fractions, and fused footnote markers on numbers."""
     findings: list[ArithmeticFinding] = []
@@ -1888,7 +1910,7 @@ def lint_unicode_numeric_hazards(draft_text: str) -> list[ArithmeticFinding]:
             continue
 
         excerpt = stripped[:_EXCERPT_CHARS]
-        seen_spans: set[tuple[int, int]] = set()
+        seen_spans = _SpanSet(len(raw_line))
 
         for match in _UNICODE_SUPERSCRIPT_NUM_RE.finditer(raw_line):
             span = match.span()
@@ -1910,7 +1932,7 @@ def lint_unicode_numeric_hazards(draft_text: str) -> list[ArithmeticFinding]:
 
         for match in _UNICODE_VULGAR_FRACTION_RE.finditer(raw_line):
             span = match.span()
-            if any(s[0] <= span[0] < s[1] or span[0] <= s[0] < span[1] for s in seen_spans):
+            if seen_spans.overlaps(span):
                 continue
             seen_spans.add(span)
             tok = match.group(0)
@@ -1929,7 +1951,7 @@ def lint_unicode_numeric_hazards(draft_text: str) -> list[ArithmeticFinding]:
 
         for match in _UNICODE_FOOTNOTE_SYMBOL_RE.finditer(raw_line):
             span = match.span()
-            if any(s[0] <= span[0] < s[1] or span[0] <= s[0] < span[1] for s in seen_spans):
+            if seen_spans.overlaps(span):
                 continue
             seen_spans.add(span)
             tok = match.group(0)
@@ -1949,7 +1971,7 @@ def lint_unicode_numeric_hazards(draft_text: str) -> list[ArithmeticFinding]:
 
         for match in _CURRENCY_FOOTNOTE_LETTER_RE.finditer(raw_line):
             span = match.span("tok")
-            if any(s[0] <= span[0] < s[1] or span[0] <= s[0] < span[1] for s in seen_spans):
+            if seen_spans.overlaps(span):
                 continue
             suf = match.group("suf")
             if suf in _SAFE_CURRENCY_SUFFIXES_EXACT or suf.casefold() in _SAFE_CURRENCY_SUFFIXES_LOWER:
@@ -1973,7 +1995,7 @@ def lint_unicode_numeric_hazards(draft_text: str) -> list[ArithmeticFinding]:
 
         for match in _TABLE_FOOTNOTE_LETTER_RE.finditer(raw_line):
             span = match.span("tok")
-            if any(s[0] <= span[0] < s[1] or span[0] <= s[0] < span[1] for s in seen_spans):
+            if seen_spans.overlaps(span):
                 continue
             tok = match.group("tok")
             suf = match.group("suf")

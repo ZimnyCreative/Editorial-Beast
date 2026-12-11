@@ -698,7 +698,8 @@ def verify_packet(output: Path, *, audit_path: Path | None = None) -> None:
     rec_gather = receipt.get("research_gather")
     if ev_gather is not None:
         if (
-            not isinstance(rec_gather, dict)
+            not isinstance(ev_gather, dict)
+            or not isinstance(rec_gather, dict)
             or rec_gather.get("receipt_sha256") != ev_gather.get("receipt_sha256")
             or rec_gather.get("manifest_sha256") != ev_gather.get("manifest_sha256")
         ):

@@ -17,6 +17,11 @@ def _tokens(text: str) -> set[str]:
     return {tok for tok in _TOKEN.findall(text.casefold()) if tok not in _STOPWORDS}
 
 
+def _clip(text: str, limit: int = 160) -> str:
+    # Goal descriptions may be 400 chars; two of them would overflow the 1200-char reason cap.
+    return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
+
+
 def build_personal_verdict(
     profile: ReaderProfile,
     analysis: AnalysisPacket,
@@ -73,6 +78,8 @@ def synthesize_personal_verdict(
     cap = EVIDENCE_CONFIDENCE_CAPS[analysis.strongest_evidence_grade]
 
     if relevance_override is not None:
+        if not isinstance(relevance_override, str):
+            raise ValueError(f"relevance_override must be one of {sorted(VERDICT_RATINGS)}")
         rating = relevance_override.strip().casefold()
         if rating not in VERDICT_RATINGS:
             raise ValueError(f"relevance_override must be one of {sorted(VERDICT_RATINGS)}")
@@ -86,7 +93,7 @@ def synthesize_personal_verdict(
     raw_conf = 0.84 if rating == "worth your attention" else (0.76 if rating == "hype" else 0.72)
     confidence = round(min(cap, raw_conf), 2)
 
-    goal_clauses = "; ".join(f"{goal.id} ({goal.description})" for goal in matched_goals)
+    goal_clauses = "; ".join(f"{goal.id} ({_clip(goal.description)})" for goal in matched_goals)
     if rating == "worth your attention":
         reason = (
             f"Directly relevant to {goal_clauses}: {analysis.strongest_evidence_grade} multi-origin "

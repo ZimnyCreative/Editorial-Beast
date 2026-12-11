@@ -1407,7 +1407,7 @@ def _git_show_bytes(repo: Path, rev: str, rel_file: str) -> bytes:
     object_spec = f"{rev}:{rel_file}"
     try:
         proc = subprocess.run(
-            ["git", "-C", str(repo), "show", object_spec],
+            ["git", "-C", str(repo), "cat-file", "blob", object_spec],
             capture_output=True,
             check=False,
             shell=False,
@@ -1419,9 +1419,9 @@ def _git_show_bytes(repo: Path, rev: str, rel_file: str) -> bytes:
     if proc.returncode != 0:
         stderr = (proc.stderr or b"").decode("utf-8", errors="replace")
         reason = redact_secrets(" ".join(stderr.split()))[:300]
+        if "bad file" in reason:
+            raise ValueError(f"{object_spec} is a directory, not a file")
         raise ValueError(f"git show failed for {object_spec}: {reason or f'exit {proc.returncode}'}")
-    if proc.stdout.startswith(f"tree {object_spec}\n".encode("utf-8")):
-        raise ValueError(f"{object_spec} is a directory, not a file")
     try:
         proc.stdout.decode("utf-8")
     except UnicodeDecodeError:

@@ -84,7 +84,7 @@ def _mock_prior_review(quotes, prompt, source_pattern):
         if match[1] == "editorial_memory":
             try:
                 parsed = strict_json(html.unescape(match[2]).strip())
-                if isinstance(parsed, list) and parsed:
+                if isinstance(parsed, list) and parsed and isinstance(parsed[0], dict):
                     mem_items = parsed
             except ValueError:
                 pass

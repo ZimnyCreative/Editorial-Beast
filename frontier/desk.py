@@ -1,6 +1,7 @@
 """Unattended Frontier Desk runner: daily topics.txt + profile.json -> sandbox site/."""
 
 import hashlib
+import math
 import re
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -150,6 +151,13 @@ class FrontierDeskRunner:
         run_id = desk_run_id or f"desk-{uuid4().hex[:12]}"
         if not _RUN_ID.fullmatch(run_id):
             raise ValueError("Invalid desk_run_id")
+        if topic_cap_usd is not None and (
+            isinstance(topic_cap_usd, bool)
+            or not isinstance(topic_cap_usd, (int, float))
+            or not math.isfinite(topic_cap_usd)
+            or topic_cap_usd <= 0
+        ):
+            raise ValueError("topic_cap_usd must be a positive finite number")
 
         resolved_profile = cfg.workspace_path(profile_path)
         profile = load_reader_profile(resolved_profile)
@@ -222,7 +230,7 @@ class FrontierDeskRunner:
                 budget = BudgetController(
                     cfg.state_dir,
                     topic_run_id,
-                    min(cfg.max_run_cost_usd, topic_cap_usd or caps.per_topic_cap_usd),
+                    min(cfg.max_run_cost_usd, caps.per_topic_cap_usd if topic_cap_usd is None else topic_cap_usd),
                     cfg.max_total_cost_usd,
                     cfg.max_run_tokens,
                     cfg.max_llm_calls,
@@ -404,3 +412,11 @@ class FrontierDeskRunner:
                 total_cost_usd=round(total_cost, 6),
                 topics=tuple(results),
             )
+        except Exception as error:
+            # An unexpected failure must not leave the monitor reporting RUNNING or the audit chain unexplained.
+            try:
+                audit.append("desk_queue", "desk_failed", "desk", {"reason": type(error).__name__})
+                monitor.update(status="FAILED")
+            except Exception:
+                pass
+            raise

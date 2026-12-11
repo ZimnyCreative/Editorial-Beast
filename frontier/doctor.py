@@ -13,9 +13,12 @@ from frontier.safety.offline import OfflineNetworkBlockedError
 
 
 def _probe_loopback(url: str, timeout: float = 0.25) -> dict:
-    parsed = urlsplit(url)
-    host = parsed.hostname or "127.0.0.1"
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        parsed = urlsplit(url)
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    except ValueError:
+        return {"url": url, "reachable": False, "note": "Invalid URL; probe skipped"}
     if host not in {"127.0.0.1", "localhost", "::1"}:
         return {"url": url, "reachable": False, "note": "Non-loopback probe skipped"}
     try:
@@ -29,11 +32,11 @@ def _probe_loopback(url: str, timeout: float = 0.25) -> dict:
 
 def _secret_file_present(env_var: str, default_path: str) -> bool:
     raw = os.environ.get(env_var, "").strip()
-    if raw:
-        candidate = Path(raw).expanduser()
+    try:
+        candidate = Path(raw or default_path).expanduser()
         return candidate.is_file() and candidate.stat().st_size > 0
-    default_candidate = Path(default_path).expanduser()
-    return default_candidate.is_file() and default_candidate.stat().st_size > 0
+    except (OSError, RuntimeError):
+        return False
 
 
 def run_doctor(repo_root: Path | None = None) -> dict:
@@ -43,9 +46,9 @@ def run_doctor(repo_root: Path | None = None) -> dict:
     replay_path = root / "examples" / "replays" / "flagship_editorial_replay.jsonl"
     replay_ok = replay_path.is_file() and replay_path.stat().st_size > 0
 
-    ollama_url = os.environ.get("OLLAMA_API_BASE", "http://127.0.0.1:11434")
-    llama_url = os.environ.get("OPENAI_API_BASE", "http://127.0.0.1:8080")
-    searxng_url = os.environ.get("SEARXNG_URL", "http://127.0.0.1:8888")
+    ollama_url = os.environ.get("OLLAMA_API_BASE", "").strip() or "http://127.0.0.1:11434"
+    llama_url = os.environ.get("OPENAI_API_BASE", "").strip() or "http://127.0.0.1:8080"
+    searxng_url = os.environ.get("SEARXNG_URL", "").strip() or "http://127.0.0.1:8888"
 
     gemini_present = bool(os.environ.get("GEMINI_API_KEY", "").strip()) or _secret_file_present(
         "GEMINI_API_KEY_FILE", "~/.config/frontier/gemini_api_key",

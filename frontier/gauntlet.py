@@ -6,6 +6,7 @@ import argparse
 import contextlib
 import hashlib
 import json
+import math
 import os
 import re
 import stat
@@ -1400,7 +1401,11 @@ def _run_gauntlet_pinned(root: Path) -> dict:
 
     # 2. Declarative $0.00 eval suite
     ev = run_eval_suite(repo_root=root)
-    total_cost += float(ev.get("total_cost_usd", 0.0))
+    try:
+        _ev_cost = float(ev.get("total_cost_usd") or 0.0)
+    except (TypeError, ValueError):
+        _ev_cost = 0.0
+    total_cost += _ev_cost if math.isfinite(_ev_cost) else 0.0
     steps["eval"] = {
         "ok": bool(ev["ok"]),
         "passed": ev["passed"],

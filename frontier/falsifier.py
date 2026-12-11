@@ -1406,12 +1406,18 @@ def _sweep_grid(
         if withhold is True:
             trial = {}
         elif withhold:
-            for key in withhold:
+            # A bare string is one metric id, not a sequence of single-character ids.
+            for key in (withhold,) if isinstance(withhold, str) else withhold:
                 trial.pop(key, None)
         for key, changes in (scenario.get("overrides") or {}).items():
             for target in list(trial) if key == "*" else [key]:
-                trial[target] = replace(trial[target], **changes)
-        at = scenario.get("now_utc", now)
+                # Evidence that is absent (never supplied, or withheld) has nothing to override.
+                if target in trial:
+                    trial[target] = replace(trial[target], **changes)
+        # An explicit ``None`` means "no scenario-specific instant", never the wall clock.
+        at = scenario.get("now_utc")
+        if at is None:
+            at = now
         result = evaluate_falsifier(spec, trial or None, now_utc=at)
         outcomes.append(
             {

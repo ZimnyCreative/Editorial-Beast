@@ -98,6 +98,8 @@ def _snapshot_tree_hashes(target: Path) -> dict[str, str]:
             dp = root_p / dname
             if dp.is_symlink():
                 raise ValueError(f"Symlink directory forbidden inside target: {dp.relative_to(target)}")
+            # Record directories too so an added/removed (even empty) directory counts as a source change.
+            inventory[dp.relative_to(target).as_posix() + "/"] = "dir"
         for fname in filenames:
             fp = root_p / fname
             fst = os.lstat(fp)
@@ -109,7 +111,7 @@ def _snapshot_tree_hashes(target: Path) -> dict[str, str]:
 
 
 def _is_claims_lock_file(path: Path, data: Any) -> bool:
-    if path.name.endswith(".claims.lock"):
+    if path.name.lower().endswith(".claims.lock"):
         return True
     return isinstance(data, dict) and "lock_seal_sha256" in data and "claims" in data
 
@@ -726,13 +728,13 @@ def _discover_and_verify(target: Path) -> list[dict[str, Any]]:
     checks: list[dict[str, Any]] = []
     if stat.S_ISREG(st.st_mode):
         name = target.name
-        if name.endswith(".jsonl"):
+        if name.lower().endswith(".jsonl"):
             kind = _classify_jsonl(target)
             if kind == "other":
                 kind = "audit"
             checks.append(_verify_jsonl_chain_file(target, kind))
             return checks
-        if name.endswith(".claims.lock"):
+        if name.lower().endswith(".claims.lock"):
             checks.append(_verify_claims_lock_file(target))
             return checks
         try:
@@ -816,8 +818,8 @@ def _discover_and_verify(target: Path) -> list[dict[str, Any]]:
             if fp.is_symlink():
                 raise ValueError(f"Symlink forbidden inside target: {fp.relative_to(target)}")
             fname_low = fname.lower()
-            if fname.endswith(".jsonl.head"):
-                base_jsonl = fname.removesuffix(".head")
+            if fname_low.endswith(".jsonl.head"):
+                base_jsonl = fname[: -len(".head")]
                 if base_jsonl not in fset:
                     orphan_head_checks.append({
                         "kind": "audit_chain",
@@ -828,13 +830,13 @@ def _discover_and_verify(target: Path) -> list[dict[str, Any]]:
                         "errors": [f"Orphan checkpoint {fname} missing its audit log {base_jsonl}"],
                     })
                 continue
-            if fname.endswith(".claims.lock"):
+            if fname_low.endswith(".claims.lock"):
                 claims_locks.append(fp)
-            elif fname.endswith(".jsonl"):
+            elif fname_low.endswith(".jsonl"):
                 ckind = _classify_jsonl(fp)
                 if ckind in {"audit", "lessons", "monitor_log"}:
                     jsonl_chains.append((fp, ckind))
-            elif fname.endswith(".json") and fname not in {
+            elif fname_low.endswith(".json") and fname not in {
                 "receipt.json", "KILLED_RECEIPT.json", "evidence_packet.json",
                 "GATHER_RECEIPT.json", "VERIFY.json", "redline_report.json",
                 "claim_diff.json", "mind_map.json", "bet_falsifier.json",
@@ -1022,7 +1024,7 @@ def _clone_target(target: Path, clone_parent: Path) -> Path:
         atomic_write(dest, _read_bounded(target))
         # Copy companion .head file if cloning a single .jsonl audit file.
         head_src = target.with_name(target.name + ".head")
-        if target.name.endswith(".jsonl") and head_src.is_file() and not head_src.is_symlink():
+        if target.name.lower().endswith(".jsonl") and head_src.is_file() and not head_src.is_symlink():
             atomic_write(dest.with_name(dest.name + ".head"), _read_bounded(head_src))
         return dest
     shutil.copytree(target, dest, symlinks=False)

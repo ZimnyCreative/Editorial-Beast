@@ -276,12 +276,14 @@ def _dispatch_lazy_subcommand(command: str, sub_argv: list[str]) -> int:
     if not callable(entry):
         raise RuntimeError(f"Lazy subcommand module '{module_name}' does not export '{func_name}'")
     try:
-        return int(entry(sub_argv))
+        result = entry(sub_argv)
+        return 0 if result is None else int(result)
     except SystemExit as exc:
         if exc.code is None:
             return 0
         if isinstance(exc.code, int):
             return exc.code
+        print(f"frontier: {_safe_text(exc.code)}", file=sys.stderr)
         return 1
 
 
@@ -799,7 +801,7 @@ def _has_live_llm_credentials(env_values: dict[str, str]) -> bool:
     try:
         candidate = Path(key_file).expanduser()
         return candidate.is_file() and candidate.stat().st_size > 0
-    except OSError:
+    except (OSError, RuntimeError, ValueError):
         return False
 
 

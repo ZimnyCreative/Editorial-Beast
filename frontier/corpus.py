@@ -314,6 +314,17 @@ def _paragraphs(lines, markdown):
         yield paragraph
 
 
+def _decode_json_string(token: str) -> str:
+    """Decode a JSON string token; malformed escapes or raw control characters fall back to the inner text."""
+    try:
+        return json.loads(token)
+    except ValueError:
+        try:
+            return json.loads(token, strict=False)
+        except ValueError:
+            return token[1:-1]
+
+
 def _structured_paragraphs(raw, clean, extension):
     if extension in {".csv", ".tsv"}:
         ensure_bounded_csv_limit()
@@ -338,7 +349,7 @@ def _structured_paragraphs(raw, clean, extension):
     else:
         for number, line in enumerate(raw.splitlines(), 1):
             if extension in {".json", ".jsonl", ".ndjson"}:
-                fragments = [json.loads(match[0]) for match in _JSON_STRING.finditer(line)
+                fragments = [_decode_json_string(match[0]) for match in _JSON_STRING.finditer(line)
                              if not line[match.end():].lstrip().startswith(":")]
             elif extension == ".xml":
                 fragments = re.split(r"<[^>]+>", line)

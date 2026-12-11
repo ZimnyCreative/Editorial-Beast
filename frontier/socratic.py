@@ -283,7 +283,10 @@ def run_socratic_seminar(
     verify_packet(resolved_packet)
 
     with read_file(resolved_packet / "evidence_packet.json") as fh:
-        evidence_packet = strict_json(fh.read())
+        try:
+            evidence_packet = strict_json(fh.read())
+        except RecursionError:
+            raise ValueError("Invalid evidence_packet.json") from None
     if not isinstance(evidence_packet, dict):
         raise ValueError("Invalid evidence_packet.json")
     quote_index = _extract_quote_index(evidence_packet)

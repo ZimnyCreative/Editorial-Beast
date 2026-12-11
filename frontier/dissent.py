@@ -396,7 +396,11 @@ def _extract_majority_summary(
 
     explicit_voice = (
         receipt.get("voice")
-        or (evidence_packet.get("assignment_brief") or {}).get("suggested_voice")
+        or (
+            evidence_packet.get("assignment_brief")
+            if isinstance(evidence_packet.get("assignment_brief"), dict)
+            else {}
+        ).get("suggested_voice")
     )
     if isinstance(explicit_voice, str) and explicit_voice.strip().casefold() in {
         "frontier", "polemicist", "explainer", "critic",
@@ -580,7 +584,7 @@ def verify_dissent_packet(dissent_dir: Path, *, audit_path: Path | None = None) 
         raise ValueError("Invalid majority_voice in dissent receipt")
     if receipt["dissent_voice"] not in DISSENT_VOICES:
         raise ValueError("Invalid dissent_voice in dissent receipt")
-    if type(receipt["cost_usd"]) not in {int, float} or isinstance(receipt["cost_usd"], bool) or not math.isfinite(float(receipt["cost_usd"])):
+    if type(receipt["cost_usd"]) not in {int, float} or isinstance(receipt["cost_usd"], bool) or not math.isfinite(float(receipt["cost_usd"])) or receipt["cost_usd"] < 0:
         raise ValueError("Invalid cost_usd in dissent receipt")
     if type(receipt["voice_score"]) is not int or not 0 <= receipt["voice_score"] <= 50:
         raise ValueError("Invalid voice_score in dissent receipt")

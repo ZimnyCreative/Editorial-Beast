@@ -30,11 +30,19 @@ def validate_iso_date(value: str | None, name: str = "date") -> str | None:
 
 
 def _normalize_url(url: str) -> str:
-    parsed = urlsplit(url.strip())
+    cleaned = url.strip()
+    if "://" not in cleaned and not cleaned.startswith("//"):
+        # Scheme-less URLs otherwise parse with no hostname, skipping host/www normalization.
+        cleaned = "//" + cleaned
+    try:
+        parsed = urlsplit(cleaned)
+    except ValueError:
+        return cleaned.casefold()
     host = (parsed.hostname or "").rstrip(".").casefold().removeprefix("www.")
     path = re.sub(r"/{2,}", "/", parsed.path or "/").rstrip("/") or "/"
+    pairs = parse_qsl(parsed.query, keep_blank_values=False, max_num_fields=64)
     kept_query = [
-        (k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=False, max_num_fields=64)
+        (k, v) for k, v in pairs
         if not k.casefold().startswith("utm_") and k.casefold() not in _TRACKING_PARAMS
     ]
     kept_query.sort()

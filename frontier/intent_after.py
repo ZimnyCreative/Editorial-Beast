@@ -62,6 +62,9 @@ def evaluate_intent_after(
     else:
         score, rationale = _deterministic_rubric(plan, profile, title, deck, body, verdict)
 
+    if isinstance(score, bool) or not isinstance(score, (int, float)) or score != int(score):
+        raise ValueError("INTENT-AFTER scorer must return an integer score")
+    score = int(score)
     kill_reason = None
     if score < 3 and revision_count >= 1:
         kill_reason = (

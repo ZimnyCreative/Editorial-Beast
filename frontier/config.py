@@ -50,7 +50,7 @@ def _dotenv(path: Path) -> dict[str, str]:
         raw = source.read(64 * 1024 + 1)
     if len(raw) > 64 * 1024:
         raise ValueError("Dotenv file exceeds 64 KiB")
-    for line_number, line in enumerate(raw.decode("utf-8").splitlines(), 1):
+    for line_number, line in enumerate(raw.decode("utf-8-sig").splitlines(), 1):
         line = line.strip()
         if not line or line.startswith("#"):
             continue
@@ -285,7 +285,7 @@ class FrontierConfig:
         def get(name, default=""):
             return os.environ.get(name, values.get(name, default))
 
-        kind = backend if backend is not None else get("FRONTIER_BACKEND", "mock")
+        kind = (backend or "").strip() or (get("FRONTIER_BACKEND", "mock") or "").strip() or "mock"
         search_backend = overrides.get("search_backend") or get("FRONTIER_SEARCH_BACKEND", "local")
         key = ""
         if kind == "gemini-api" or search_backend == "google-grounding":

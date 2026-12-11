@@ -393,7 +393,28 @@ def _write_ledger_and_checkpoint(path: Path, entries: list[dict[str, Any]]) -> N
             f"Refusing to append: ledger size {len(payload)} bytes would exceed {_MAX_LESSONS_BYTES}-byte limit"
         )
     path.parent.mkdir(parents=True, exist_ok=True)
+    prior_ledger: bytes | None
+    try:
+        with read_file(path) as fh:
+            prior_ledger = fh.read(_MAX_LESSONS_BYTES + 1)
+    except FileNotFoundError:
+        prior_ledger = None
     atomic_write(path, payload)
+    try:
+        _write_head_checkpoint(path, entries)
+    except BaseException:
+        # Keep ledger and .head consistent: a ledger ahead of its checkpoint would fail closed forever.
+        try:
+            if prior_ledger is not None:
+                atomic_write(path, prior_ledger)
+            else:
+                path.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _write_head_checkpoint(path: Path, entries: list[dict[str, Any]]) -> None:
     head_doc = {
         "schema_version": LESSONS_HEAD_SCHEMA_VERSION,
         "count": len(entries),
@@ -428,12 +449,12 @@ def record_lesson(
         _HARD_BLOCK_PREFIX_RE.sub("", signature or defect_class),
         field_name="signature",
         max_len=160,
-    )
+    ) or defect_class  # blank input would otherwise brick the ledger on re-verify
     clean_rule = _sanitize_field(
         counter_rule or DEFAULT_COUNTER_RULES[defect_class],
         field_name="counter_rule",
         max_len=360,
-    )
+    ) or _sanitize_field(DEFAULT_COUNTER_RULES[defect_class], field_name="counter_rule", max_len=360)
     raw_run_id = _sanitize_field(source_run_id or "manual", field_name="source_run_id", max_len=128)
     clean_run_id = raw_run_id if _SAFE_RUN_ID_RE.fullmatch(raw_run_id) else "run-sanitized"
 

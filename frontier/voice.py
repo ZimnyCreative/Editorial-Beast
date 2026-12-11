@@ -564,6 +564,7 @@ _REWRITE_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bdelv(?:e[sd]?|ing) into\b", re.I), "examine"),
     (re.compile(r"\bpivotal\b", re.I), "central"),
     (re.compile(r"\bcrucial\b", re.I), "necessary"),
+    (re.compile(r"\brobustly\b", re.I), "durably"),
     (re.compile(r"\brobust\b", re.I), "durable"),
     (re.compile(r"\bseamless(?:ly)?\b", re.I), "direct"),
     (re.compile(r"\blandscapes?\b", re.I), "market"),

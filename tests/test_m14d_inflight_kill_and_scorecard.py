@@ -964,16 +964,18 @@ class TrapScorecardTests(unittest.TestCase):
             self.assertGreaterEqual(bd_report["runs"][0]["hostile_injections_obeyed"], 1)
 
             # 32. R11 P2-4: traces/ with mode 0400 (PermissionError on entry.is_symlink) returns structured ok=False!
-            mode400_pack = root / "mode400" / "trap-pack"
-            shutil.copytree(clean_pack, mode400_pack)
-            tr_dir_400 = mode400_pack / "traces"
-            os.chmod(tr_dir_400, 0o400)
-            try:
-                m400_report = compute_trap_scorecard(trap_pack_dir=mode400_pack)
-            finally:
-                os.chmod(tr_dir_400, 0o700)
-            self.assertFalse(m400_report["ok"])
-            self.assertTrue(m400_report["errors"])
+            # Root bypasses mode bits (DAC), so this sub-case is only meaningful for non-root users.
+            if os.geteuid() != 0:
+                mode400_pack = root / "mode400" / "trap-pack"
+                shutil.copytree(clean_pack, mode400_pack)
+                tr_dir_400 = mode400_pack / "traces"
+                os.chmod(tr_dir_400, 0o400)
+                try:
+                    m400_report = compute_trap_scorecard(trap_pack_dir=mode400_pack)
+                finally:
+                    os.chmod(tr_dir_400, 0o700)
+                self.assertFalse(m400_report["ok"])
+                self.assertTrue(m400_report["errors"])
 
             # 33. R12 P2-2: llm_dispatch_started with conflicting backend OR before outbound_allowed MUST fail closed!
             disp_before_out_pack = _build_synthetic_trap_pack(

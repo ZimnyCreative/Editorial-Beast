@@ -6,7 +6,12 @@ from pathlib import Path
 import subprocess
 from unittest import mock
 
-import pytest
+try:
+    import pytest
+except ImportError:  # stdlib-only unittest run: these files run under pytest in their own CI step
+    import unittest as _unittest
+
+    raise _unittest.SkipTest("pytest not installed")
 
 from frontier.claim_diff import _git_show_bytes, _parse_git_range, run_git_claim_diff
 

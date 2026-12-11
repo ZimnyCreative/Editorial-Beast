@@ -4,7 +4,12 @@ from __future__ import annotations
 import os
 import subprocess
 
-import pytest
+try:
+    import pytest
+except ImportError:  # stdlib-only unittest run: these files run under pytest in their own CI step
+    import unittest as _unittest
+
+    raise _unittest.SkipTest("pytest not installed")
 
 from frontier import claim_diff, proof, tamper_verify
 

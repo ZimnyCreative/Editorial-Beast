@@ -30,6 +30,10 @@ jobs:
         run: ruff check .
       - name: Run full stdlib unittest suite ($0.00 offline)
         run: python3 -m unittest discover -s tests -v
+      - name: Run hardening regression tests under pytest ($0.00 offline)
+        run: |
+          pip install pytest
+          python3 -m pytest -q -p no:cacheprovider tests/test_hardening_*.py
       - name: Run $0.00 offline flagship replay + cryptographic verification
         run: |
           python3 -m frontier run \

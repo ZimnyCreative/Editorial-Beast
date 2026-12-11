@@ -1,6 +1,11 @@
 import json
 
-import pytest
+try:
+    import pytest
+except ImportError:  # stdlib-only unittest run: these files run under pytest in their own CI step
+    import unittest as _unittest
+
+    raise _unittest.SkipTest("pytest not installed")
 
 from frontier import craft
 from frontier.contracts import load_reader_profile

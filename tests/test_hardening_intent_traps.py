@@ -1,4 +1,9 @@
-import pytest
+try:
+    import pytest
+except ImportError:  # stdlib-only unittest run: these files run under pytest in their own CI step
+    import unittest as _unittest
+
+    raise _unittest.SkipTest("pytest not installed")
 
 from frontier.contracts import ReaderGoal, ReaderProfile
 from frontier.intent_after import evaluate_intent_after

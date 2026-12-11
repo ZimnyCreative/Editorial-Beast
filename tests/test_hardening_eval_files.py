@@ -1,7 +1,12 @@
 import json
 from pathlib import Path
 
-import pytest
+try:
+    import pytest
+except ImportError:  # stdlib-only unittest run: these files run under pytest in their own CI step
+    import unittest as _unittest
+
+    raise _unittest.SkipTest("pytest not installed")
 
 from frontier import _brand_assets, craft, eval_runner
 from frontier._files import atomic_write, safe_component, strict_json

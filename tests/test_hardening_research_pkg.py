@@ -2,7 +2,12 @@
 
 from types import SimpleNamespace
 
-import pytest
+try:
+    import pytest
+except ImportError:  # stdlib-only unittest run: these files run under pytest in their own CI step
+    import unittest as _unittest
+
+    raise _unittest.SkipTest("pytest not installed")
 
 from frontier.research.airlock import AirlockViolation, normalize_as_of_rfc3339
 from frontier.research.drmax import DeepResearchBudgetError, DeepResearchFallback

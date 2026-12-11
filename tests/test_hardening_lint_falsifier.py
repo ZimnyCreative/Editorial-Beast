@@ -3,7 +3,12 @@
 import time
 from decimal import Decimal
 
-import pytest
+try:
+    import pytest
+except ImportError:  # stdlib-only unittest run: these files run under pytest in their own CI step
+    import unittest as _unittest
+
+    raise _unittest.SkipTest("pytest not installed")
 
 from frontier import falsifier as F
 from frontier import lint_arithmetic as L

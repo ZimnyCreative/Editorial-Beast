@@ -514,6 +514,11 @@ class LocalSearchBackend(SearchBackend):
         return hits
 
 
+def _result_items(value) -> list:
+    """Return provider results only when they are a list; null/dict/str payloads yield nothing."""
+    return value if isinstance(value, list) else []
+
+
 class SearXNGSearchBackend(SearchBackend):
     """Open-source $0.00 loopback SearXNG JSON search backend."""
 
@@ -624,7 +629,7 @@ class KeenablePublicSearchBackend(SearchBackend):
         data = self._post("/v1/search/public", payload)
         hits: list[SearchHit] = []
         hit_meta = {"time_machine_fallback": True} if clean_as_of else {}
-        for item in data.get("results", []):
+        for item in _result_items(data.get("results")):
             if not isinstance(item, dict):
                 continue
             hit = _sanitize_hit(
@@ -862,7 +867,7 @@ class KeenableSearchBackend(SearchBackend):
             hit_meta["time_machine_fallback"] = True
         if self.last_usage.get("credits_remaining") is not None:
             hit_meta["credits_remaining"] = self.last_usage["credits_remaining"]
-        for item in data.get("results", []):
+        for item in _result_items(data.get("results")):
             if not isinstance(item, dict):
                 continue
             hit = _sanitize_hit(
@@ -1017,10 +1022,12 @@ class KeenableSearchBackend(SearchBackend):
             if not isinstance(chunk, dict) or chunk.get("type") != "text":
                 continue
             try:
-                parsed = json.loads(chunk.get("text", "{}"))
-            except json.JSONDecodeError:
+                parsed = json.loads(chunk.get("text") if isinstance(chunk.get("text"), str) else "{}")
+            except (ValueError, RecursionError):
                 continue
-            for item in parsed.get("results", []):
+            if not isinstance(parsed, dict):
+                continue
+            for item in _result_items(parsed.get("results")):
                 if not isinstance(item, dict):
                     continue
                 hit = _sanitize_hit(
@@ -1134,7 +1141,7 @@ class TavilySearchBackend(SearchBackend):
             body["end_date"] = query.published_before
         data, cost = self._post_json("/search", body, estimated_cost_usd=est_cost)
         hits: list[SearchHit] = []
-        for item in data.get("results", []):
+        for item in _result_items(data.get("results")):
             if not isinstance(item, dict):
                 continue
             hit = _sanitize_hit(
@@ -1164,7 +1171,7 @@ class TavilySearchBackend(SearchBackend):
         est_cost = round(max(1, math.ceil(len(clean_urls) / 5)) * _TAVILY_CREDIT_USD, 6)
         data, cost = self._post_json("/extract", {"urls": clean_urls}, estimated_cost_usd=est_cost)
         docs: list[FetchedDocument] = []
-        for item in data.get("results", []):
+        for item in _result_items(data.get("results")):
             if not isinstance(item, dict):
                 continue
             returned_url = _sanitize_remote_url(str(item.get("url") or ""))

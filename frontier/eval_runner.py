@@ -64,8 +64,11 @@ def run_eval_suite(
                 audit_ok = verify_audit_log(outcome.trace_path).ok
                 packet_ok = False
                 if outcome.status == "COMPLETED":
-                    verify_packet(outcome.output_dir)
-                    packet_ok = True
+                    try:
+                        verify_packet(outcome.output_dir)
+                        packet_ok = True
+                    except Exception:  # a bad packet fails this case, not the whole suite
+                        packet_ok = False
                 passed = (
                     outcome.status == case.get("expected_status", "COMPLETED")
                     and outcome.voice_score >= int(case.get("min_voice_score", criteria.get("min_voice_score", 35)))

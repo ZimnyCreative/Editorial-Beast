@@ -1732,20 +1732,36 @@ class OpenAICompatibleBackend(LLMBackend):
             if kind == "error":
                 raise value
             latency_ms = round((time.monotonic() - started) * 1000, 3)
+            if not isinstance(value, dict):
+                raise ValueError(f"{self.backend} response is not a JSON object")
             choices = value.get("choices")
             if not isinstance(choices, list) or not choices:
                 raise ValueError(f"{self.backend} response missing choices")
             choice = choices[0]
+            if not isinstance(choice, dict):
+                raise ValueError(f"{self.backend} response has an invalid choice")
             message = choice.get("message") or {}
+            if not isinstance(message, dict):
+                raise ValueError(f"{self.backend} response has an invalid message")
             content = message.get("content")
             if not isinstance(content, str) or not content.strip():
                 raise ValueError(f"{self.backend} response missing message content")
             raw_finish = str(choice.get("finish_reason") or "stop").lower()
             finish = "MAX_TOKENS" if raw_finish == "length" else "STOP"
             usage_raw = value.get("usage") if isinstance(value.get("usage"), dict) else {}
-            prompt_tokens = int(usage_raw.get("prompt_tokens") or estimated_in)
-            output_tokens = int(usage_raw.get("completion_tokens") or max(1, len(content.split())))
-            total_tokens = int(usage_raw.get("total_tokens") or (prompt_tokens + output_tokens))
+            def _token_count(key: str, default: int) -> int:
+                raw = usage_raw.get(key)
+                if raw is None or isinstance(raw, bool):
+                    return default
+                try:
+                    parsed = int(raw)
+                except (TypeError, ValueError, OverflowError):
+                    return default
+                return parsed if parsed > 0 else default
+
+            prompt_tokens = _token_count("prompt_tokens", estimated_in)
+            output_tokens = _token_count("completion_tokens", max(1, len(content.split())))
+            total_tokens = _token_count("total_tokens", prompt_tokens + output_tokens)
             if total_tokens < prompt_tokens + output_tokens:
                 total_tokens = prompt_tokens + output_tokens
             usage = UsageRecord(

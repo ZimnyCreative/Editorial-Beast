@@ -18,6 +18,7 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from dataclasses import asdict, dataclass, field
+import datetime
 from decimal import Decimal, InvalidOperation
 from difflib import SequenceMatcher
 import functools
@@ -1047,11 +1048,16 @@ def detect_universal_negatives(
     """
     advisories: list[Finding] = []
     quote_strip = re.compile(r'“[^”]*”|"[^"]*"')
-    verified_zero_lines = {
-        int(c["line_no"])
-        for c in (locked_claims or [])
-        if isinstance(c, dict) and c.get("line_no") is not None and _is_verified_zero_claim(c)
-    }
+    verified_zero_lines: set[int] = set()
+    for c in locked_claims or []:
+        if not isinstance(c, dict) or c.get("line_no") is None or isinstance(c.get("line_no"), bool):
+            continue
+        try:
+            ln_val = int(c["line_no"])
+        except (TypeError, ValueError, OverflowError):
+            continue  # malformed/tampered lock row: never crash the advisory pass
+        if _is_verified_zero_claim(c):
+            verified_zero_lines.add(ln_val)
     for sent in sentences:
         author_text = quote_strip.sub(" ", sent.text)
         if _BOUNDED_ABSENCE_SCOPE_RE.search(author_text):
@@ -1142,8 +1148,11 @@ def detect_prose_craft_tells(sentences: list[DraftSentence]) -> list[Finding]:
 
 def lint_cross_essay_ngrams(docs: dict[str, str], *, n: int = 6) -> list[dict[str, Any]]:
     """Flag any repeated ``n``-word author phrase shared across >=2 essays outside headers/quotes/Sources."""
-    if n < 3:
-        raise ValueError("n must be >= 3")
+    if isinstance(n, bool) or not isinstance(n, int) or n < 3:
+        raise ValueError("n must be an integer >= 3")
+    for name, doc in docs.items():
+        if not isinstance(doc, str):
+            raise TypeError(f"docs[{name!r}] must be str, got {type(doc).__name__}")
     quote_strip = re.compile(r'“[^”]*”|"[^"]*"')
     ngram_sources: dict[tuple[str, ...], list[str]] = {}
     for name in sorted(docs.keys()):
@@ -1273,8 +1282,8 @@ def _ingest_receipts_safely(
                     continue
                 if exclude_ino is not None and _file_inode_id(sp) == exclude_ino:
                     continue
-            except OSError:
-                pass
+            except (OSError, ValueError, RuntimeError):
+                pass  # unresolvable path (NUL byte / symlink loop): fall through to hash-based exclusion
         if exclude_sha and src.sha256 == exclude_sha:
             continue
         if (exclude_norm_sha or exclude_shingles) and _is_near_copy_of_draft(
@@ -3027,6 +3036,15 @@ _CORPUS_PROSPECTIVE_SCHEDULE_RE = re.compile(
 )
 
 
+def _is_real_calendar_date(year: int, mon: int, day: int) -> bool:
+    """True only for dates that exist (rejects Feb 30, Apr 31, non-leap Feb 29)."""
+    try:
+        datetime.date(year, mon, day)
+    except ValueError:
+        return False
+    return True
+
+
 def _extract_calendar_dates(text: str) -> list[tuple[tuple[int, int, int], str]]:
     found: list[tuple[tuple[int, int, int], str]] = []
     seen: set[tuple[int, int, int]] = set()
@@ -3034,13 +3052,15 @@ def _extract_calendar_dates(text: str) -> list[tuple[tuple[int, int, int], str]]
         mon = _MONTH_NAME_TO_NUM.get(m.group("mon").casefold().rstrip("."))
         day = int(m.group("day"))
         year = int(m.group("year"))
-        if mon is not None and 1 <= day <= 31:
+        if mon is not None and _is_real_calendar_date(year, mon, day):
             key = (year, mon, day)
             if key not in seen:
                 seen.add(key)
                 found.append((key, m.group(0)))
     for m in _CALENDAR_DATE_ISO_RE.finditer(text):
         key = (int(m.group("year")), int(m.group("mon")), int(m.group("day")))
+        if not _is_real_calendar_date(*key):
+            continue
         if key not in seen:
             seen.add(key)
             found.append((key, m.group(0)))
@@ -3945,6 +3965,9 @@ def verify_claims_lock(lock_data: Any, *, expect_seal: str = "") -> tuple[bool, 
             continue
         if not all(isinstance(src.get(k), str) for k in _SOURCE_ROW_KEYS):
             errors.append(f"source[{idx}] fields must be strings")
+            continue
+        if src["source_id"] in sources_by_id:
+            errors.append(f"source[{idx}] duplicate source_id {src['source_id']!r}")
             continue
         sources_by_id[src["source_id"]] = src
 

@@ -645,6 +645,20 @@ def _inspect_remote_hit(
     return (f"WEB-{idx:02d}", clean_url, sanitized_body), None
 
 
+def _safe_int(value: object, default: int = 0) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    if isinstance(value, float) and not math.isfinite(value):
+        return default
+    return int(value)
+
+
+def _safe_float(value: object, default: float = 0.0) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return default
+    return float(value)
+
+
 def _validate_threshold(name: str, value: float) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         raise ValueError(f"{name} must be a finite number in (0, 1]")
@@ -711,7 +725,10 @@ def _inspect_monitor_diff_doc(
     summary = str(diff.get("summary") or "").strip()
     if summary:
         parts.append(summary)
-    for item in diff.get("added") or ():
+    added = diff.get("added")
+    if not isinstance(added, (list, tuple)):
+        added = ()  # a bare string would otherwise be iterated character by character
+    for item in added:
         if isinstance(item, str) and item.strip():
             parts.append(f"Added: {item.strip()}")
     body = "\n".join(parts).strip()
@@ -825,9 +842,9 @@ def run_check_falsifiers(
                 "status": diff.get("status", ""),
                 "changed": bool(diff.get("changed")),
                 "version": diff.get("version"),
-                "quarantined_count": int(diff.get("quarantined_count", 0)),
+                "quarantined_count": _safe_int(diff.get("quarantined_count")),
                 "content_sha256": diff.get("content_sha256", ""),
-                "cost_usd": float(diff.get("cost_usd", 0.0)),
+                "cost_usd": _safe_float(diff.get("cost_usd")),
                 "taint": diff.get("taint", "external_web_untrusted"),
             }
             mon_doc, mon_q = _inspect_monitor_diff_doc(clean_monitor_id, diff, extra_secrets=extra_secrets)

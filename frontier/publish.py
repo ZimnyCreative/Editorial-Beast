@@ -219,7 +219,9 @@ def _render_masthead_brand_html(
 
 
 def slugify_topic(topic: str, index: int = 1) -> str:
-    base = _SLUG_CLEAN.sub("-", topic.casefold()).strip("-")[:48]
+    if index < 0:
+        raise ValueError("index must be non-negative")
+    base = _SLUG_CLEAN.sub("-", topic.casefold()).strip("-")[:48].strip("-")
     return safe_component(f"{index:02d}-{base or 'article'}")
 
 
@@ -253,10 +255,16 @@ def _format_freshness_display_badge(freshness: dict | None) -> str:
     if not freshness or not isinstance(freshness.get("summary"), dict):
         return ""
     s = freshness["summary"]
-    current = int(s.get("current", 0) or 0)
-    stale = int(s.get("stale", 0) or 0)
-    missing_total = int(s.get("missing", 0) or 0)
-    unverifiable = int(s.get("unverifiable", 0) or 0)
+    def _count(key: str) -> int:
+        try:
+            return max(int(s.get(key, 0) or 0), 0)
+        except (TypeError, ValueError, OverflowError):
+            return 0
+
+    current = _count("current")
+    stale = _count("stale")
+    missing_total = _count("missing")
+    unverifiable = _count("unverifiable")
     sources = freshness.get("sources") if isinstance(freshness.get("sources"), list) else []
 
     undated = 0
@@ -318,7 +326,9 @@ def _parse_draft_markdown(markdown: str) -> tuple[str, str, list[str]]:
     title = "Untitled Editorial"
     deck = ""
     idx = 0
-    while idx < len(lines) and (not lines[idx].strip() or lines[idx].strip() == _PRIVATE_BANNER):
+    while idx < len(lines) and (
+        not lines[idx].strip() or lines[idx].lstrip("> \t").strip() == _PRIVATE_BANNER
+    ):
         idx += 1
     if idx < len(lines) and lines[idx].startswith("# "):
         title = lines[idx][2:].strip()
@@ -4367,7 +4377,7 @@ def _render_index_html(
         goals = ", ".join(esc(g) for g in article.verdict.cited_goal_ids)
         cards.append(
             f'<article class="card">'
-            f'<h2><a href="articles/{esc(article.slug)}.html">{esc(article.title)}</a></h2>'
+            f'<h2><a href="articles/{esc(safe_component(article.slug))}.html">{esc(article.title)}</a></h2>'
             f'<p class="deck">{esc(article.deck)}</p>'
             f'<p class="meta"><span class="pill">{esc(article.verdict.rating)}</span> '
             f'({article.verdict.confidence:.2f}) · Goals: {goals} · '
@@ -4388,6 +4398,7 @@ def _render_index_html(
 <html lang="en">
 <head>
 <meta charset="utf-8">
+{_ARTICLE_CSP_META}
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Editorial Beast — Frontier Desk Sandbox</title>
 <style>{BROADSHEET_CSS}</style>
@@ -4424,6 +4435,12 @@ def publish_sandbox_site(
 
     reject_list = list(rejects or [])
     written_hashes: dict[str, str] = {}
+    seen_slugs: set[str] = set()
+    for article in articles:
+        slug = safe_component(article.slug)
+        if slug in seen_slugs:
+            raise ValueError(f"duplicate article slug: {slug}")
+        seen_slugs.add(slug)
 
     for article in articles:
         slug = safe_component(article.slug)

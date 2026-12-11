@@ -18,7 +18,7 @@ _NUMBER = re.compile(r"\d+(?:\.\d+)?")
 _WORD = re.compile(r"[A-Za-z][A-Za-z'’-]*")
 _URL = re.compile(r"https?://[^\s<>\[\]()`\"']+")
 _JUNK = re.compile(
-    r"(?:[^A-Za-z0-9]+|[bcdfghjklmnpqrstvwxyz]{4,}|([A-Za-z])\1{2,})",
+    r"(?:[\W_]+|[bcdfghjklmnpqrstvwxyz]{4,}|([A-Za-z])\1{2,})",
     re.IGNORECASE,
 )
 _PROFILE = (
@@ -70,7 +70,7 @@ def dead_link_urls(text: str) -> list[str]:
     """Offline dead links: the reserved `.invalid` host. Nothing is resolved or fetched."""
     found = []
     for match in _URL.finditer(text):
-        url = match[0].rstrip(".,;")
+        url = match[0].rstrip(".,;:!?")
         host = (urlsplit(url).hostname or "").casefold().rstrip(".")
         if host == "invalid" or host.endswith(".invalid"):
             found.append(url)

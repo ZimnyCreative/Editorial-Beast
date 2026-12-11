@@ -170,9 +170,15 @@ def check_packet_freshness(
     run_dir = resolve_trusted_root(Path(output_run_dir))
     ev_path = run_dir / "evidence_packet.json"
     with read_file(ev_path) as fh:
-        packet = strict_json(fh.read())
+        try:
+            packet = strict_json(fh.read())
+        except RecursionError:
+            raise ValueError("Invalid evidence_packet.json") from None
     if not isinstance(packet, dict):
         raise ValueError("Invalid evidence_packet.json")
+    clean_sources = packet.get("clean_sources")
+    if not isinstance(clean_sources, list):
+        clean_sources = []
 
     effective_as_of = normalize_as_of_utc(as_of_utc) if as_of_utc is not None else utc_now()
     inferred_root = _infer_project_root(run_dir)
@@ -180,7 +186,7 @@ def check_packet_freshness(
     sources_report: list[dict] = []
     counts = {"current": 0, "stale": 0, "missing": 0, "unverifiable": 0}
 
-    for src in packet.get("clean_sources", []):
+    for src in clean_sources:
         if not isinstance(src, dict):
             continue
         published_at = src.get("published_at")

@@ -78,6 +78,11 @@ class VideoFrame:
     source_html: str = ""
 
 
+def _dq_escape(value: str) -> str:
+    """Escape a value for use inside a bash double-quoted string (blocks $, backtick, quote, backslash injection)."""
+    return "".join("\\" + ch if ch in '\\"$`' else ch for ch in value.replace("\n", " "))
+
+
 def _git_short_sha() -> str:
     try:
         proc = subprocess.run(
@@ -1952,7 +1957,7 @@ def _write_frame_assets_and_plan(
         "set -euo pipefail",
         'SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"',
         'cd "$SCRIPT_DIR"',
-        f'CHROME_BIN="${{CHROME_BIN:-{chrome_ref}}}"',
+        f'CHROME_BIN="${{CHROME_BIN:-{_dq_escape(chrome_ref)}}}"',
         'command -v ffmpeg >/dev/null 2>&1 || { echo "ffmpeg not found on PATH" >&2; exit 1; }',
         'test -x "$CHROME_BIN" || command -v "$CHROME_BIN" >/dev/null 2>&1 || { echo "headless Chrome/Chromium not found" >&2; exit 1; }',
         "",

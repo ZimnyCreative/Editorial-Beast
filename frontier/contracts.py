@@ -111,7 +111,11 @@ def load_reader_profile(path: Path) -> ReaderProfile:
         raw = handle.read(_MAX_PROFILE_BYTES + 1)
     if len(raw) > _MAX_PROFILE_BYTES:
         raise ValueError("Reader profile exceeds 64 KiB")
-    return ReaderProfile.from_dict(strict_json(raw))
+    try:
+        parsed = strict_json(raw)
+    except RecursionError:
+        raise ValueError("Reader profile JSON is nested too deeply") from None
+    return ReaderProfile.from_dict(parsed)
 
 
 @dataclass(frozen=True)

@@ -481,8 +481,12 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
             text = raw.decode("utf-8", errors="replace")
         else:
-            with open(path, "rb") as handle:
-                raw = handle.read(MAX_INPUT_BYTES + 1)
+            try:
+                with open(path, "rb") as handle:
+                    raw = handle.read(MAX_INPUT_BYTES + 1)
+            except OSError as exc:
+                print(f"{_safe(path)}: unable to read input ({exc.strerror or type(exc).__name__})", file=sys.stderr)
+                return 2
             if len(raw) > MAX_INPUT_BYTES:
                 print(f"{_safe(path)}: input exceeds {MAX_INPUT_BYTES} byte limit", file=sys.stderr)
                 return 2

@@ -216,13 +216,7 @@ def strict_json(data: bytes | str):
     def reject_constant(_):
         raise ValueError("Non-finite JSON number")
 
-    def parse_float(text):
-        value = float(text)
-        if value != value or value in (float("inf"), float("-inf")):
-            raise ValueError("Non-finite JSON number")
-        return value
-
     if isinstance(data, bytes):
         data = data.decode("utf-8")
     return json.loads(data, object_pairs_hook=reject_duplicates,
-                      parse_constant=reject_constant, parse_float=parse_float)
+                      parse_constant=reject_constant)

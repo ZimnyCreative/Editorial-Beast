@@ -1,7 +1,6 @@
 """Hardening tests: malformed provider payloads must not crash backends (no real network)."""
 
 import json
-import os
 import tempfile
 import threading
 import unittest

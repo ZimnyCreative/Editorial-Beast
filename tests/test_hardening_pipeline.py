@@ -1,12 +1,11 @@
 """Hardening tests for frontier.pipeline and frontier.desk edge cases."""
 
-import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from frontier import desk, pipeline
+from frontier import pipeline
 from frontier._files import canonical_json
 from frontier.desk import FrontierDeskRunner, _split_sealed_draft
 from frontier.pipeline import _bm25_scores, verify_packet

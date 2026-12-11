@@ -1,4 +1,3 @@
-import math
 import unittest
 
 from frontier.redteam import _coerce_int

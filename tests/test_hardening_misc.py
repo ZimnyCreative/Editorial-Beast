@@ -1,11 +1,10 @@
 import json
-from pathlib import Path
 
 import pytest
 
 from frontier import craft
 from frontier.contracts import load_reader_profile
-from frontier.corpus import _JSON_STRING, _decode_json_string, _structured_paragraphs
+from frontier.corpus import _decode_json_string, _structured_paragraphs
 from frontier.freshness import check_packet_freshness
 
 
